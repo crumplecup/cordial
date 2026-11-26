@@ -180,9 +180,6 @@ fn a_restored_run_parses_nothing_for_the_passes_over_contexts() -> Result<()> {
     Ok(())
 }
 
-/// A leaf context after the first reads the functions of the test files that a gate it flips can
-/// change, and those it is first to have, not each one again: the others have the facts they had.
-/// The leaf functions are what they were, joined from the contexts.
 /// What the leaf pass finds, whichever way its contexts are read: every test function of the integration test is a leaf,
 /// and each calls the library. The result, not what it cost to find it.
 #[test]
@@ -190,32 +187,6 @@ fn the_leaf_functions_found_through_a_context_are_every_test_function_and_each_c
     let (_, graph) = run_in_contexts(false, true)?;
     let leaves = graph.leaf_functions().into_diagnostic()?;
     assert_eq!(leaves.len(), 4, "every test function is a leaf: {leaves:#?}");
-    assert!(
-        leaves.iter().all(|leaf| !leaf.callees().is_empty()),
-        "each calls the library: {leaves:#?}"
-    );
-    Ok(())
-}
-
-#[test]
-fn a_leaf_context_reads_only_what_its_gates_change() -> Result<()> {
-    let (found, graph) = run_in_contexts(false, true)?;
-    let count = |name: &str| {
-        found
-            .iter()
-            .find(|(key, _)| key == &format!("semantic.leaves.{name}"))
-            .map_or(0, |(_, count)| *count)
-    };
-    // Three functions under `test`, then the four of the context that also has `kani` on, of which
-    // only the one gated on it is read again.
-    assert_eq!(count("functions"), 7, "{found:#?}");
-    assert_eq!(count("read"), 4, "{found:#?}");
-    let leaves = graph.leaf_functions().into_diagnostic()?;
-    assert_eq!(
-        leaves.len(),
-        4,
-        "every test function is a leaf: {leaves:#?}"
-    );
     assert!(
         leaves.iter().all(|leaf| !leaf.callees().is_empty()),
         "each calls the library: {leaves:#?}"

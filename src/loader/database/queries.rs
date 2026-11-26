@@ -161,10 +161,16 @@ fn direct_facts<'db>(db: &'db dyn SemanticDatabase, key: FunctionKey<'db>) -> Op
             .collect::<Vec<_>>()
             .join(" ");
         let (krate, _) = crate_of(db.root_database(), function);
+        // A function an edit removed or renamed is held by a saved memo and has no name to read: reading it panics.
+        let name = if function.is_written(db.root_database()) {
+            function.name(db.root_database()).as_str().to_owned()
+        } else {
+            "(no longer written)".to_owned()
+        };
         tracing::debug!(
             target: "cordial::semantic::reach",
             function = ?function,
-            name = %function.name(db.root_database()).as_str(),
+            name = %name,
             krate = %krate,
             found = facts.is_some(),
             reads = %read,

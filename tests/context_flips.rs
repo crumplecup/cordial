@@ -1000,11 +1000,11 @@ fn a_function_the_context_does_not_change_is_not_kept_and_one_whose_call_resolve
     Ok(())
 }
 
-/// The totals a harvest reported (functions, files taken as they are), and the functions each file has.
+/// The totals a harvest reported (functions, functions kept), and the functions each file has.
 type FunctionsByFile = ((u64, u64), Vec<(String, u64)>);
 
 /// What the context `-unix` says it has of a crate whose root is `library` and which has `src/platform.rs`: the
-/// functions it has, and the files it took as they are.
+/// functions it has, and the ones it kept.
 fn functions_of_a_crate_without_unix(library: &str) -> Result<FunctionsByFile> {
     let root = fixture_with(library)?;
     std::fs::write(
@@ -1062,7 +1062,7 @@ fn a_file_only_a_disabled_atom_declares_has_no_active_functions_in_the_context_t
     cordial::init_tracing();
     // The module is not in the crate without `unix`, so its two functions are not active there: only `alive` is.
     let (totals, files) = functions_without_unix()?;
-    assert_eq!(totals, (1, 0), "functions, and files taken as they are");
+    assert_eq!(totals, (1, 0), "functions, and functions kept");
     assert_eq!(
         files,
         [("lib.rs".to_owned(), 1), ("platform.rs".to_owned(), 0)],
@@ -1071,15 +1071,15 @@ fn a_file_only_a_disabled_atom_declares_has_no_active_functions_in_the_context_t
     Ok(())
 }
 
-/// The harvest's totals (functions, aliased files, kept) and, per file, the functions it has in the context.
+/// The harvest's totals (functions, kept) and, per file, the functions it has in the context.
 #[derive(Clone, Default)]
-struct FunctionsReport(Arc<Mutex<Vec<(u64, u64, u64)>>>, Arc<Mutex<Vec<(String, u64)>>>);
+struct FunctionsReport(Arc<Mutex<Vec<(u64, u64)>>>, Arc<Mutex<Vec<(String, u64)>>>);
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for FunctionsReport {
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
         #[derive(Default)]
         struct Fields {
-            totals: [Option<u64>; 3],
+            totals: [Option<u64>; 2],
             file: Option<String>,
             file_functions: Option<u64>,
         }
@@ -1095,8 +1095,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for FunctionsReport {
                         self.totals[0] = Some(value);
                         self.file_functions = Some(value);
                     }
-                    "aliased_files" => self.totals[1] = Some(value),
-                    "kept" => self.totals[2] = Some(value),
+                    "kept" => self.totals[1] = Some(value),
                     _ => {}
                 }
             }
@@ -1105,8 +1104,8 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for FunctionsReport {
         match event.metadata().target() {
             "cordial::semantic::contexts" => {
                 event.record(&mut fields);
-                if let [Some(a), Some(b), Some(c)] = fields.totals {
-                    self.0.lock().unwrap().push((a, b, c));
+                if let [Some(a), Some(b)] = fields.totals {
+                    self.0.lock().unwrap().push((a, b));
                 }
             }
             "cordial::semantic::files" => {
