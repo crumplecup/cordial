@@ -91,10 +91,8 @@ pub(super) fn collect_defs(
 
     let shared = if tree_id.is_block() {
         None
-    } else if *def_map.krate.share_modules(db) {
-        SharedWithOriginal::of(db, def_map.krate)
     } else {
-        SharedWithOriginal::previous(db, def_map.krate)
+        FromPrevious::previous(db, def_map.krate)
     };
     let mut collector = DefCollector {
         db,
@@ -151,7 +149,6 @@ pub(super) fn collect_defs(
         let micros = |duration: std::time::Duration| u64::try_from(duration.as_micros()).unwrap_or(u64::MAX);
         tracing::info!(
             target: "cordial::def_map",
-            copy = def_map.krate.canonical(db).is_some(),
             root = ?def_map.krate.data(db).root_file_id,
             modules = def_map.modules.len() as u64,
             taken_from_original = taken,
@@ -278,7 +275,7 @@ struct DefCollector<'db> {
     db: &'db dyn SourceDatabase,
     def_map: DefMap,
     /// For a copy of a crate: what the original has that the copy takes as it is.
-    shared: Option<SharedWithOriginal<'db>>,
+    shared: Option<FromPrevious>,
     /// How many of the original's modules (each with all that is under it) the copy took instead of collecting.
     shared_modules_taken: u64,
     /// Every module taken from the map made before, with those under it.
@@ -1948,7 +1945,7 @@ impl<'db> DefCollector<'db> {
         );
 
         // What a module taken from the map made before said, and read, is what that map had: it was not made again.
-        if let Some(Taken::Previous { built, .. }) = self.shared.as_ref().map(|shared| &shared.from) {
+        if let Some(FromPrevious { built, .. }) = self.shared.as_ref() {
             for module in &self.taken_modules {
                 if let Some(said) = built.diagnostics.get(module) {
                     self.def_map.diagnostics.extend(said.iter().cloned());
@@ -1977,7 +1974,7 @@ impl<'db> DefCollector<'db> {
                 })
                 .collect(),
         };
-        if let Some(Taken::Previous { built, .. }) = self.shared.as_ref().map(|shared| &shared.from) {
+        if let Some(FromPrevious { built, .. }) = self.shared.as_ref() {
             reads.globs.extend(
                 built.reads.globs.iter().filter(|(importer, _)| self.taken_modules.contains(importer)),
             );
@@ -1999,8 +1996,8 @@ impl<'db> DefCollector<'db> {
         if !violated.is_empty() {
             let mut shown: Vec<String> = violated
                 .iter()
-                .map(|module| match self.shared.as_ref().map(|shared| &shared.from) {
-                    Some(Taken::Previous { built, .. }) => {
+                .map(|module| match self.shared.as_ref() {
+                    Some(FromPrevious { built, .. }) => {
                         built.paths.get(module).map(|(path, _)| path.clone()).unwrap_or_default()
                     }
                     _ => String::new(),
@@ -2023,7 +2020,7 @@ impl<'db> DefCollector<'db> {
     /// again, as the one under it that imports from the module that is gone.
     fn taken_with_what_is_gone(&self) -> FxHashSet<ModuleId> {
         let Some(shared) = &self.shared else { return FxHashSet::default() };
-        let Taken::Previous { built, .. } = &shared.from else { return FxHashSet::default() };
+        let built = &shared.built;
         let vanished: FxHashSet<ModuleId> =
             built.modules.keys().copied().filter(|id| !self.def_map.modules.contains_key(id)).collect();
         if vanished.is_empty() {
@@ -2054,38 +2051,22 @@ impl<'db> DefCollector<'db> {
     }
 }
 
-/// Where the modules taken as they are come from.
-enum Taken<'db> {
-    /// The original of a copy: its finished map, read through its cells, and the modules of it the copy takes.
-    Original { map: &'db DefMap, unaffected: &'db FxHashSet<ModuleId> },
-    /// The map this crate made last, as what it was made of, and the modules of it that nothing it was made of has
-    /// changed since.
-    Previous { built: std::sync::Arc<super::previous::Built>, unaffected: FxHashSet<ModuleId> },
-}
-
 /// What a crate takes from a map made before: the modules nothing can have changed, by the ids they had. An item in
 /// such a module is interned with that module as its container, so it is the same item: the same id, and everything
 /// keyed by it is what it was.
-struct SharedWithOriginal<'db> {
-    from: Taken<'db>,
+struct FromPrevious {
+    /// The map this crate made last, as what it was made of.
+    built: std::sync::Arc<super::previous::Built>,
+    /// The modules of it that nothing it was made of has changed since.
+    unaffected: FxHashSet<ModuleId>,
     /// The module made before for each of this map's, once found (`None`: this map's own).
     found: FxHashMap<ModuleId, Option<ModuleId>>,
 }
 
-impl<'db> SharedWithOriginal<'db> {
-    /// What a copy takes from the original.
-    fn of(db: &'db dyn SourceDatabase, copy: Crate) -> Option<Self> {
-        let shared = super::shared::shared_modules(db, copy).as_ref()?;
-        let original = (*copy.canonical(db))?;
-        Some(Self {
-            from: Taken::Original { map: super::crate_def_map(db, original), unaffected: &shared.unaffected },
-            found: FxHashMap::default(),
-        })
-    }
-
+impl FromPrevious {
     /// What a crate takes from the map it made last, when it made one: the modules whose files' item trees are
     /// the ones the map was made from, and that nothing affected reaches (see `shared`).
-    fn previous(db: &'db dyn SourceDatabase, krate: Crate) -> Option<Self> {
+    fn previous(db: &dyn SourceDatabase, krate: Crate) -> Option<Self> {
         let built = super::previous::recall(db, krate)?;
         // What was read of other crates for no module in particular is not known to be what it was.
         if built.unattributed_changed(db) {
@@ -2132,29 +2113,20 @@ impl<'db> SharedWithOriginal<'db> {
             built.paths.get(&module).map(|(path, _)| path.clone()).unwrap_or_default()
         });
         drop(modules);
-        Some(Self { from: Taken::Previous { built, unaffected }, found: FxHashMap::default() })
+        Some(Self { built, unaffected, found: FxHashMap::default() })
     }
 
     fn root(&self) -> ModuleId {
-        match &self.from {
-            Taken::Original { map, .. } => map.root,
-            Taken::Previous { built, .. } => built.map.root,
-        }
+        self.built.map.root
     }
 
     fn unaffected(&self, module: &ModuleId) -> bool {
-        match &self.from {
-            Taken::Original { unaffected, .. } => unaffected.contains(module),
-            Taken::Previous { unaffected, .. } => unaffected.contains(module),
-        }
+        self.unaffected.contains(module)
     }
 
     /// What the map made before held for `module`.
-    fn data<'a>(&'a self, db: &'a dyn SourceDatabase, module: ModuleId) -> Option<&'a ModuleData> {
-        match &self.from {
-            Taken::Original { map, .. } => map.try_module_data(db, module),
-            Taken::Previous { built, .. } => built.modules.get(&module).map(|data| &**data),
-        }
+    fn data(&self, module: ModuleId) -> Option<&ModuleData> {
+        self.built.modules.get(&module).map(|data| &**data)
     }
 
     /// The module made before at the same place as `module`, if it is taken as it is.
@@ -2178,7 +2150,7 @@ impl<'db> SharedWithOriginal<'db> {
         }
         let mut found = Some(self.root());
         for name in names.iter().rev() {
-            found = found.and_then(|module| self.data(db, module)?.children.get(name).copied());
+            found = found.and_then(|module| self.data(module)?.children.get(name).copied());
         }
         found
     }
@@ -2186,26 +2158,20 @@ impl<'db> SharedWithOriginal<'db> {
     /// The child `name` of `parent` made before, when it is taken, and everything under it, as it is.
     fn child(&self, db: &dyn SourceDatabase, parent: ModuleId, name: &Name) -> Option<ModuleId> {
         let original_parent = self.original_at(db, parent)?;
-        let child = *self.data(db, original_parent)?.children.get(name)?;
+        let child = *self.data(original_parent)?.children.get(name)?;
         self.unaffected(&child).then_some(child)
     }
 
     /// The module made before and every module under it, with their data.
-    fn subtree(&self, db: &dyn SourceDatabase, module: ModuleId) -> Vec<(ModuleId, ModuleData)> {
+    fn subtree(&self, module: ModuleId) -> Vec<(ModuleId, ModuleData)> {
         let mut found = Vec::new();
         let mut pending = vec![module];
         while let Some(module) = pending.pop() {
-            let Some(data) = self.data(db, module) else { continue };
+            let Some(data) = self.data(module) else { continue };
             pending.extend(data.children.values().copied());
             found.push((module, data.clone()));
         }
         found
-    }
-
-    /// Whether what is taken was made by this query, the last time it ran: its modules are tracked structs that
-    /// this run must make again, or they are deleted when it ends.
-    fn is_this_querys_own(&self) -> bool {
-        matches!(self.from, Taken::Previous { .. })
     }
 }
 
@@ -2655,8 +2621,7 @@ impl ModCollector<'_, '_> {
             // What was said of the declaration (that the module has no file) is said of the module's parent, which
             // is made again, and the module's collecting that said it is skipped.
             let declaration = InFile::new(self.file_id(), module_ast_id);
-            if let Some(Taken::Previous { built, .. }) =
-                self.def_collector.shared.as_ref().map(|shared| &shared.from)
+            if let Some(FromPrevious { built, .. }) = self.def_collector.shared.as_ref()
             {
                 let said: Vec<DefDiagnostic> = built
                     .diagnostics
@@ -2787,9 +2752,11 @@ impl ModCollector<'_, '_> {
             .def_collector
             .shared
             .as_ref()
-            .map(|shared| shared.subtree(self.def_collector.db, original))
+            .map(|shared| shared.subtree(original))
             .unwrap_or_default();
-        let own = self.def_collector.shared.as_ref().is_some_and(|shared| shared.is_this_querys_own());
+        // What is taken was made by this query the last time it ran: its modules are tracked structs that this run must make
+        // again, or they are deleted when it ends.
+        let own = self.def_collector.shared.is_some();
         for (id, mut data) in subtree {
             if own {
                 // This query made the module the last time it ran, and deletes what it does not make again: it is

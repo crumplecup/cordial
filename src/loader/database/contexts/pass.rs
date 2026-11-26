@@ -563,14 +563,9 @@ impl SourceDatabase {
                 .map(|package| package.root().clone())
                 .collect();
             let locator = super::super::external::Locator::new(&self.db, roots);
-            // An item of this context's copy is named as the ordinary build names it
-            // when the ordinary build has it, so facts and lookups agree.
-            let canonical_id =
-                |id: SemanticItemId| -> SemanticItemId { item_key::canonical_id(&self.db, id) };
             let mut definitions: HashMap<SemanticItemId, NodeId> = HashMap::new();
-            // Each call as the facts give its target, as the context's copy names it (which is what
-            // can be located) and as the ordinary build names it (which is what is recorded).
-            let mut calls: Vec<(NodeId, SemanticItemId, SemanticItemId)> = Vec::new();
+            // Each call as the facts give its target.
+            let mut calls: Vec<(NodeId, SemanticItemId)> = Vec::new();
             // The functions the context's copy has, and those of them it kept full facts for
             // (the rest are only marked active): the share a context changes.
             let (mut functions, mut kept, mut new_here) = (0usize, 0usize, 0usize);
@@ -620,7 +615,7 @@ impl SourceDatabase {
                     };
                     self.say_how_a_function_was_found(&function, definition, via_to_def, files.context);
                     definitions.insert(
-                        canonical_id(types::identity(&self.db, definition.into())),
+                        types::identity(&self.db, definition.into()),
                         node,
                     );
                     push_activity(graph, node, index)?;
@@ -647,8 +642,7 @@ impl SourceDatabase {
                         }
                         continue;
                     };
-                    let here = super::super::queries::in_file(&self.db, definition, facts)
-                        .map_identities(&mut |id| canonical_id(id));
+                    let here = super::super::queries::in_file(&self.db, definition, facts);
                     if ordinary.as_ref() == Some(&here) {
                         continue;
                     }
@@ -689,10 +683,9 @@ impl SourceDatabase {
                     let facts = super::super::queries::in_file(&self.db, definition, facts);
                     for call in facts.calls() {
                         if let crate::SemanticCallTarget::Function(target) = call.target() {
-                            calls.push((node, canonical_id(*target), *target));
+                            calls.push((node, *target));
                         }
                     }
-                    let facts = facts.map_identities(&mut |id| canonical_id(id));
                     push_facts(
                         graph,
                         node,
@@ -714,7 +707,7 @@ impl SourceDatabase {
             );
             let mut edges: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
             let mut external: BTreeMap<NodeId, BTreeSet<crate::FunctionLocation>> = BTreeMap::new();
-            for (caller, target, named_here) in calls {
+            for (caller, target) in calls {
                 let callee = definitions.get(&target);
                 tracing::debug!(
                     target: "cordial::semantic::contexts",
@@ -726,7 +719,7 @@ impl SourceDatabase {
                 );
                 if let Some(callee) = callee {
                     edges.insert((caller, *callee));
-                } else if let Some(location) = locator.locate(named_here) {
+                } else if let Some(location) = locator.locate(target) {
                     external.entry(caller).or_default().insert(location);
                 }
             }

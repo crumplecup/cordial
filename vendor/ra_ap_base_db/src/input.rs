@@ -493,18 +493,6 @@ pub struct Crate {
     pub cfg_options: CfgOptions,
     #[returns(ref)]
     pub env: Env,
-    /// For a copy of a crate that the tool made to analyse it under another cfg: the crate it is a copy of.
-    /// What the two share (the expansion of a macro call in a file both take as it is) is keyed by this one.
-    #[default]
-    pub canonical: Option<Crate>,
-    /// For a copy: the files of the original (by their ids) that the copy cannot take as they are, because the
-    /// tool copied them or because they mention a name a gate the cfg flips defines. Empty for any other crate.
-    #[default]
-    #[returns(ref)]
-    pub affected_files: Vec<FileId>,
-    /// For a copy: whether the modules the context cannot change are taken from the original, with its ids.
-    #[default]
-    pub share_modules: bool,
 }
 
 impl Crate {

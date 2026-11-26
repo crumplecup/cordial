@@ -1,12 +1,11 @@
-//! Which modules of a crate a copy of it takes from the original as they are.
+//! Which modules of a crate's map made before the next map can take as they are.
 //!
-//! The tool makes a copy of a crate to analyse it under another cfg. Most of the crate is the same in the copy: a
-//! module is **unaffected** when nothing the context changes can reach what it is made of, and what rust-analyzer
-//! computes for it (its scope, its items and everything keyed by their ids) can be the original's.
+//! A crate's map is made again whenever something it read changed (a flip writes its cfg), and most of it is what it was. A
+//! module is **unaffected** when nothing that changed can reach what it is made of, and what rust-analyzer computes for it
+//! (its scope, its items and everything keyed by their ids) can be the map before's.
 //!
-//! The tool says which files it cannot take from the original (`Crate::affected_files`: the files it copied, and the
-//! files that mention a name a flipped gate defines). This closes that set over what a module is made of, from the
-//! original's finished map:
+//! The files that changed are known to the loader, and this closes that set over what a module is made of, from the map
+//! before:
 //!
 //! - a module of an affected file is affected, and so is one defined by a macro expansion;
 //! - a module whose parent is affected is not for that reason, but the parent of an affected module is: its
@@ -19,19 +18,10 @@
 //!
 //! Whatever is left is unaffected, and closed downward: an affected child makes its parent affected.
 
-use base_db::{Crate, SourceDatabase};
+use base_db::SourceDatabase;
 use rustc_hash::FxHashSet;
 
-use crate::{ModuleDefId, ModuleId, nameres::{ModuleData, crate_def_map}, per_ns::PerNs};
-
-/// The modules of the original that a copy shares and those it does not.
-#[derive(Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct SharedModules {
-    /// The original's modules the context can change what is made of, or that depend on one.
-    pub affected: FxHashSet<ModuleId>,
-    /// The original's modules the copy takes as they are.
-    pub unaffected: FxHashSet<ModuleId>,
-}
+use crate::{ModuleDefId, ModuleId, nameres::ModuleData, per_ns::PerNs};
 
 /// Why a module is affected, as the first rule that reached it found it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,30 +46,6 @@ pub(super) enum Reason {
     Gone,
     /// It read a module of another crate that is not what it was.
     External,
-}
-
-/// The modules of the crate that `copy` is a copy of that it takes as they are, or `None` when `copy` is not a copy.
-#[salsa::tracked(returns(ref), persist)]
-pub fn shared_modules(db: &dyn SourceDatabase, copy: Crate) -> Option<SharedModules> {
-    let original = (*copy.canonical(db))?;
-    let map = crate_def_map(db, original);
-    let directly: FxHashSet<_> = copy.affected_files(db).iter().copied().collect();
-    let modules: rustc_hash::FxHashMap<ModuleId, &ModuleData> = map.modules(db).collect();
-    let why = close_over(db, &modules, &directly, copy.data(db).is_proc_macro, &super::previous::Reads::default(), &FxHashSet::default());
-    Some(split(db, &modules, why))
-}
-
-/// The modules of `map` that are affected and those that are not, given the ones the closure reached.
-pub(super) fn split(
-    db: &dyn SourceDatabase,
-    modules: &rustc_hash::FxHashMap<ModuleId, &ModuleData>,
-    why: rustc_hash::FxHashMap<ModuleId, Reason>,
-) -> SharedModules {
-    let affected: FxHashSet<ModuleId> = why.keys().copied().collect();
-    let unaffected: FxHashSet<ModuleId> =
-        modules.keys().copied().filter(|id| !affected.contains(id)).collect();
-    report(db, modules.len(), &why, unaffected.len(), &|module| path_of(db, module));
-    SharedModules { affected, unaffected }
 }
 
 /// Close what is affected over what `map` is made of: from the modules in the files in `directly`, through the
@@ -180,18 +146,6 @@ pub(super) fn close_over(
         }
     }
     why
-}
-
-/// The module's place in its crate, as the names from the root.
-pub(super) fn path_of(db: &dyn SourceDatabase, module: ModuleId) -> String {
-    let mut names = Vec::new();
-    let mut at = module;
-    while let Some(parent) = at.containing_module_inside_def_map(db) {
-        names.push(at.name_or_empty(db).as_str().to_owned());
-        at = *parent;
-    }
-    names.reverse();
-    format!("crate::{}", names.join("::"))
 }
 
 /// Say, as an event, how many modules are affected and why, with a few of each reason.

@@ -1151,20 +1151,6 @@ fn check_tt_count(tt: &tt::TopSubtree) -> Result<(), ExpandResult<()>> {
     }
 }
 
-/// Whether the text of `file` is one a copy of a crate takes from the original as it is: a file of the
-/// workspace's own source roots (the tool gives a copy's own files a source root of its own), or an expansion
-/// that was itself made as the original's. What is made from such text does not depend on which of the two
-/// crates asks.
-pub fn is_shared_with_original(db: &dyn SourceDatabase, file: HirFileId) -> bool {
-    match (file.file_id(), file.macro_file()) {
-        (Some(file), _) => {
-            db.file_source_root(file.file_id(db)).source_root_id(db).0 < base_db::TOOL_SOURCE_ROOTS
-        }
-        (None, Some(call)) => call.loc(db).krate.canonical(db).is_none(),
-        (None, None) => false,
-    }
-}
-
 impl MacroDefId {
     pub fn make_call(
         self,
@@ -1174,42 +1160,7 @@ impl MacroDefId {
         ctxt: SyntaxContext,
         macro_depth: u32,
     ) -> MacroCallId {
-        let (def, krate) = self.shared_with_original(db, krate, &kind);
-        MacroCallId::new(db, MacroCallLoc { def, krate, kind, ctxt, macro_depth })
-    }
-
-    /// The macro and the crate a call is made in, as the original crate has them, when `krate` is a copy the
-    /// tool made of it under another cfg and the call is in text the copy takes from the original as it is: the
-    /// expansion is then the original's, and made once. A call in a file the copy has of its own, or one whose
-    /// macro is defined there and says `$crate`, which means the copy, keeps the copy.
-    fn shared_with_original(
-        self,
-        db: &dyn SourceDatabase,
-        krate: Crate,
-        kind: &MacroCallKind,
-    ) -> (MacroDefId, Crate) {
-        let Some(original) = krate.canonical(db).as_ref().copied() else {
-            return (self, krate);
-        };
-        let shared_file = |file: HirFileId| is_shared_with_original(db, file);
-        if !shared_file(kind.file_id()) {
-            return (self, krate);
-        }
-        let def = if self.krate == krate {
-            // A macro the copy defines: the original's, if its file is shared and its body does not name `$crate`.
-            match self.kind {
-                MacroDefKind::Declarative(id, _)
-                    if shared_file(id.file_id)
-                        && !id.to_node(db).syntax().text().to_string().contains("$crate") =>
-                {
-                    MacroDefId { krate: original, ..self }
-                }
-                _ => return (self, krate),
-            }
-        } else {
-            self
-        };
-        (def, original)
+        MacroCallId::new(db, MacroCallLoc { def: self, krate, kind, ctxt, macro_depth })
     }
 
     pub fn definition_range(&self, db: &dyn SourceDatabase) -> InFile<TextRange> {

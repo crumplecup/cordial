@@ -8,40 +8,12 @@ use std::collections::{BTreeSet, HashMap};
 
 use ra_ap_hir::{AssocItem, Crate, Function, ModuleDef, attach_db};
 use ra_ap_ide_db::RootDatabase;
-use ra_ap_ide_db::base_db::{Crate as InputCrate, SourceRootId};
-use ra_ap_vfs::{FileId, VfsPath};
+use ra_ap_ide_db::base_db::Crate as InputCrate;
+use ra_ap_vfs::FileId;
 use tracing::instrument;
 
 use super::SourceDatabase;
 use crate::SemanticContextKey;
-
-/// The start of the virtual path a context's copy of a file lives at; the context's
-/// number and the file's real path follow it.
-const COPY_PATH_PREFIX: &str = "/__cordial_context_";
-
-/// The real path a context's virtual copy was made from, or `None` for a path that
-/// is not a copy.
-#[instrument(level = "trace", skip(path))]
-pub(super) fn original_path(path: &VfsPath) -> Option<std::path::PathBuf> {
-    let text = path.to_string();
-    let rest = text.strip_prefix(COPY_PATH_PREFIX)?;
-    let (_, real) = rest.split_once('/')?;
-    Some(std::path::PathBuf::from(format!("/{real}")))
-}
-
-/// The source root of the context whose copy a path is, or `None` for a path that is not a
-/// copy: a context's files are all in one source root of their own.
-#[instrument(level = "trace", skip(path))]
-pub(super) fn copy_root_of(path: &VfsPath) -> Option<SourceRootId> {
-    let text = path.to_string();
-    let rest = text.strip_prefix(COPY_PATH_PREFIX)?;
-    let (index, _) = rest.split_once('/')?;
-    Some(SourceRootId(FIRST_COPY_ROOT + index.parse::<u32>().ok()?))
-}
-
-/// The first id given to the source roots that hold a context's file copies, far
-/// above any id the workspace loader used.
-const FIRST_COPY_ROOT: u32 = ra_ap_ide_db::base_db::TOOL_SOURCE_ROOTS;
 
 /// The ordinary crates a context flips: the context's cfg is written into each while the context is read, and the ordinary cfg
 /// is written back. Nothing is copied: what the context names is the ordinary build's own files and crates.

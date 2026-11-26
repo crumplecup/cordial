@@ -145,11 +145,6 @@ fn start_of_function(db: &RootDatabase, function: Function) -> Option<(PathBuf, 
     })?;
     let file = file_id.original_file_respecting_includes(db).file_id(db);
     let vfs_path = item_key::vfs_path_of(db, file)?;
-    // A function in a context's copy of the workspace is located where the
-    // original is: the copy has the same text, so the offset is the same.
-    let path: PathBuf = match vfs_path.as_path() {
-        Some(real) => AsRef::<std::path::Path>::as_ref(real).to_path_buf(),
-        None => super::context_crates::original_path(&vfs_path)?,
-    };
+    let path: PathBuf = AsRef::<std::path::Path>::as_ref(vfs_path.as_path()?).to_path_buf();
     Some((path, u32::from(start)))
 }

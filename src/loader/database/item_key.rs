@@ -168,76 +168,17 @@ pub(super) fn file_of_scope(db: &RootDatabase, scope: &str) -> Option<FileId> {
     )
 }
 
-/// What a context's copy of a definition stands for outside the context: the description of the
-/// definition at the same place of the original file when the ordinary build has one, and
-/// otherwise the same place described as *gated* (see [`Site`]), for a declaration that only a
-/// cfg context has. `None` for a description that is not a copy's.
-///
-/// A copy's description is the original's with the copy's file named for the original's, and the
-/// crate named for the original's, so the original's is written down from the copy's alone. Neither
-/// form names the context, whose number means something only in the run that gave it: the same
-/// declaration is one identity whichever context number it is read in. Saved with the database, so
-/// a restored run does not ask rust-analyzer to match them.
-#[salsa::tracked(persist, returns(ref))]
-#[instrument(level = "debug", skip(db, key))]
-#[hotpath::measure]
-fn canonical_description<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Option<String> {
-    let mut site = Site::parse(key.descriptor(db))?;
-    let original = super::context_crates::original_path(&site.path.vfs())?;
-    site.path = PathText {
-        real: true,
-        text: original.to_string_lossy().into_owned(),
-    };
-    if !site.krate.is_empty() {
-        let root = VfsPath::new_virtual_path(site.krate.clone());
-        site.krate = super::context_crates::original_path(&root)?
-            .to_string_lossy()
-            .into_owned();
-    }
-    let ordinary = site.text();
-    if resolve(db, ItemKey::new(db, ordinary.clone())).is_some() {
-        return Some(ordinary);
-    }
-    site.gated = true;
-    Some(site.text())
-}
-
-/// The identity facts about a context's copy of a definition are given, in place of its own: the
-/// ordinary build's definition at the same place when there is one, and otherwise the
-/// context-independent description of a gated declaration. A gated identity cannot be looked up
-/// again from its text: only the context that has the declaration can find it, from the copy's own
-/// identity, which is what the lookups of that context are given.
-#[instrument(level = "trace", skip(db, id))]
-#[hotpath::measure]
-pub(super) fn canonical_id(db: &RootDatabase, id: SemanticItemId) -> SemanticItemId {
-    let semantic: &dyn SemanticDatabase = db;
-    match canonical_description(semantic, key_for(id)) {
-        Some(text) => SemanticItemId::new(ItemKey::new(db, text.clone()).as_id().as_bits()),
-        None => id,
-    }
-}
-
 /// The crate `scope` describes, found again by its root file.
 #[instrument(level = "trace", skip(db))]
 #[hotpath::measure]
 pub(super) fn crate_of(db: &RootDatabase, scope: &str) -> Option<ra_ap_hir::Crate> {
     let wanted = scope.strip_prefix("crate|")?;
-    // A context's copy is a crate the tool added, in the source root of its context, and any other
-    // crate is of the graph the loader built, which does not change. Each is looked for where it
-    // can be: scanning every crate the database holds would make the answer depend on every
-    // context added (each adds crates and changes what the tool added), so a memo that read it
-    // would be out of date, and run again at the save, whatever it was asked about.
-    let candidates: Vec<ra_ap_hir::Crate> =
-        match super::context_crates::copy_root_of(&VfsPath::new_virtual_path(wanted.to_owned())) {
-            Some(root) => ra_ap_ide_db::base_db::source_root_crates(db, root)
-                .iter()
-                .map(|krate| ra_ap_hir::Crate::from(*krate))
-                .collect(),
-            None => ra_ap_ide_db::base_db::graph_crates(db)
-                .iter()
-                .map(|krate| ra_ap_hir::Crate::from(*krate))
-                .collect(),
-        };
+    // A crate is of the graph the loader built, which does not change: scanning every crate the database holds would make
+    // the answer depend on crates that are not asked about.
+    let candidates: Vec<ra_ap_hir::Crate> = ra_ap_ide_db::base_db::graph_crates(db)
+        .iter()
+        .map(|krate| ra_ap_hir::Crate::from(*krate))
+        .collect();
     candidates
         .into_iter()
         .find(|krate| path_of(db, krate.root_file(db)).is_some_and(|path| path.text == wanted))
@@ -950,12 +891,6 @@ struct PlacedFile<'db> {
 fn places_in<'db>(db: &'db dyn SemanticDatabase, file: PlacedFile<'db>) -> PlaceIndex {
     let root = db.root_database();
     let file_id = FileId::from_raw(*file.index(db));
-    // A context's copy of a file has the text of its original, so it has its places: the index is
-    // the original's, and the copy is not parsed and walked again for each context.
-    if let Some(original) = original_of_copy(root, file_id) {
-        tracing::debug!(target: "cordial::semantic::identity", file = file_id.index(), original = original.index(), "a copy takes its original's places");
-        return index_of(root, original).clone();
-    }
     tracing::debug!(target: "cordial::semantic::identity", file = file_id.index(), "indexing the places of a file");
     // The places in a file are in its text: its edition is the crate's input, and finding its
     // module to learn the crate would make the index depend on the crate's definition map, and
@@ -965,21 +900,6 @@ fn places_in<'db>(db: &'db dyn SemanticDatabase, file: PlacedFile<'db>) -> Place
             .parse(root)
             .tree()
             .syntax(),
-    )
-}
-
-/// The file `file` is a context's copy of, or `None` when it is not a copy.
-#[instrument(level = "trace", skip(db))]
-#[hotpath::measure]
-fn original_of_copy(db: &RootDatabase, file: FileId) -> Option<FileId> {
-    let path = path_of(db, file)?;
-    let real = super::context_crates::original_path(&path.vfs())?;
-    file_at(
-        db,
-        &PathText {
-            real: true,
-            text: real.to_string_lossy().into_owned(),
-        },
     )
 }
 
@@ -1042,17 +962,10 @@ pub(super) fn vfs_path_of(db: &RootDatabase, file: FileId) -> Option<VfsPath> {
 #[hotpath::measure]
 fn file_at(db: &RootDatabase, path: &PathText) -> Option<FileId> {
     let wanted = path.vfs();
-    // A context's copy is in that context's source root and nowhere else, and any other file
-    // is in none of them: looking where the file cannot be would make what is found depend on
-    // roots that have nothing to do with it (every context's copies, for an ordinary file).
-    let copy_root = super::context_crates::copy_root_of(&wanted);
     db.files()
         .source_root_inputs()
         .into_iter()
-        .filter(|(id, _)| match copy_root {
-            Some(root) => *id == root,
-            None => id.0 < ra_ap_ide_db::base_db::TOOL_SOURCE_ROOTS,
-        })
+        .filter(|(id, _)| id.0 < ra_ap_ide_db::base_db::TOOL_SOURCE_ROOTS)
         .find_map(|(_, root)| root.source_root(db).file_for_path(&wanted).copied())
 }
 

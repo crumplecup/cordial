@@ -111,9 +111,13 @@ path mapping an old saved state's item identities need: `original_path`, `copy_r
 `shared_copies` and `context_crates` fields, `change_context_copies`, and the tests of the copy design (`context_crates`, `context_crates_cost`,
 `context_scope`, the copy variants of `cfg_contexts`, `leaf_functions`, `segments`, `context_flips`).
 
+Also deleted, in the vendored crates and the loader: `Crate.canonical`, `affected_files` and `share_modules` (`ra_ap_base_db`), their readers (the
+macro call sharing in `hir_expand`, the item tree key in `hir_def`), the `shared_modules` query, `SharedModules`, `own_modules` and the original-map half
+of the collector's reuse (`Taken::Original`; what is left takes from the map this process made last or, after a restore, from the cells the state held),
+and in the loader `canonical_id`/`canonical_description`, `original_path`/`copy_root_of` and the copy branch of `places_in`, `file_at` and `crate_of`.
+
 Kept, because the planner needs them: `contexts/gates.rs` (`gates_of`, the gate clauses a context must satisfy) and the name extraction of
-`contexts/flips.rs` that it uses. Not done: `Crate.canonical` in `vendor/ra_ap_base_db`, `shared_modules` and the `share_modules`/`affected_files`
-crate fields in `vendor/ra_ap_hir_def` (the copy design's, now unread by the loader), and the `original_path` mapping in `item_key.rs`.
+`contexts/flips.rs` that it uses. A saved state from before this has the removed crate fields, so it does not restore: the first run after this is cold.
 
 ## Order and stopping
 
