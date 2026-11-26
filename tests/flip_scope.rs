@@ -1,7 +1,7 @@
 //! A flipped pass is over the crates the target reaches, not every crate of the workspace.
 
 use cordial::{
-    CfgContextMode, CfgPlanning, CrateTarget, SemanticCargoOptions, SemanticContextKey, SourceDatabase,
+    CfgPlanning, CrateTarget, SemanticCargoOptions, SemanticContextKey, SourceDatabase,
 };
 use miette::{IntoDiagnostic, Result};
 use std::sync::{Arc, Mutex};
@@ -74,8 +74,7 @@ fn a_target_flips_the_crates_it_holds_and_depends_on_and_not_the_rest_of_the_wor
     let root = workspace()?;
     let options = SemanticCargoOptions::default()
         .with_cfg_contexts(vec![SemanticContextKey::enabling(["kani"])])
-        .with_cfg_planning(CfgPlanning::Explicit)
-        .with_cfg_context_mode(CfgContextMode::Flips);
+        .with_cfg_planning(CfgPlanning::Explicit);
     let reach = Reach::default();
     let subscriber = tracing_subscriber::registry().with(reach.clone());
     tracing::subscriber::with_default(subscriber, || -> Result<()> {
@@ -147,8 +146,7 @@ fn the_first_flip_of_a_crates_cfg_does_not_make_the_library_verify_again() -> Re
     let root = workspace()?;
     let options = SemanticCargoOptions::default()
         .with_cfg_contexts(vec![SemanticContextKey::enabling(["kani"])])
-        .with_cfg_planning(CfgPlanning::Explicit)
-        .with_cfg_context_mode(CfgContextMode::Flips);
+        .with_cfg_planning(CfgPlanning::Explicit);
     let harvests = Harvests::default();
     let subscriber = tracing_subscriber::registry().with(harvests.clone());
     tracing::subscriber::with_default(subscriber, || -> Result<()> {

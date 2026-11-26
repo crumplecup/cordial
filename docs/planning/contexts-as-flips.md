@@ -99,10 +99,21 @@ it is not started.
 
 ### Phase 3. Delete the copy design
 
-Only after Phases 1 and 2 are green and the amenable run is equal: `context_crates.rs`, `context_shares.rs`,
-`contexts/{flips,gates,reuse,copy_functions}.rs` (keeping what discovery in `plan.rs` needs), `Crate.canonical`,
-`shared_modules`/`own_modules`/`take_shared_child`/`SharedWithOriginal`, the retirement keys for copies, and their
-tests. Each removal is its own commit with the targeted tests green.
+**Done (2026-11-26).** The mode is gone: `CfgContextMode`, `with_cfg_context_mode` and the `cfg_context_mode` key (a stale key is ignored with a
+warning: config loading cannot fail). A context is read by flipping the cfg of the workspace's crates, and there is nothing else. The parity gate
+was waived: copies is itself wrong on the tracing findings (it misses functions that only a context has, and reports functions the source instruments),
+so the oracle is what the source says, and the tests that read results (`cfg_contexts`, `context_flips`, `flip_scope`, `saved_contexts`, `segments`) are
+the gate.
+
+Deleted: `add_context_crates` and the copy half of `context_crates.rs` (what is left is `ContextCrates`, the crates a context flips, and the
+path mapping an old saved state's item identities need: `original_path`, `copy_root_of`), `context_shares.rs`, `contexts/copy_functions.rs`,
+`contexts/reuse.rs`, the copy branches of the contexts and leaves passes, the saved copy contexts (the state keeps an empty `contexts` list), the
+`shared_copies` and `context_crates` fields, `change_context_copies`, and the tests of the copy design (`context_crates`, `context_crates_cost`,
+`context_scope`, the copy variants of `cfg_contexts`, `leaf_functions`, `segments`, `context_flips`).
+
+Kept, because the planner needs them: `contexts/gates.rs` (`gates_of`, the gate clauses a context must satisfy) and the name extraction of
+`contexts/flips.rs` that it uses. Not done: `Crate.canonical` in `vendor/ra_ap_base_db`, `shared_modules` and the `share_modules`/`affected_files`
+crate fields in `vendor/ra_ap_hir_def` (the copy design's, now unread by the loader), and the `original_path` mapping in `item_key.rs`.
 
 ## Order and stopping
 

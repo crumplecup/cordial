@@ -94,8 +94,7 @@ impl SourceDatabase {
             });
             return had_work;
         }
-        let excluded = self.shadow_crates();
-        let mut functions = attach_db(&self.db, || local_functions(&self.db, &excluded));
+        let mut functions = attach_db(&self.db, || local_functions(&self.db));
         if let Some(store) = crate::result_store::current() {
             // What an earlier process of this run did is in the store, and is not done again.
             let done = store.names(crate::result_store::EVIDENCE);
@@ -544,13 +543,10 @@ fn source_root_size(db: &RootDatabase, krate: Crate) -> (u64, u64) {
 /// methods with their default bodies, and the methods of every impl.
 #[instrument(level = "debug", skip(db))]
 #[hotpath::measure]
-fn local_functions(
-    db: &RootDatabase,
-    excluded: &std::collections::BTreeSet<ra_ap_ide_db::base_db::Crate>,
-) -> Vec<Function> {
+fn local_functions(db: &RootDatabase) -> Vec<Function> {
     let mut functions = Vec::new();
     for krate in Crate::all(db) {
-        if !krate.origin(db).is_local() || excluded.contains(&krate.base()) {
+        if !krate.origin(db).is_local() {
             continue;
         }
         let before = functions.len();

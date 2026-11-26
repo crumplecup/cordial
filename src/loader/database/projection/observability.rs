@@ -17,9 +17,8 @@ impl SourceDatabase {
         let held = self.held_files(root)?;
         SourceObservability::collect_with(root, &held, |path, tree| {
             let original = self.file_id(path)?;
-            let file = context
-                .and_then(|context| context.copy_of(original))
-                .unwrap_or(original);
+            // A context is flipped in the ordinary crates: the file is the ordinary build's.
+            let file = original;
             let key = ScanKey::new(
                 &self.db,
                 file,

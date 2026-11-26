@@ -2,7 +2,7 @@
 //! `cfg_attr(not(kani), ...)`, is instrumented in the tracing inventory whichever way the context is read.
 
 use cordial::{
-    CfgContextMode, CfgPlanning, CrateTarget, IrView, SemanticCargoOptions, SemanticContextKey, SourceDatabase,
+    CfgPlanning, CrateTarget, IrView, SemanticCargoOptions, SemanticContextKey, SourceDatabase,
 };
 use miette::{IntoDiagnostic, Result};
 use std::collections::BTreeMap;
@@ -89,14 +89,13 @@ fn specimen() -> Result<tempfile::TempDir> {
 }
 
 /// The functions of the tracing inventory of the crate, by path, and whether each is instrumented.
-fn inventory(root: &std::path::Path, mode: CfgContextMode) -> Result<BTreeMap<String, bool>> {
+fn inventory(root: &std::path::Path) -> Result<BTreeMap<String, bool>> {
     let options = SemanticCargoOptions::default()
         .with_cfg_contexts(vec![
             SemanticContextKey::enabling(["kani"]),
             SemanticContextKey::enabling(["feature=verus"]),
         ])
-        .with_cfg_planning(CfgPlanning::Explicit)
-        .with_cfg_context_mode(mode);
+        .with_cfg_planning(CfgPlanning::Explicit);
     let mut session = SourceDatabase::load_with(root, &options).into_diagnostic()?;
     let graph = session
         .project(&CrateTarget::new("app", root), &[root.join("src/lib.rs"), root.join("src/verus_render.rs")])
@@ -123,7 +122,7 @@ fn what_the_inventory_says_of_functions_only_a_context_has_is_what_their_attribu
     let _serial = SERIAL.lock().unwrap();
     cordial::init_tracing();
     let root = specimen()?;
-    let found = inventory(root.path(), CfgContextMode::Flips)?;
+    let found = inventory(root.path())?;
     assert_eq!(found.get("ordinary"), Some(&true), "not vacuous: {found:?}");
     assert_eq!(found.get("carrier"), Some(&true), "written as `tracing::instrument` in a module only a context has: {found:?}");
     assert_eq!(found.get("aliased"), Some(&true), "an alias in a module only a context has: {found:?}");

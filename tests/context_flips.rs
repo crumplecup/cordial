@@ -1,11 +1,9 @@
-//! A cfg context analysed by flipping the ordinary crates' own cfg gives what the copies gave.
-//!
-//! The same expectations as `cfg_contexts.rs`, read through `CfgContextMode::Flips`: no crate is added, the cfg of
-//! the workspace's own crates is written, the context is read from the same crates and files, and the ordinary cfg
-//! is written back.
+//! What a cfg context that is read by flipping the ordinary crates' own cfg gives, beyond what `cfg_contexts.rs` expects of any
+//! context: no crate is added, the cfg of the workspace's own crates is written, the context is read from the same crates and
+//! files, and the ordinary cfg is written back.
 
 use cordial::{
-    CfgContextMode, CfgPlanning, CrateIr, CrateTarget, EdgeKind, IrView, NodeId,
+    CfgPlanning, CrateIr, CrateTarget, EdgeKind, IrView, NodeId,
     SemanticCargoOptions, SemanticContextKey, SourceDatabase,
 };
 use miette::{IntoDiagnostic, Result};
@@ -126,8 +124,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Flipped {
 fn project(contexts: Vec<SemanticContextKey>, root: &Path, flipped: &Flipped) -> Result<CrateIr> {
     let options = SemanticCargoOptions::default()
         .with_cfg_contexts(contexts)
-        .with_cfg_planning(CfgPlanning::Explicit)
-        .with_cfg_context_mode(CfgContextMode::Flips);
+        .with_cfg_planning(CfgPlanning::Explicit);
     let subscriber = tracing_subscriber::registry().with(flipped.clone());
     tracing::subscriber::with_default(subscriber, || {
         let mut session = SourceDatabase::load_with(root, &options).into_diagnostic()?;
@@ -315,8 +312,7 @@ pub mod proofs {
 fn run_saving(root: &Path, saved: &cordial::SavedState) -> Result<(bool, CrateIr)> {
     let options = SemanticCargoOptions::default()
         .with_cfg_contexts(vec![kani()])
-        .with_cfg_planning(CfgPlanning::Explicit)
-        .with_cfg_context_mode(CfgContextMode::Flips);
+        .with_cfg_planning(CfgPlanning::Explicit);
     let mut session =
         SourceDatabase::load_saved(root, &options, Some(saved.clone())).into_diagnostic()?;
     let restored = session.restored();
@@ -502,8 +498,7 @@ fn a_context_that_keeps_the_atoms_of_the_one_before_does_not_lower_their_files_a
     let ab = SemanticContextKey::enabling(["feature=\"a\"", "feature=\"b\""]);
     let options = SemanticCargoOptions::default()
         .with_cfg_contexts(vec![a, ab])
-        .with_cfg_planning(CfgPlanning::Explicit)
-        .with_cfg_context_mode(CfgContextMode::Flips);
+        .with_cfg_planning(CfgPlanning::Explicit);
     let trees = ItemTrees::default();
     let subscriber = tracing_subscriber::registry().with(trees.clone());
     tracing::subscriber::with_default(subscriber, || -> Result<()> {
@@ -625,8 +620,7 @@ fn the_bodies_a_flip_changed_are_made_again_before_anything_runs_in_parallel() -
         tracing::subscriber::with_default(subscriber, || -> Result<()> {
             let options = SemanticCargoOptions::default()
                 .with_cfg_contexts(vec![kani()])
-                .with_cfg_planning(CfgPlanning::Explicit)
-                .with_cfg_context_mode(CfgContextMode::Flips);
+                .with_cfg_planning(CfgPlanning::Explicit);
             let mut session = SourceDatabase::load_with(root.path(), &options).into_diagnostic()?;
             session
                 .project(&CrateTarget::new("gated", root.path()), &[root.path().join("src/lib.rs")])
@@ -740,8 +734,7 @@ fn what_two_contexts_add_in_turn_is_not_read_after_it_is_gone() -> Result<()> {
     let subscriber = tracing_subscriber::registry().with(reads.clone());
     let options = SemanticCargoOptions::default()
         .with_cfg_contexts(vec![kani(), creusot()])
-        .with_cfg_planning(CfgPlanning::Explicit)
-        .with_cfg_context_mode(CfgContextMode::Flips);
+        .with_cfg_planning(CfgPlanning::Explicit);
     tracing::subscriber::with_default(subscriber, || -> Result<()> {
         for _ in 0..2 {
             let mut session =
@@ -1012,7 +1005,7 @@ type FunctionsByFile = ((u64, u64), Vec<(String, u64)>);
 
 /// What the context `-unix` says it has of a crate whose root is `library` and which has `src/platform.rs`: the
 /// functions it has, and the files it took as they are.
-fn functions_of_a_crate_without_unix(mode: CfgContextMode, library: &str) -> Result<FunctionsByFile> {
+fn functions_of_a_crate_without_unix(library: &str) -> Result<FunctionsByFile> {
     let root = fixture_with(library)?;
     std::fs::write(
         root.path().join("src/platform.rs"),
@@ -1021,8 +1014,7 @@ fn functions_of_a_crate_without_unix(mode: CfgContextMode, library: &str) -> Res
     .into_diagnostic()?;
     let options = SemanticCargoOptions::default()
         .with_cfg_contexts(vec![SemanticContextKey::new(Vec::<String>::new(), ["unix"])])
-        .with_cfg_planning(CfgPlanning::Explicit)
-        .with_cfg_context_mode(mode);
+        .with_cfg_planning(CfgPlanning::Explicit);
     let report = FunctionsReport::default();
     let subscriber = tracing_subscriber::registry().with(report.clone());
     tracing::subscriber::with_default(subscriber, || -> Result<()> {
@@ -1043,13 +1035,13 @@ fn functions_of_a_crate_without_unix(mode: CfgContextMode, library: &str) -> Res
 }
 
 /// `platform` is declared, and only where `unix` is set.
-fn functions_without_unix(mode: CfgContextMode) -> Result<FunctionsByFile> {
-    functions_of_a_crate_without_unix(mode, "#[cfg(unix)]\nmod platform;\npub fn alive() -> u32 { 1 }\n")
+fn functions_without_unix() -> Result<FunctionsByFile> {
+    functions_of_a_crate_without_unix("#[cfg(unix)]\nmod platform;\npub fn alive() -> u32 { 1 }\n")
 }
 
 /// `platform.rs` is a file no module declares, as `src/quality/exceptions.rs` of `elicit_doc` is.
-fn functions_of_a_file_no_module_declares(mode: CfgContextMode) -> Result<FunctionsByFile> {
-    functions_of_a_crate_without_unix(mode, "pub fn alive() -> u32 { 1 }\n")
+fn functions_of_a_file_no_module_declares() -> Result<FunctionsByFile> {
+    functions_of_a_crate_without_unix("pub fn alive() -> u32 { 1 }\n")
 }
 
 #[test]
@@ -1057,22 +1049,9 @@ fn functions_of_a_file_no_module_declares(mode: CfgContextMode) -> Result<Functi
 fn a_file_no_module_declares_has_no_active_functions_in_a_context() -> Result<()> {
     let _serial = SERIAL.lock().unwrap();
     cordial::init_tracing();
-    let (totals, files) = functions_of_a_file_no_module_declares(CfgContextMode::Flips)?;
+    let (totals, files) = functions_of_a_file_no_module_declares()?;
     assert_eq!(totals, (1, 0));
     assert_eq!(files, [("lib.rs".to_owned(), 1), ("platform.rs".to_owned(), 0)]);
-    Ok(())
-}
-
-#[test]
-#[tracing::instrument(level = "debug", err(level = "warn"))]
-fn the_copy_design_counts_the_functions_of_a_file_no_module_declares_as_active() -> Result<()> {
-    let _serial = SERIAL.lock().unwrap();
-    cordial::init_tracing();
-    // The 13 functions of `src/quality/exceptions.rs` that `elicit_doc` had active in the copies run and not in the
-    // flips run: nothing declares the file, and the copy takes it as it is. Removed with the copy design.
-    let (totals, files) = functions_of_a_file_no_module_declares(CfgContextMode::Copies)?;
-    assert_eq!(totals, (3, 2), "no gate names `unix`, so both files are taken as they are");
-    assert_eq!(files, [("lib.rs".to_owned(), 1), ("platform.rs".to_owned(), 2)]);
     Ok(())
 }
 
@@ -1082,30 +1061,12 @@ fn a_file_only_a_disabled_atom_declares_has_no_active_functions_in_the_context_t
     let _serial = SERIAL.lock().unwrap();
     cordial::init_tracing();
     // The module is not in the crate without `unix`, so its two functions are not active there: only `alive` is.
-    let (totals, files) = functions_without_unix(CfgContextMode::Flips)?;
+    let (totals, files) = functions_without_unix()?;
     assert_eq!(totals, (1, 0), "functions, and files taken as they are");
     assert_eq!(
         files,
         [("lib.rs".to_owned(), 1), ("platform.rs".to_owned(), 0)],
         "the log says which file has the function"
-    );
-    Ok(())
-}
-
-#[test]
-#[tracing::instrument(level = "debug", err(level = "warn"))]
-fn the_copy_design_counts_the_functions_of_a_file_a_context_disables_as_active() -> Result<()> {
-    let _serial = SERIAL.lock().unwrap();
-    cordial::init_tracing();
-    // Why the third amenable context had 216 active functions in the copies run and 39 in the flips run: the copy
-    // takes a file whose words no gate names as it is, and counts every function in it active, whether the crate has
-    // the module or not. Removed with the copy design (Phase 3), with the parity it was the exception to.
-    let (totals, files) = functions_without_unix(CfgContextMode::Copies)?;
-    assert_eq!(totals, (3, 1), "functions, and files taken as they are");
-    assert_eq!(
-        files,
-        [("lib.rs".to_owned(), 1), ("platform.rs".to_owned(), 2)],
-        "and the file that the crate does not have is the one with the two"
     );
     Ok(())
 }

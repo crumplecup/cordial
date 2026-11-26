@@ -16,7 +16,6 @@
 //! missing producer records and copied inputs can still
 //! accumulate.
 
-mod copy_functions;
 mod flip;
 mod flips;
 mod gates;
@@ -25,18 +24,13 @@ mod leaves;
 mod merge;
 mod pass;
 mod plan;
-mod reuse;
 
 #[cfg(not(feature = "tracing"))]
 pub(super) use flip::FlipSession;
-pub(super) use flips::Reach;
 #[cfg(feature = "tracing")]
 pub(super) use leaves::leaf_files;
-pub(super) use gates::flipped_names_of;
-pub(super) use gates::{atoms_of, idents_of};
 pub(super) use pass::{ContextsState, FunctionNodes, FunctionNodesState};
 pub(super) use plan::guard;
-pub(super) use reuse::{Classified, Leaves, moves_modules};
 
 use crate::SemanticContextKey;
 use ra_ap_cfg::{CfgAtom, CfgDiff, CfgOptions};
@@ -48,24 +42,10 @@ use tracing::instrument;
 impl super::SourceDatabase {
     /// Finish the context's persistence work before asking for eviction. Keeping its
     /// fingerprints now lets the final save reuse them without rebuilding its indexes.
-    #[instrument(level = "debug", skip(self, context))]
+    #[instrument(level = "debug", skip(self))]
     #[hotpath::measure(impl_type = "SourceDatabase")]
-    fn finish_context(&mut self, context: &crate::ContextCrates, after: &str) {
-        // A copy another context may take is kept until the pass ends, unless memory is short.
-        let held: std::collections::BTreeSet<InputCrate> = if crate::memory_limit::pressured() {
-            self.release_shared_copies(after);
-            std::collections::BTreeSet::new()
-        } else {
-            self.shared_copies
-                .values()
-                .map(|shared| shared.copy)
-                .collect()
-        };
-        let finished: Vec<InputCrate> = context
-            .shadows()
-            .filter(|krate| !held.contains(krate))
-            .collect();
-        self.retire_crates(&finished, after);
+    fn finish_context(&mut self, after: &str) {
+        self.retire_crates(&[], after);
     }
 
     /// Retire what `crates` own: their persistence work first, so that the final save reuses their
@@ -159,12 +139,6 @@ impl LocalCfgs {
         self.ordinary
             .iter()
             .map(|(krate, options)| (krate, options))
-    }
-
-    /// The change to a cfg set that `context` makes.
-    #[instrument(level = "trace", skip(context))]
-    pub(super) fn diff_of(context: &SemanticContextKey) -> CfgDiff {
-        Self::diff(context)
     }
 
     /// Each local crate's ordinary cfg set beside the one `context` gives it,

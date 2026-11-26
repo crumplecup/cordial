@@ -96,10 +96,6 @@ impl SourceDatabase {
             changed.push(path);
         }
         change.apply(&mut self.db);
-        // Every context's copy of a changed file follows it.
-        for (file, text) in texts {
-            self.change_context_copies(file, &text);
-        }
         self.revision += 1;
         Ok(SyncOutcome::Updated(changed))
     }

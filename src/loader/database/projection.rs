@@ -221,8 +221,7 @@ impl SourceDatabase {
         // A run that can end at the boundary between them (one in processes, for memory) keeps the order that has one.
         #[cfg(feature = "tracing")]
         let mut session = {
-            let one_session = self.flips_contexts()
-                && !(crate::result_store::active() && crate::memory_limit::resumable())
+            let one_session = !(crate::result_store::active() && crate::memory_limit::resumable())
                 && !self.unit_is_done("contexts")
                 && !self.unit_is_done("leaves");
             if one_session {

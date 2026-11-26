@@ -63,8 +63,6 @@ impl SegmentEntry {
 pub(super) struct Restored {
     pub(super) database: RootDatabase,
     pub(super) paths: Vec<VfsPath>,
-    /// The cfg contexts the saved run had added, as that run left them.
-    pub(super) contexts: Vec<super::ContextCrates>,
     /// Whether this is the base state a project starts from when it has none of its own, and not the
     /// state the project's last run left.
     pub(super) from_base: bool,
@@ -205,7 +203,6 @@ impl SavedState {
         &self,
         database: &mut RootDatabase,
         vfs: &Vfs,
-        contexts: &[super::ContextCrates],
     ) -> CordialResult<usize> {
         let name = self
             .dir
@@ -224,12 +221,8 @@ impl SavedState {
             rmp_serde::to_vec(&database.files().dump()).map_err(|error| self.encoding(&error))?;
         let crates = rmp_serde::to_vec(&database.crates_map().dump())
             .map_err(|error| self.encoding(&error))?;
-        let order = ra_ap_ide_db::base_db::all_crates(&*database);
-        let contexts: Vec<_> = contexts
-            .iter()
-            .filter_map(|context| context.to_saved(&order))
-            .collect();
-        let contexts = rmp_serde::to_vec(&contexts).map_err(|error| self.encoding(&error))?;
+        // The state has a list of the contexts a run added as copies; a context is flipped now, and there is none to list.
+        let contexts = rmp_serde::to_vec(&Vec::<()>::new()).map_err(|error| self.encoding(&error))?;
         super::cold_texts::attach_library_sources(database, vfs);
         let database: &mut dyn salsa::Database = database;
         crate::host::event("analysis state: encoding the memos".to_owned());
@@ -487,26 +480,15 @@ impl SavedState {
             );
             let paths = rmp_serde::from_slice(&paths)
                 .map_err(|error| format!("paths unreadable ({error})"))?;
-            let saved: Vec<super::context_crates::SavedContext> = rmp_serde::from_slice(&contexts)
+            // A state an earlier version saved lists copied contexts; there are none to take up.
+            let _: Vec<serde::de::IgnoredAny> = rmp_serde::from_slice(&contexts)
                 .map_err(|error| format!("contexts unreadable ({error})"))?;
-            let order = ra_ap_ide_db::base_db::all_crates(&database);
-            let contexts = saved
-                .into_iter()
-                .map(|context| super::ContextCrates::from_saved(context, &order))
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| "a saved context names a crate that is not there".to_owned())?;
             ra_ap_hir_ty::query_ownership::register(&mut database);
             super::scan_queries::register_query_ownership(&mut database);
-            let roots: Vec<_> = contexts
-                .iter()
-                .flat_map(super::ContextCrates::shadows)
-                .map(|krate| salsa::plumbing::AsId::as_id(&krate))
-                .collect();
-            salsa::activate_owner_roots(&mut database, &roots);
+            salsa::activate_owner_roots(&mut database, &[]);
             Ok(Restored {
                 database,
                 paths,
-                contexts,
                 from_base: false,
                 segments,
                 canonical,
@@ -755,7 +737,7 @@ impl super::SourceDatabase {
         let started = std::time::Instant::now();
         let saved_state = {
             let _write = crate::Segment::begin("write");
-            saved.save(&mut self.db, &self.vfs, &self.context_crates)
+            saved.save(&mut self.db, &self.vfs)
         };
         crate::process_memory::log("save: state written");
         match saved_state {
@@ -798,7 +780,6 @@ impl super::SourceDatabase {
                 "an input"
             );
         }
-        let shadows = self.shadow_crates();
         for krate in ra_ap_ide_db::base_db::all_crates(&self.db).iter() {
             tracing::debug!(
                 target: "cordial::tables",
@@ -807,7 +788,6 @@ impl super::SourceDatabase {
                 hex = format_args!("{:#x}", krate.as_id().as_bits()),
                 name = %crate_name(&self.db, *krate),
                 root = %self.vfs.file_path(krate.data(&self.db).root_file_id),
-                context_copy = shadows.contains(krate),
                 "an input"
             );
         }

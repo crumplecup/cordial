@@ -6,7 +6,7 @@
 //! calls it from a method that an attribute macro made whatever the cfg is.
 
 use cordial::{
-    CfgContextMode, CfgPlanning, CrateTarget, SemanticCargoOptions, SemanticContextKey, SourceDatabase,
+    CfgPlanning, CrateTarget, SemanticCargoOptions, SemanticContextKey, SourceDatabase,
 };
 use miette::{IntoDiagnostic, Result};
 use std::sync::{Arc, Mutex};
@@ -188,8 +188,7 @@ fn a_context_that_turns_off_an_attribute_macro_in_a_dependency_does_not_expand_i
     let root = specimen()?;
     let options = SemanticCargoOptions::default()
         .with_cfg_contexts(vec![SemanticContextKey::enabling(["kani"])])
-        .with_cfg_planning(CfgPlanning::Explicit)
-        .with_cfg_context_mode(CfgContextMode::Flips);
+        .with_cfg_planning(CfgPlanning::Explicit);
     let crates = Crates::default();
     // What `RUST_LOG` asks for is said to the terminal beside what the test collects, and nothing is without it.
     let subscriber = tracing_subscriber::registry()

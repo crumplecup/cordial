@@ -7,26 +7,21 @@
 //! into the IR.
 
 use super::LocalCfgs;
-use super::copy_functions::copy_functions;
-use super::flips::{Flips, Reach};
 use super::merge::{Pending, declares_a_name_twice, group};
 use super::plan::{Covered, asked};
 use crate::loader::database::{
     SourceDatabase,
-    edition::edition_of,
-    item_key::{self, ItemKey},
+    item_key,
     populate::expanded_definition,
-    queries::{evidence_of, persisted_evidence},
+    queries::evidence_of,
     types,
 };
 use crate::{
     CfgPlanning, CordialResult, CrateIr, NodeId, SemanticContextFunction, SemanticContextKey,
     SemanticContextPlan, SemanticItemId,
 };
-use ra_ap_cfg::CfgOptions;
 use ra_ap_hir::{Semantics, attach_db};
 use ra_ap_syntax::{AstNode, TextRange, ast};
-use salsa::plumbing::AsId;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use tracing::instrument;
@@ -176,12 +171,6 @@ impl FunctionNodes {
         }
     }
 
-    /// The nodes of the functions in the file at `path`.
-    #[instrument(level = "trace", skip(self, path))]
-    pub(in crate::loader::database) fn in_file(&self, path: &Path) -> &[NodeId] {
-        self.by_file.get(path).map_or(&[], Vec::as_slice)
-    }
-
     #[instrument(level = "trace", skip(self, path, range))]
     pub(in crate::loader::database) fn get(&self, path: &Path, range: TextRange) -> Option<NodeId> {
         self.nodes.get(&(path.to_path_buf(), range)).copied()
@@ -219,7 +208,6 @@ impl SourceDatabase {
         if let Some(own) = own {
             self.finish_session(own);
         }
-        self.release_shared_copies("cfg contexts");
         // Gated code is extra evidence: failing to analyse it must not fail a run
         // that asked for nothing else. The plan says it is incomplete, and the log
         // carries the whole error chain.
@@ -260,7 +248,6 @@ impl SourceDatabase {
         let options = self.cargo_options.clone().unwrap_or_default();
         let automatic = *options.cfg_planning() == CfgPlanning::Automatic;
         let ordinary = SemanticContextKey::ordinary();
-        let in_place = *options.cfg_context_mode() == crate::CfgContextMode::Flips;
         let mut covered = Covered::default();
         let mut wanted = Wanted::default();
         if let Some(state) = resume {
@@ -288,11 +275,7 @@ impl SourceDatabase {
         if automatic && !self.has_resumed_contexts(analysed, &wanted) {
             let _plan = crate::Segment::begin("plan");
             let _watch = crate::process_memory::Watch::start("planning scan".to_owned());
-            let planned_over: std::collections::BTreeSet<_> = if in_place {
-                cfgs.cfgs().map(|(krate, _)| *krate).collect()
-            } else {
-                self.analysed_crates()
-            };
+            let planned_over: std::collections::BTreeSet<_> = cfgs.cfgs().map(|(krate, _)| *krate).collect();
             wanted.add(asked(
                 &self.db,
                 &ordinary,
@@ -308,7 +291,7 @@ impl SourceDatabase {
         let mut failure = None;
         // The context the cfg is as of: a flip is written over it, so the nearest one is taken next.
         let mut current = ordinary.clone();
-        while let Some(pending) = wanted.next_after(in_place.then_some(&current)) {
+        while let Some(pending) = wanted.next_after(Some(&current)) {
             current = pending.key().clone();
             let context = pending.key().clone();
             let _context_segment = crate::Segment::begin("context");
@@ -321,17 +304,7 @@ impl SourceDatabase {
                 crate::process_memory::Watch::start(format!("cfg context {}", analysed.len() + 1));
             let stage = std::time::Instant::now();
             let enter = crate::Segment::begin("enter");
-            let added = match if in_place {
-                Ok(self.flip_context(cfgs, &context))
-            } else {
-                self.add_context_crates(&context)
-            } {
-                Ok(added) => added,
-                Err(error) => {
-                    self.evict_regenerable("failed cfg context registration");
-                    return Err(error);
-                }
-            };
+            let added = self.flip_context(cfgs, &context);
             let entered = stage.elapsed();
             drop(enter);
             crate::process_memory::log("cfg context entered");
@@ -345,12 +318,11 @@ impl SourceDatabase {
                 for half in pending.halves().into_iter().rev() {
                     wanted.queue.push_front(half);
                 }
-                self.finish_context(&added, "split cfg context");
+                self.finish_context("split cfg context");
                 continue;
             }
             let index = u32::try_from(analysed.len()).unwrap_or(u32::MAX);
             analysed.push(context.clone());
-            let pairs = cfgs.pairs(&context);
             let files = Files {
                 paths,
                 nodes,
@@ -359,7 +331,7 @@ impl SourceDatabase {
             };
             let stage = std::time::Instant::now();
             let harvest = crate::Segment::begin("harvest");
-            let outcome = self.harvest(&context, index, &pairs, &files, graph);
+            let outcome = self.harvest(&context, index, &files, graph);
             let harvested = stage.elapsed();
             drop(harvest);
             if let Some(modules) = run.as_ref().and_then(|run| run.modules()) {
@@ -392,7 +364,7 @@ impl SourceDatabase {
             // Ask for eviction only once those consumers have finished.
             let stage = std::time::Instant::now();
             let end = crate::Segment::begin("end");
-            self.end_context(&added, "cfg context", cfgs, run.as_mut());
+            self.end_context("cfg context", cfgs, run.as_mut());
             if crate::memory_limit::pressured() {
                 graph.drop_decoded_attrs();
             }
@@ -578,13 +550,10 @@ impl SourceDatabase {
         &self,
         context: &SemanticContextKey,
         index: u32,
-        pairs: &[(CfgOptions, CfgOptions)],
         files: &Files<'_>,
         graph: &mut CrateIr,
     ) -> CordialResult<()> {
-        if files.context.is_in_place() {
-            self.say_the_crates(&format!("flipped {context}"), Some(&files.context.crate_set()));
-        }
+        self.say_the_crates(&format!("flipped {context}"), Some(&files.context.crate_set()));
         attach_db(&self.db, || {
             let sema = Semantics::new(&self.db);
             let roots = self
@@ -602,8 +571,6 @@ impl SourceDatabase {
             // Each call as the facts give its target, as the context's copy names it (which is what
             // can be located) and as the ordinary build names it (which is what is recorded).
             let mut calls: Vec<(NodeId, SemanticItemId, SemanticItemId)> = Vec::new();
-            let (mut saved_files, mut rust_analyzer_files, mut aliased_files) =
-                (0usize, 0usize, 0usize);
             // The functions the context's copy has, and those of them it kept full facts for
             // (the rest are only marked active): the share a context changes.
             let (mut functions, mut kept, mut new_here) = (0usize, 0usize, 0usize);
@@ -632,105 +599,13 @@ impl SourceDatabase {
             for path in files.paths {
                 say_file(file_started, functions);
                 file_started = Some((path.as_ref(), functions));
-                let original = self.file_id(path)?;
-                let in_place = files.context.is_in_place();
-                if files.context.is_aliased(original) {
-                    // The context takes this file as it is: its functions are the ordinary
-                    // build's, active here as there, and nothing in the file is switched.
-                    aliased_files += 1;
-                    for node in files.nodes.in_file(path) {
-                        push_activity(graph, *node, index)?;
-                        functions += 1;
-                        if let Some(function) = crate::IrView::semantic_function(graph, *node)? {
-                            definitions.insert(*function.definition(), *node);
-                        }
-                    }
-                    continue;
-                }
-                // The context's copy of the file, which has the same text.
-                let Some(file) = files.context.file_for(original) else {
-                    continue;
-                };
-                // The functions of the copy as the last run saved them, when every one of them can
-                // be found again from its description: nothing is asked of rust-analyzer.
-                let listed = if in_place { None } else { copy_functions(&self.db, file) };
-                if let Some(records) =
-                    listed.filter(|records| records.iter().all(|record| *record.found()))
-                {
-                    saved_files += 1;
-                    // The copy has the original's text: its gates are read once, from the original,
-                    // and its syntax is the original's, which is parsed only if a function asks.
-                    let flips = Flips::of_file(&self.db, original, pairs, Reach::Written);
-                    let items = std::cell::OnceCell::new();
-                    for record in records {
-                        let range =
-                            TextRange::new((*record.start()).into(), (*record.end()).into());
-                        let Some(node) = files.nodes.get(path, range) else {
-                            continue;
-                        };
-                        let key = ItemKey::new(&self.db, record.key().clone());
-                        let own = SemanticItemId::new(key.as_id().as_bits());
-                        definitions.insert(canonical_id(own), node);
-                        push_activity(graph, node, index)?;
-                        functions += 1;
-                        let new = crate::IrView::semantic_function(graph, node)?.is_none();
-                        if new {
-                            new_here += 1;
-                            locator.record_trait_implementation(graph, own, node)?;
-                        }
-                        let relevant = new
-                            || flips.touches(range)
-                            || (flips.has_names()
-                                && items
-                                    .get_or_init(|| functions_by_range(&self.db, original))
-                                    .get(&range)
-                                    .is_some_and(|function| flips.mentions(function.syntax())));
-                        if !relevant {
-                            continue;
-                        }
-                        kept += 1;
-                        let facts =
-                            persisted_evidence(&self.db, key).as_ref().ok_or_else(|| {
-                                crate::CordialError::workspace_source_facts_missing(
-                                    "semantic function source",
-                                )
-                            })?;
-                        let facts = match record.anchor() {
-                            Some(anchor) => facts.with_ranges_from(*anchor as usize),
-                            None => facts.clone(),
-                        };
-                        for call in facts.calls() {
-                            if let crate::SemanticCallTarget::Function(target) = call.target() {
-                                calls.push((node, canonical_id(*target), *target));
-                            }
-                        }
-                        let facts = facts.map_identities(&mut |id| canonical_id(id));
-                        push_facts(
-                            graph,
-                            node,
-                            SemanticContextFunction::new(context.clone(), facts),
-                        )?;
-                    }
-                    continue;
-                }
-                tracing::info!(
-                    target: "cordial::semantic::fallback",
-                    step = "harvest",
-                    %context,
-                    file = %path.display(),
-                    listed = listed.is_some(),
-                    unfound = listed.map_or(0, |records| records.iter().filter(|record| !*record.found()).count()),
-                    "a copy's functions are read through rust-analyzer"
-                );
-                rust_analyzer_files += 1;
-                if in_place {
-                    self.say_the_crates_of_a_file(path, file, files.context);
-                    if files.unresolved.contains(path) {
-                        self.record_context_attributes(path, file, context, files.nodes, graph)?;
-                    }
+                // The context reads the files of the ordinary crates: the file is the ordinary build's.
+                let file = self.file_id(path)?;
+                self.say_the_crates_of_a_file(path, file, files.context);
+                if files.unresolved.contains(path) {
+                    self.record_context_attributes(path, file, context, files.nodes, graph)?;
                 }
                 let tree = sema.parse(sema.attach_first_edition(file));
-                let flips = Flips::collect(&tree, pairs, Reach::Written);
                 for function in tree.syntax().descendants().filter_map(ast::Fn::cast) {
                     let range = function.syntax().text_range();
                     let Some(node) = files.nodes.get(path, range) else {
@@ -743,9 +618,7 @@ impl SourceDatabase {
                             None => continue,
                         },
                     };
-                    if in_place {
-                        self.say_how_a_function_was_found(&function, definition, via_to_def, files.context);
-                    }
+                    self.say_how_a_function_was_found(&function, definition, via_to_def, files.context);
                     definitions.insert(
                         canonical_id(types::identity(&self.db, definition.into())),
                         node,
@@ -763,64 +636,56 @@ impl SourceDatabase {
                         )?;
                     }
                     let facts = evidence_of(&self.db, definition).as_ref();
-                    if in_place {
-                        // The crates are the ordinary ones, so what is asked of them is the ordinary build's
-                        // own answer when the cfg changed nothing it read: the facts are kept when they are
-                        // not the ordinary ones.
-                        let Some(facts) = facts else {
-                            if new {
-                                return Err(crate::CordialError::workspace_source_facts_missing(
-                                    "semantic function source",
-                                ));
-                            }
-                            continue;
-                        };
-                        let here = super::super::queries::in_file(&self.db, definition, facts)
-                            .map_identities(&mut |id| canonical_id(id));
-                        if ordinary.as_ref() == Some(&here) {
-                            continue;
+                    // The crates are the ordinary ones, so what is asked of them is the ordinary build's
+                    // own answer when the cfg changed nothing it read: the facts are kept when they are
+                    // not the ordinary ones.
+                    let Some(facts) = facts else {
+                        if new {
+                            return Err(crate::CordialError::workspace_source_facts_missing(
+                                "semantic function source",
+                            ));
                         }
-                        if let Some(ordinary) = ordinary.as_ref() {
-                            let parts = ordinary.parts_that_differ(&here);
-                            for part in &parts {
-                                *differing.entry(*part).or_default() += 1;
-                            }
-                            *differing_together.entry(format!("{parts:?}")).or_default() += 1;
-                            if parts.contains(&crate::FactPart::Definition) {
-                                let change = format!(
-                                    "{:?} -> {:?}",
-                                    item_key::made_how(&self.db, *ordinary.definition()),
-                                    item_key::made_how(&self.db, *here.definition())
-                                );
-                                *identity_changes.entry(change).or_default() += 1;
-                            }
-                            if named < KEPT_NAMED {
-                                named += 1;
-                                tracing::info!(
-                                    target: "cordial::semantic::kept",
-                                    %context,
-                                    function = here.label(),
-                                    parts = ?parts,
-                                    detail = parts
-                                        .iter()
-                                        .map(|part| format!("{part:?}: {}", ordinary.difference_in(&here, *part)))
-                                        .collect::<Vec<_>>()
-                                        .join(" | "),
-                                    ordinary_definition = item_key::description_of(&self.db, *ordinary.definition()),
-                                    context_definition = item_key::description_of(&self.db, *here.definition()),
-                                    "a function the ordinary build has, whose facts this context changes"
-                                );
-                            }
-                        }
-                    } else if !(new || flips.touches(range) || flips.mentions(function.syntax())) {
+                        continue;
+                    };
+                    let here = super::super::queries::in_file(&self.db, definition, facts)
+                        .map_identities(&mut |id| canonical_id(id));
+                    if ordinary.as_ref() == Some(&here) {
                         continue;
                     }
+                    if let Some(ordinary) = ordinary.as_ref() {
+                        let parts = ordinary.parts_that_differ(&here);
+                        for part in &parts {
+                            *differing.entry(*part).or_default() += 1;
+                        }
+                        *differing_together.entry(format!("{parts:?}")).or_default() += 1;
+                        if parts.contains(&crate::FactPart::Definition) {
+                            let change = format!(
+                                "{:?} -> {:?}",
+                                item_key::made_how(&self.db, *ordinary.definition()),
+                                item_key::made_how(&self.db, *here.definition())
+                            );
+                            *identity_changes.entry(change).or_default() += 1;
+                        }
+                        if named < KEPT_NAMED {
+                            named += 1;
+                            tracing::info!(
+                                target: "cordial::semantic::kept",
+                                %context,
+                                function = here.label(),
+                                parts = ?parts,
+                                detail = parts
+                                    .iter()
+                                    .map(|part| format!("{part:?}: {}", ordinary.difference_in(&here, *part)))
+                                    .collect::<Vec<_>>()
+                                    .join(" | "),
+                                ordinary_definition = item_key::description_of(&self.db, *ordinary.definition()),
+                                context_definition = item_key::description_of(&self.db, *here.definition()),
+                                "a function the ordinary build has, whose facts this context changes"
+                            );
+                        }
+                    }
+
                     kept += 1;
-                    let facts = facts.ok_or_else(|| {
-                        crate::CordialError::workspace_source_facts_missing(
-                            "semantic function source",
-                        )
-                    })?;
                     let facts = super::super::queries::in_file(&self.db, definition, facts);
                     for call in facts.calls() {
                         if let crate::SemanticCallTarget::Function(target) = call.target() {
@@ -839,16 +704,13 @@ impl SourceDatabase {
             tracing::info!(
                 target: "cordial::semantic::contexts",
                 %context,
-                saved_files,
-                rust_analyzer_files,
-                aliased_files,
                 functions,
                 new_here,
                 kept,
                 differing = ?differing,
                 differing_together = ?differing_together,
                 identity_changes = ?identity_changes,
-                "the files of a context's copy: read from saved lists, and through rust-analyzer"
+                "the files of a flipped context"
             );
             let mut edges: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
             let mut external: BTreeMap<NodeId, BTreeSet<crate::FunctionLocation>> = BTreeMap::new();
@@ -877,23 +739,6 @@ impl SourceDatabase {
             Ok(())
         })
     }
-}
-
-/// The functions of `file`, by where each is: read from the file's parse.
-#[instrument(level = "trace", skip(db))]
-#[hotpath::measure]
-pub(super) fn functions_by_range(
-    db: &ra_ap_ide_db::RootDatabase,
-    file: ra_ap_vfs::FileId,
-) -> HashMap<TextRange, ast::Fn> {
-    edition_of(db, file)
-        .parse(db)
-        .tree()
-        .syntax()
-        .descendants()
-        .filter_map(ast::Fn::cast)
-        .map(|function| (function.syntax().text_range(), function))
-        .collect()
 }
 
 /// The files of one projection, the graph node of each function in them, and the

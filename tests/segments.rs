@@ -1,7 +1,7 @@
-//! Regions of a run say what they cost, whatever the mode, so that two runs are compared region by region.
+//! Regions of a run say what they cost, so that two runs are compared region by region.
 
 use cordial::{
-    CfgContextMode, CfgPlanning, CrateTarget, Segment, SemanticCargoOptions, SemanticContextKey, SourceDatabase,
+    CfgPlanning, CrateTarget, Segment, SemanticCargoOptions, SemanticContextKey, SourceDatabase,
 };
 use miette::{IntoDiagnostic, Result};
 use std::sync::{Arc, Mutex};
@@ -148,23 +148,22 @@ fn a_segment_inside_another_has_its_name_in_front_and_ends_first_and_says_the_sc
     assert!(said[2].micros >= said[0].micros, "the outer one holds the inner one: {said:?}");
 }
 
-/// A crate with a gate the context `kani` turns on, in `mode`, and what its run said of its regions.
-fn regions_of_a_run(mode: CfgContextMode) -> Result<Vec<Said>> {
+/// A crate with a gate the context `kani` turns on, and what its run said of its regions.
+fn regions_of_a_run() -> Result<Vec<Said>> {
     regions_of_a_crate(
-        mode,
         "pub fn alive() -> u32 { 1 }\n#[cfg(kani)]\npub fn harness() -> u32 { alive() }\n",
     )
 }
 
-/// The regions a run of the context `kani` says of the crate whose root is `library`, in `mode`.
-fn regions_of_a_crate(mode: CfgContextMode, library: &str) -> Result<Vec<Said>> {
-    regions_of(mode, SemanticContextKey::enabling(["kani"]), &[("src/lib.rs", library)])
+/// The regions a run of the context `kani` says of the crate whose root is `library`.
+fn regions_of_a_crate(library: &str) -> Result<Vec<Said>> {
+    regions_of(SemanticContextKey::enabling(["kani"]), &[("src/lib.rs", library)])
 }
 
-/// The regions a run of `context` says of the crate with these files (the first is its root), in `mode`, with the
-/// queries it executed counted.
-fn regions_of(mode: CfgContextMode, context: SemanticContextKey, files: &[(&str, &str)]) -> Result<Vec<Said>> {
-    Ok(regions_and_forgets(mode, context, files)?.0)
+/// The regions a run of `context` says of the crate with these files (the first is its root), with the queries it
+/// executed counted.
+fn regions_of(context: SemanticContextKey, files: &[(&str, &str)]) -> Result<Vec<Said>> {
+    Ok(regions_and_forgets(context, files)?.0)
 }
 
 /// What events of cordial said, by message and the names of their fields: what a run tells, which a test can ask for.
@@ -198,18 +197,16 @@ type Forgotten = (u64, String);
 
 /// [`regions_of`], and what each forget of the run dropped.
 fn regions_and_forgets(
-    mode: CfgContextMode,
     context: SemanticContextKey,
     files: &[(&str, &str)],
 ) -> Result<(Vec<Said>, Vec<Forgotten>)> {
-    let (said, forgotten, _) = a_run(mode, context, files, None)?;
+    let (said, forgotten, _) = a_run(context, files, None)?;
     Ok((said, forgotten))
 }
 
-/// A run of `context` over the crate with these files, in `mode`, that saves its state if `saved` is given: what its
+/// A run of `context` over the crate with these files that saves its state if `saved` is given: what its
 /// regions said, what its forgets dropped, and what its events told.
 fn a_run(
-    mode: CfgContextMode,
     context: SemanticContextKey,
     files: &[(&str, &str)],
     saved: Option<cordial::SavedState>,
@@ -228,8 +225,7 @@ fn a_run(
     }
     let options = SemanticCargoOptions::default()
         .with_cfg_contexts(vec![context])
-        .with_cfg_planning(CfgPlanning::Explicit)
-        .with_cfg_context_mode(mode);
+        .with_cfg_planning(CfgPlanning::Explicit);
     let segments = Segments::default();
     let forgets = Forgets::default();
     let told = Told::default();
@@ -254,46 +250,40 @@ fn a_run(
 
 #[test]
 #[tracing::instrument(level = "debug", err(level = "warn"))]
-fn every_region_of_the_context_pass_says_what_it_cost_in_both_modes() -> Result<()> {
+fn every_region_of_the_context_pass_says_what_it_cost() -> Result<()> {
     let _serial = SERIAL.lock().unwrap();
     cordial::init_tracing();
-    for mode in [CfgContextMode::Copies, CfgContextMode::Flips] {
-        let said = regions_of_a_run(mode)?;
-        let labels: std::collections::BTreeSet<&str> = said.iter().map(|said| said.label.as_str()).collect();
-        // What both modes do for each context, under the projection of the package.
-        for expected in [
-            "projection",
-            "projection/contexts",
-            "projection/contexts/context",
-            "projection/contexts/context/enter",
-            "projection/contexts/context/harvest",
-            "projection/contexts/context/end",
-            "projection/contexts/context/kept",
-            "projection/save",
-        ] {
-            assert!(labels.contains(expected), "{mode:?} says nothing of `{expected}`: {labels:#?}");
-        }
-        assert!(said.iter().all(|said| said.scope == "gated"), "the package is said in every region: {said:?}");
-        let flips = [
-            "projection/contexts/context/enter/flip_write",
-            "projection/finish_flips",
-            "projection/finish_flips/restore",
-            "projection/finish_flips/forget_flipped",
-            "projection/finish_flips/forget_changed",
-            "projection/finish_flips/settle_flipped",
-            "projection/finish_flips/settle_flipped/settle",
-            "projection/finish_flips/settle_flipped/settle/maps",
-            "projection/finish_flips/settle_flipped/settle/bodies",
-            "projection/finish_flips/settle_flipped/settle/blocks",
-            "projection/finish_flips/settle_flipped/forget_undeclared",
-        ];
-        for expected in flips {
-            assert_eq!(
-                labels.contains(expected),
-                mode == CfgContextMode::Flips,
-                "`{expected}` is said by flips and not by copies; {mode:?}: {labels:#?}"
-            );
-        }
+    let said = regions_of_a_run()?;
+    let labels: std::collections::BTreeSet<&str> = said.iter().map(|said| said.label.as_str()).collect();
+    // What each context does, under the projection of the package.
+    for expected in [
+        "projection",
+        "projection/contexts",
+        "projection/contexts/context",
+        "projection/contexts/context/enter",
+        "projection/contexts/context/harvest",
+        "projection/contexts/context/end",
+        "projection/contexts/context/kept",
+        "projection/save",
+    ] {
+        assert!(labels.contains(expected), "says nothing of `{expected}`: {labels:#?}");
+    }
+    assert!(said.iter().all(|said| said.scope == "gated"), "the package is said in every region: {said:?}");
+    let flips = [
+        "projection/contexts/context/enter/flip_write",
+        "projection/finish_flips",
+        "projection/finish_flips/restore",
+        "projection/finish_flips/forget_flipped",
+        "projection/finish_flips/forget_changed",
+        "projection/finish_flips/settle_flipped",
+        "projection/finish_flips/settle_flipped/settle",
+        "projection/finish_flips/settle_flipped/settle/maps",
+        "projection/finish_flips/settle_flipped/settle/bodies",
+        "projection/finish_flips/settle_flipped/settle/blocks",
+        "projection/finish_flips/settle_flipped/forget_undeclared",
+    ];
+    for expected in flips {
+        assert!(labels.contains(expected), "`{expected}` is not said: {labels:#?}");
     }
     Ok(())
 }
@@ -320,8 +310,8 @@ fn a_flip_that_changes_nothing_verifies_memos_in_proportion_to_the_crate_and_not
     let _serial = SERIAL.lock().unwrap();
     cordial::init_tracing();
     let harvest = "projection/contexts/context/harvest";
-    let small = totals(&regions_of_a_crate(CfgContextMode::Flips, &plain_crate(5))?, harvest).1;
-    let large = totals(&regions_of_a_crate(CfgContextMode::Flips, &plain_crate(50))?, harvest).1;
+    let small = totals(&regions_of_a_crate(&plain_crate(5))?, harvest).1;
+    let large = totals(&regions_of_a_crate(&plain_crate(50))?, harvest).1;
     // The library's memos (about 113,000 of them) were verified by the first write of a local crate's cfg, which was
     // a write at medium durability: five functions cost 112,800 memos and fifty cost 113,610.
     assert!(small < 500, "a crate of 5 functions has its own memos verified, not the library's: {small}");
@@ -386,7 +376,7 @@ fn the_context_pass_and_the_leaf_pass_are_one_flipped_session() -> Result<()> {
     cordial::init_tracing();
     let files = crate_with_unit_and_leaf_tests();
     let borrowed: Vec<(&str, &str)> = files.iter().map(|(path, text)| (*path, text.as_str())).collect();
-    let said = regions_of(CfgContextMode::Flips, SemanticContextKey::enabling(["test"]), &borrowed)?;
+    let said = regions_of(SemanticContextKey::enabling(["test"]), &borrowed)?;
     let finishes: Vec<&str> =
         said.iter().map(|said| said.label.as_str()).filter(|label| label.ends_with("/finish_flips")).collect();
     // The cfg is put back, what the flips changed forgotten and the maps settled once, when the last flip is done:
@@ -402,7 +392,7 @@ fn the_context_pass_and_the_leaf_pass_are_one_flipped_session() -> Result<()> {
 fn a_region_says_how_many_names_it_read_by_key_and_how_many_keys_it_touched() -> Result<()> {
     let _serial = SERIAL.lock().unwrap();
     cordial::init_tracing();
-    let said = regions_of_a_run(CfgContextMode::Flips)?;
+    let said = regions_of_a_run()?;
     let reads: u64 = said.iter().filter(|said| said.label == "projection").map(|said| said.keyed[0]).sum();
     let touches: u64 = said.iter().filter(|said| said.label == "projection").map(|said| said.keyed[1]).sum();
     assert!(reads > 0, "resolving names reads them by key: {said:?}");
@@ -422,7 +412,6 @@ fn a_run_says_what_each_stage_wrote_started_walked_and_forgot() -> Result<()> {
     let state = tempfile::tempdir().into_diagnostic()?;
     let saved = cordial::SavedState::at(state.path().join("analysis-state"));
     let (said, _, told) = a_run(
-        CfgContextMode::Flips,
         SemanticContextKey::enabling(["kani"]),
         &[("src/lib.rs", "pub fn alive() -> u32 { 1 }\n#[cfg(kani)]\npub fn harness() -> u32 { alive() }\n")],
         Some(saved),

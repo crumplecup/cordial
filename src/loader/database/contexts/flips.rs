@@ -7,18 +7,9 @@
 //! it sits inside a flipped gate, holds one, or mentions a name a flipped gate
 //! defines, imports or uses.
 
-use super::plan::guard;
-use ra_ap_cfg::CfgOptions;
-use ra_ap_syntax::{AstNode, SourceFile, SyntaxNode, TextRange, ast, ast::HasName};
+use ra_ap_syntax::{AstNode, SyntaxNode, ast, ast::HasName};
 use std::collections::BTreeSet;
 use tracing::instrument;
-
-/// The gates one file has that a context flips.
-#[derive(Debug, Default)]
-pub(super) struct Flips {
-    hosts: Vec<TextRange>,
-    names: BTreeSet<String>,
-}
 
 /// Which names of a flipped gate make the code that mentions them relevant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,88 +22,6 @@ pub(in crate::loader::database) enum Reach {
     /// and for an `impl` or a `use` the names its header writes (what it adds to, or brings in), and not what
     /// the bodies it holds use.
     Defined,
-}
-
-impl Flips {
-    /// Gates of `tree` whose predicate differs between any `(ordinary, context)`
-    /// cfg pair, with the names defined or used inside them.
-    #[instrument(level = "debug", skip_all)]
-    #[hotpath::measure(impl_type = "Flips")]
-    pub(super) fn collect(
-        tree: &SourceFile,
-        pairs: &[(CfgOptions, CfgOptions)],
-        reach: Reach,
-    ) -> Self {
-        let mut flips = Self::default();
-        for attr in tree.syntax().descendants().filter_map(ast::Attr::cast) {
-            if !matches!(attr.meta(), Some(ast::Meta::CfgMeta(_))) {
-                continue;
-            }
-            let Some(host) = attr.syntax().parent() else {
-                continue;
-            };
-            let predicate = guard(&host);
-            let flipped = pairs.iter().any(|(ordinary, context)| {
-                predicate_holds(ordinary, &predicate) != predicate_holds(context, &predicate)
-            });
-            if !flipped {
-                continue;
-            }
-            flips.hosts.push(host.text_range());
-            flips.names.extend(host_names(&host, reach));
-        }
-        flips
-    }
-
-    /// The flips of the gates `hosts`, which are the ones that flip.
-    pub(super) fn from_hosts<'a>(
-        hosts: impl Iterator<Item = &'a super::gates::CfgHost>,
-        reach: Reach,
-    ) -> Self {
-        let mut flips = Self::default();
-        for host in hosts {
-            flips.hosts.push(host.range);
-            flips.names.extend(match reach {
-                Reach::Written => host.written.iter().cloned(),
-                Reach::Seen => host.seen.iter().cloned(),
-                Reach::Defined => host.defined.iter().cloned(),
-            });
-        }
-        flips
-    }
-
-    /// The names the flipped gates make relevant.
-    pub(super) fn names(&self) -> &BTreeSet<String> {
-        &self.names
-    }
-
-    /// Whether the context flips any gate of the file.
-    pub(super) fn is_flipped(&self) -> bool {
-        !self.hosts.is_empty()
-    }
-
-    /// Whether any name is defined or used inside a flipped gate: when none is, no function
-    /// mentions one.
-    pub(super) fn has_names(&self) -> bool {
-        !self.names.is_empty()
-    }
-
-    /// Whether `range` lies inside a flipped gate, or contains one.
-    #[instrument(level = "trace", skip(self, range))]
-    pub(super) fn touches(&self, range: TextRange) -> bool {
-        self.hosts
-            .iter()
-            .any(|host| host.contains_range(range) || range.contains_range(*host))
-    }
-
-    /// Whether `node` mentions a name a flipped gate defines, imports or uses.
-    #[instrument(level = "trace", skip_all)]
-    pub(super) fn mentions(&self, node: &SyntaxNode) -> bool {
-        !self.names.is_empty()
-            && node.descendants().any(|child| {
-                ast::NameRef::cast(child).is_some_and(|name| self.names.contains(name.text()))
-            })
-    }
 }
 
 /// The names a gate on `host` makes relevant to the code that mentions them.
@@ -212,8 +121,3 @@ fn defined_names(host: &SyntaxNode) -> BTreeSet<String> {
     names
 }
 
-#[instrument(level = "debug", skip(cfg, predicate))]
-#[hotpath::measure]
-pub(super) fn predicate_holds(cfg: &CfgOptions, predicate: &ra_ap_cfg::CfgExpr) -> bool {
-    cfg.check(predicate).unwrap_or(true)
-}

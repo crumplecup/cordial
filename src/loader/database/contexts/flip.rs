@@ -72,7 +72,7 @@ impl SourceDatabase {
     /// contexts are copied and not flipped).
     #[instrument(level = "debug", skip(self, paths))]
     pub(in crate::loader::database) fn begin_session(&mut self, paths: &[std::path::PathBuf]) -> FlipSession {
-        let reach = if self.flips_contexts() { self.crates_reaching(paths) } else { self.analysed_crates() };
+        let reach = self.crates_reaching(paths);
         let cfgs = LocalCfgs::capture(&self.db, &reach);
         let run = self.begin_flips(&cfgs);
         FlipSession { cfgs, run }
@@ -267,21 +267,12 @@ impl SourceDatabase {
         only
     }
 
-    /// Whether a context is analysed by flipping the ordinary crates' cfg, as the options say.
-    pub(in crate::loader::database) fn flips_contexts(&self) -> bool {
-        self.cargo_options
-            .as_ref()
-            .is_some_and(|options| *options.cfg_context_mode() == crate::CfgContextMode::Flips)
-    }
-
     /// A pass over the contexts begins: the local crates as they are are the ordinary build, when the contexts are
     /// flipped.
     pub(super) fn begin_flips(&mut self, cfgs: &LocalCfgs) -> Option<FlipRun> {
         let _begin = crate::Segment::begin("begin_flips");
-        if self.flips_contexts() {
-            self.say_the_crates("ordinary", None);
-        }
-        self.flips_contexts().then(|| FlipRun {
+        self.say_the_crates("ordinary", None);
+        Some(FlipRun {
             start: self.revision(),
             ordinary: self.ordinary_state(cfgs),
             only: std::collections::HashSet::new(),
@@ -291,10 +282,9 @@ impl SourceDatabase {
     /// A context is finished. For a flip, what only it has is told before eviction takes the values its members
     /// are read from, and kept for the end of the pass: the cfg stays as it is, and the next context is written
     /// over it.
-    #[instrument(level = "debug", skip(self, added, cfgs, run))]
+    #[instrument(level = "debug", skip(self, cfgs, run))]
     pub(super) fn end_context(
         &mut self,
-        added: &ContextCrates,
         after: &str,
         cfgs: &LocalCfgs,
         run: Option<&mut FlipRun>,
@@ -305,7 +295,7 @@ impl SourceDatabase {
         }
         {
             let _finish = crate::Segment::begin("finish_context");
-            self.finish_context(added, after);
+            self.finish_context(after);
         }
         self.report_slots(after);
     }

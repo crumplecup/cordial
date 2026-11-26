@@ -172,22 +172,19 @@ enabled = false
 }
 
 #[test]
-fn a_cfg_context_is_analysed_from_copies_unless_the_workspace_says_flips() -> miette::Result<()> {
+fn a_stale_cfg_context_mode_key_is_ignored_and_the_rest_of_the_file_is_read() -> miette::Result<()> {
     cordial::init_tracing();
     let workspace = tempfile::tempdir().into_diagnostic()?;
     let store = tempfile::tempdir().into_diagnostic()?;
-    assert_eq!(
-        *load_cordial_config(workspace.path(), store.path()).cfg_context_mode(),
-        cordial::CfgContextMode::Copies
-    );
+    assert!(!*load_cordial_config(workspace.path(), store.path()).reuse_across_edits());
     fs::write(
         workspace.path().join("cordial.toml"),
-        "cfg_context_mode = \"flips\"\n",
+        "cfg_context_mode = \"copies\"\nreuse_across_edits = true\n",
     )
     .into_diagnostic()?;
-    assert_eq!(
-        *load_cordial_config(workspace.path(), store.path()).cfg_context_mode(),
-        cordial::CfgContextMode::Flips
+    assert!(
+        *load_cordial_config(workspace.path(), store.path()).reuse_across_edits(),
+        "a key that no longer exists does not stop the others from being read"
     );
     Ok(())
 }

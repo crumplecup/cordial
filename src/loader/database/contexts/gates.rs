@@ -6,7 +6,7 @@
 //! it is read once from the original (not once more for every copy of it in every context). It is
 //! a query of the database, so an edit to the file reads it again.
 
-use super::flips::{Flips, Reach};
+use super::flips::Reach;
 use super::plan::{Clause, clauses, guard};
 use crate::loader::database::edition::edition_of;
 use crate::loader::database::item_key::{self, ItemKey};
@@ -139,72 +139,3 @@ pub(super) fn gates_of(db: &RootDatabase, file: FileId) -> Option<&FileGates> {
     Some(gates_in(semantic, item_key::file_scope(db, file)?))
 }
 
-/// The identifiers in the file's code, or `None` when its gates are not known.
-#[instrument(level = "trace", skip(db))]
-pub(in crate::loader::database) fn idents_of(
-    db: &RootDatabase,
-    file: FileId,
-) -> Option<&BTreeSet<String>> {
-    gates_of(db, file).map(|gates| &gates.idents)
-}
-
-/// The cfg atoms the file names, or `None` when it reads the cfg some way its predicates do not say
-/// (or its gates are not known): what it depends on is then more than what it names.
-#[instrument(level = "trace", skip(db))]
-pub(in crate::loader::database) fn atoms_of(
-    db: &RootDatabase,
-    file: FileId,
-) -> Option<&BTreeSet<String>> {
-    gates_of(db, file)
-        .filter(|gates| !gates.opaque)
-        .map(|gates| &gates.atoms)
-}
-
-/// The names the gates of `file` that the context flips make visible.
-#[instrument(level = "trace", skip(db, pairs))]
-pub(in crate::loader::database) fn flipped_names_of(
-    db: &RootDatabase,
-    file: FileId,
-    pairs: &[(ra_ap_cfg::CfgOptions, ra_ap_cfg::CfgOptions)],
-    reach: Reach,
-) -> BTreeSet<String> {
-    Flips::of_file(db, file, pairs, reach).names().clone()
-}
-
-impl Flips {
-    /// The gates of `file` that differ between any `(ordinary, context)` cfg pair, from the file's
-    /// saved gates, or from its tree when they cannot be made.
-    #[instrument(level = "debug", skip(db, pairs))]
-    #[hotpath::measure]
-    pub(super) fn of_file(
-        db: &RootDatabase,
-        file: FileId,
-        pairs: &[(ra_ap_cfg::CfgOptions, ra_ap_cfg::CfgOptions)],
-        reach: Reach,
-    ) -> Self {
-        match gates_of(db, file) {
-            Some(gates) => Self::of(gates, pairs, reach),
-            None => Self::collect(&edition_of(db, file).parse(db).tree(), pairs, reach),
-        }
-    }
-
-    /// The gates of `gates` that differ between any `(ordinary, context)` cfg pair: the same as
-    /// reading them from the file's tree, from what was read once.
-    #[instrument(level = "debug", skip_all)]
-    #[hotpath::measure(impl_type = "Flips")]
-    pub(super) fn of(
-        gates: &FileGates,
-        pairs: &[(ra_ap_cfg::CfgOptions, ra_ap_cfg::CfgOptions)],
-        reach: Reach,
-    ) -> Self {
-        Self::from_hosts(
-            gates.cfg_hosts.iter().filter(|host| {
-                pairs.iter().any(|(ordinary, context)| {
-                    super::flips::predicate_holds(ordinary, &host.predicate)
-                        != super::flips::predicate_holds(context, &host.predicate)
-                })
-            }),
-            reach,
-        )
-    }
-}

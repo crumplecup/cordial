@@ -5,36 +5,19 @@
 //! function's calls from the context's copied crates. The ordinary build's
 //! inputs stay unchanged. Nothing here adds a node to the library's graph.
 
-use super::copy_functions::copy_functions;
-use super::flips::{Flips, Reach};
-use super::pass::functions_by_range;
 use super::plan::{Covered, asked};
 use crate::loader::database::{
     SourceDatabase,
-    item_key::ItemKey,
     populate::expanded_definition,
-    queries::{evidence_of, persisted_evidence},
+    queries::evidence_of,
 };
 use crate::{CordialResult, CrateIr, FunctionLocation, LeafFunction, SemanticContextKey};
-use ra_ap_cfg::CfgOptions;
 use ra_ap_hir::{Semantics, attach_db};
-use ra_ap_syntax::{AstNode, TextRange, ast, ast::HasName};
+use ra_ap_syntax::{AstNode, ast, ast::HasName};
 use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
 
 use tracing::instrument;
-
-/// What a leaf context after the first reads of the functions it has: the ones a gate it flips (from
-/// the first's cfg) can change, and those the contexts before it did not have.
-///
-/// A function with no flipped gate in it, around it, or in a name it mentions has the same facts
-/// as it had where it was first read, and joining them again adds nothing.
-struct Flipped<'a> {
-    /// Each local crate's cfg in the first context beside the one in this.
-    pairs: Vec<(CfgOptions, CfgOptions)>,
-    /// The functions the contexts before this read.
-    known: &'a BTreeSet<FunctionLocation>,
-}
 
 /// Where the loop over the leaf files' contexts has got to, as another process can take it up from.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -84,7 +67,6 @@ impl SourceDatabase {
         let mut leaves: Vec<LeafFunction> = Vec::new();
         if !files.is_empty() {
             let read = self.read_leaf_contexts(&files, &mut leaves, session);
-            self.release_shared_copies("leaf contexts");
             read?;
         }
         graph.set_attr(
@@ -120,7 +102,6 @@ impl SourceDatabase {
         };
         let super::flip::FlipSession { cfgs, run } = session;
         let cfgs = &*cfgs;
-        let in_base: Vec<CfgOptions> = cfgs.pairs(&base).into_iter().map(|(_, cfg)| cfg).collect();
         let mut covered = Covered::default();
         let mut seen = vec![base.clone()];
         let mut queue = VecDeque::from([base.clone()]);
@@ -143,41 +124,19 @@ impl SourceDatabase {
             });
         }
         let mut outcome = Ok(());
-        let flips = self.flips_contexts();
         let mut current = SemanticContextKey::ordinary();
-        while let Some(context) = next_leaf_context(&mut queue, flips.then_some(&current)) {
+        while let Some(context) = next_leaf_context(&mut queue, Some(&current)) {
             current = context.clone();
             let _leaf = crate::Segment::begin("leaf");
             let stage = std::time::Instant::now();
             let enter = crate::Segment::begin("enter");
-            let added = match if flips {
-                Ok(self.flip_context(cfgs, &context))
-            } else {
-                self.add_context_crates(&context)
-            } {
-                Ok(added) => added,
-                Err(error) => {
-                    self.evict_regenerable("failed leaf context registration");
-                    outcome = Err(error);
-                    break;
-                }
-            };
+            let added = self.flip_context(cfgs, &context);
             let entered = stage.elapsed();
             drop(enter);
             let stage = std::time::Instant::now();
             let read = crate::Segment::begin("read");
             let mut found = Vec::new();
-            let known: BTreeSet<FunctionLocation> =
-                leaves.iter().map(|leaf| leaf.location().clone()).collect();
-            let flipped = (context != base).then(|| Flipped {
-                pairs: in_base
-                    .iter()
-                    .cloned()
-                    .zip(cfgs.pairs(&context).into_iter().map(|(_, cfg)| cfg))
-                    .collect(),
-                known: &known,
-            });
-            outcome = self.read_leaves(files, &added, flipped.as_ref(), &mut found);
+            outcome = self.read_leaves(files, &added, &mut found);
             drop(read);
             tracing::info!(
                 target: "cordial::semantic::leaves",
@@ -189,7 +148,7 @@ impl SourceDatabase {
             );
             merge(leaves, found);
             if outcome.is_err() {
-                self.end_context(&added, "failed leaf context", cfgs, run.as_mut());
+                self.end_context("failed leaf context", cfgs, run.as_mut());
                 break;
             }
             for next in asked(
@@ -207,7 +166,7 @@ impl SourceDatabase {
             }
             // Planning and persistence preparation finish before eviction.
             let end = crate::Segment::begin("end");
-            self.end_context(&added, "leaf context", cfgs, run.as_mut());
+            self.end_context("leaf context", cfgs, run.as_mut());
             drop(end);
             // What a process that takes up the run needs to go on from here is kept, and the
             // process ends here if it is the kind that does.
@@ -232,13 +191,12 @@ impl SourceDatabase {
         outcome
     }
 
-    #[instrument(level = "debug", skip(self, files, only, leaves), err(level = "warn"))]
+    #[instrument(level = "debug", skip(self, files, leaves), err(level = "warn"))]
     #[hotpath::measure]
     fn read_leaves(
         &self,
         files: &[PathBuf],
         context: &crate::ContextCrates,
-        only: Option<&Flipped<'_>>,
         leaves: &mut Vec<LeafFunction>,
     ) -> CordialResult<()> {
         attach_db(&self.db, || {
@@ -250,114 +208,6 @@ impl SourceDatabase {
                 .map(|package| package.root().clone())
                 .collect();
             let locator = super::super::external::Locator::new(&self.db, roots);
-            // The functions of each copy as the last run saved them, when every one of them can
-            // be found again from its description: their evidence is the saved evidence, and
-            // nothing is asked of rust-analyzer.
-            let mut saved = Vec::new();
-            let mut every = true;
-            for path in files {
-                let Some(file) = context.file_for(self.file_id(path)?) else {
-                    continue;
-                };
-                // The functions of a copy were listed when it was saved; flipped crates have no copy to list.
-                let listed = if context.is_in_place() { None } else { copy_functions(&self.db, file) };
-                match listed {
-                    Some(records) if records.iter().all(|record| *record.found()) => {
-                        saved.push((path, records));
-                    }
-                    _ => {
-                        every = false;
-                        break;
-                    }
-                }
-            }
-            if every {
-                // The functions to read: all of them in the first context, and in the others those
-                // a flipped gate can change or the earlier contexts did not have.
-                let mut chosen = Vec::new();
-                let mut listed = 0usize;
-                for (path, records) in saved {
-                    listed += records.len();
-                    let kept: Vec<_> = match only {
-                        None => records.iter().collect(),
-                        Some(only) => {
-                            let original = self.file_id(path)?;
-                            let flips =
-                                Flips::of_file(&self.db, original, &only.pairs, Reach::Seen);
-                            let items = std::cell::OnceCell::new();
-                            records
-                                .iter()
-                                .filter(|record| {
-                                    let range = TextRange::new(
-                                        (*record.start()).into(),
-                                        (*record.end()).into(),
-                                    );
-                                    !only.known.contains(&FunctionLocation::new(
-                                        path.clone(),
-                                        *record.start(),
-                                    )) || flips.touches(range)
-                                        || (flips.has_names()
-                                            && items
-                                                .get_or_init(|| {
-                                                    functions_by_range(&self.db, original)
-                                                })
-                                                .get(&range)
-                                                .is_some_and(|function| {
-                                                    flips.mentions(function.syntax())
-                                                }))
-                                })
-                                .collect()
-                        }
-                    };
-                    chosen.push((path, kept));
-                }
-                tracing::info!(
-                    target: "cordial::semantic::leaves",
-                    functions = listed,
-                    read = chosen.iter().map(|(_, kept)| kept.len()).sum::<usize>(),
-                    first_context = only.is_none(),
-                    "the functions of the leaf files a context reads"
-                );
-                let keys: Vec<String> = chosen
-                    .iter()
-                    .flat_map(|(_, records)| records.iter().map(|record| record.key().clone()))
-                    .collect();
-                self.prime("leaf files", &keys, |db, text| {
-                    let _ = persisted_evidence(db, ItemKey::new(db, text.clone()));
-                });
-                for (path, records) in chosen {
-                    for record in records {
-                        let key = ItemKey::new(&self.db, record.key().clone());
-                        let Some(facts) = persisted_evidence(&self.db, key).as_ref() else {
-                            continue;
-                        };
-                        let callees = facts
-                            .calls()
-                            .iter()
-                            .filter_map(|call| call.callee().clone())
-                            .collect();
-                        let called = facts
-                            .calls()
-                            .iter()
-                            .filter_map(|call| match call.target() {
-                                crate::SemanticCallTarget::Function(id) => locator.locate(*id),
-                                _ => None,
-                            })
-                            .collect();
-                        leaves.push(LeafFunction::new(
-                            FunctionLocation::new(path.clone(), *record.start()),
-                            callees,
-                            called,
-                        ));
-                    }
-                }
-                return Ok(());
-            }
-            tracing::info!(
-                target: "cordial::semantic::fallback",
-                step = "leaves",
-                "a context's copy has a function a description cannot find again: its functions are read through rust-analyzer"
-            );
             // Each context is a new cfg, so none of the results are computed yet:
             // evaluate the leaf functions together, then read them below.
             let mut definitions = Vec::new();

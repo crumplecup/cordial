@@ -88,7 +88,7 @@ impl SourceDatabase {
             mut db,
             vfs,
             server,
-            kept,
+            restored,
         } = load_database(workspace, &config, saved.as_ref())?;
         crate::process_memory::log("rust-analyzer database loaded");
         let context = context.finish(&db, &vfs, server.as_ref())?;
@@ -102,10 +102,8 @@ impl SourceDatabase {
             external_packages,
             cargo_options: Some(options.clone()),
             proc_macro_server: server,
-            restored: kept.is_some(),
+            restored,
             resume_contexts: None,
-            context_crates: kept.unwrap_or_default(),
-            shared_copies: std::collections::HashMap::new(),
             reporter: reporter.clone(),
             saved,
             saved_once: false,
@@ -234,7 +232,6 @@ fn load_database(
             tracing::info!(
                 target: "cordial::cache",
                 paths = restored.paths.len(),
-                contexts = restored.contexts.len(),
                 "the saved analysis state was restored"
             );
             crate::host::event(
@@ -265,7 +262,7 @@ fn load_database(
             let types: &dyn ra_ap_hir_ty::db::HirDatabase = &database;
             let _ = ra_ap_hir_ty::db::HirDatabase::zalsa_register_downcaster(types);
             <dyn salsa::Database>::init_view_casters(&database);
-            (database, vfs, Some(restored.contexts))
+            (database, vfs, true)
         }
         Some(Err(reason)) => {
             tracing::warn!(
@@ -294,13 +291,13 @@ fn load_database(
             (
                 super::super::scan_queries::empty_database(),
                 ra_ap_vfs::Vfs::default(),
-                None,
+                false,
             )
         }
         None => (
             super::super::scan_queries::empty_database(),
             ra_ap_vfs::Vfs::default(),
-            None,
+            false,
         ),
     };
     let (vfs, server) = load_workspace_into_db_with_vfs(
@@ -314,7 +311,7 @@ fn load_database(
         db,
         vfs,
         server,
-        kept: restored,
+        restored,
     })
 }
 
@@ -323,6 +320,6 @@ struct Loaded {
     db: RootDatabase,
     vfs: ra_ap_vfs::Vfs,
     server: Option<ra_ap_proc_macro_api::ProcMacroClient>,
-    /// The cfg contexts of the saved state the database was restored from, when it was.
-    kept: Option<Vec<crate::ContextCrates>>,
+    /// Whether the database was restored from a saved state.
+    restored: bool,
 }

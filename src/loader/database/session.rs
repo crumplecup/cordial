@@ -34,8 +34,6 @@ impl SourceDatabase {
             external_packages: Vec::new(),
             cargo_options: None,
             proc_macro_server: None,
-            context_crates: Vec::new(),
-            shared_copies: std::collections::HashMap::new(),
             reporter: Reporter::default(),
             saved: None,
             saved_once: false,
@@ -152,9 +150,6 @@ impl SourceDatabase {
         let mut change = ChangeWithProcMacros::default();
         change.change_file(file, Some(text.clone()));
         change.apply(&mut self.db);
-        // Every context's copy of the file follows, so the contexts read the
-        // same revision of the sources the ordinary build does.
-        self.change_context_copies(file, &text);
         self.revision += 1;
         Ok(())
     }

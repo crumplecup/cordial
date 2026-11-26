@@ -80,15 +80,6 @@ pub(crate) fn record_store(layout: &StoreLayout) {
     }
 }
 
-/// Put what a cfg context's copy of the workspace holds in the profile.
-#[instrument(level = "debug")]
-#[hotpath::measure]
-pub(crate) fn record_context_copy(context: &str, files: usize, bytes: usize, crates: usize) {
-    hotpath::val!(format!("storage.context.{context}.files")).set(&files);
-    hotpath::val!(format!("storage.context.{context}.bytes")).set(&bytes);
-    hotpath::val!(format!("storage.context.{context}.crates")).set(&crates);
-}
-
 /// What the Salsa database holds for one query (its memoised results) or one struct ingredient
 /// (an input, an interned identity or a tracked struct).
 #[derive(Debug, Clone, PartialEq, Eq, derive_getters::Getters, derive_new::new)]
