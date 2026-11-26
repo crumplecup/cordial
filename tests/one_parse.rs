@@ -7,6 +7,7 @@
 //! a file's tree is read from a memo. The metrics that tell the step a query ran for say it.
 
 mod support {
+    pub mod checks;
     pub mod large_files;
 }
 
@@ -15,6 +16,7 @@ use cordial::{
     StoreLayout,
 };
 use miette::{IntoDiagnostic, Result};
+use support::checks::Checks;
 use support::large_files::{crate_of_large_files, sources_of};
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::SubscriberExt;
@@ -135,7 +137,9 @@ fn parses_of(skip_priming: bool, with_entry: bool) -> Result<Parses> {
     })
 }
 
-/// With the pass, the steps find what the collectors found: no parse runs for one inside a step.
+/// With the pass, the steps find what the collectors found: no parse runs for one inside a step. The crate has a
+/// `main.rs` too, so that the step that reads the CLI layout (which reads nothing of a crate with no entry point)
+/// reads every file of the library, and its per-file query is a saved query like the others.
 #[test]
 fn the_steps_never_parse_a_file_for_the_collectors_that_read_only_its_tree() -> Result<()> {
     let Parses {
@@ -144,46 +148,22 @@ fn the_steps_never_parse_a_file_for_the_collectors_that_read_only_its_tree() -> 
         in_a_query: in_a_step,
         by_step,
         said,
-        ..
-    } = parses(false)?;
-    // That the metrics see the parses at all, or a zero below says nothing.
-    assert!(
-        all >= u64::try_from(FILES).unwrap_or(0),
-        "the parses of {FILES} files were not seen: {said:#?}"
-    );
-    assert_eq!(
-        in_a_step, 0,
-        "{in_a_step} parses ran for a collector's query ({by_extraction} for the extraction in all)\n{said:#?}"
-    );
-    // The steps that still parse a file, which the passes to come take away one by one: the list
-    // is exact, so that a step that starts to parse again, or stops, is told.
-    let remaining: Vec<&str> = by_step.keys().map(String::as_str).collect();
-    let asked: Vec<&String> = said.iter().filter(|key| key.contains("project_")).collect();
-    // No step of the projection parses a file for the collectors the pass covers. If one starts
-    // to, it is named here; the sweeps that are not yet queries (the CLI layout among them) are
-    // not in this crate's features, or would be named.
-    assert_eq!(remaining, Vec::<&str>::new(), "{by_step:?}\n{asked:#?}");
-    Ok(())
-}
-
-/// The CLI layout reads each file of the crate for its types and its `act` functions, and it is one
-/// of the collectors the pass covers: the step that joins them parses nothing, and the file's part
-/// is a saved query like the others.
-#[test]
-fn the_cli_layout_reads_the_files_from_the_pass() -> Result<()> {
-    let Parses {
-        by_step,
-        said,
         layout,
-        ..
     } = parses_of(false, true)?;
-    assert!(
-        !layout.is_empty(),
-        "the CLI layout's per-file query never ran, so this crate does not reach it: {said:#?}"
-    );
-    let remaining: Vec<&str> = by_step.keys().map(String::as_str).collect();
-    assert_eq!(remaining, Vec::<&str>::new(), "{by_step:?}\n{said:#?}");
-    Ok(())
+    let mut checks = Checks::default();
+    // That the metrics see the parses at all, or a zero below says nothing.
+    checks.check("the metrics see the parses of every file", all >= u64::try_from(FILES).unwrap_or(0), || {
+        format!("{all} parses seen, of {FILES} files: {said:#?}")
+    });
+    checks.check("the CLI layout's per-file query ran", !layout.is_empty(), || {
+        format!("this crate does not reach it: {said:#?}")
+    });
+    checks.check("no parse ran for a collector's query", in_a_step == 0, || {
+        format!("{in_a_step} parses ran for one ({by_extraction} for the extraction in all)\n{said:#?}")
+    });
+    // No step of the projection parses a file for the collectors the pass covers. If one starts to, it is named.
+    checks.check("no step of the projection parses a file", by_step.is_empty(), || format!("{by_step:?}\n{said:#?}"));
+    checks.finish()
 }
 
 /// Without the pass, the first step that asks computes it, and parses: the check above can fail.

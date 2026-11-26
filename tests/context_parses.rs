@@ -4,11 +4,16 @@
 //! asks for its syntax parses the text again, once for each context. These tests say where those
 //! parses are, by the step of the run that asked, so that the passes can be made to share them.
 
+mod support {
+    pub mod checks;
+}
+
 use cordial::{
     CfgPlanning, CrateIr, CrateTarget, IrView, MetricsLayer, SavedState, SemanticCargoOptions,
     SemanticContextKey, SourceDatabase, StoreLayout,
 };
 use miette::{IntoDiagnostic, Result};
+use support::checks::Checks;
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::SubscriberExt;
 
@@ -41,13 +46,8 @@ fn and_once_more() { gated::ordinary(); }
 fn only_under_kani() { gated::ordinary(); }
 ";
 
-/// The metrics of a projection of the crate with a context, as `(chain, parses)` of those that
-/// parse a file, in a run with no saved state (`restored` is false) or one the first run saved.
-fn parses_in_contexts(second_run: bool, with_tests: bool) -> Result<Vec<(String, u64)>> {
-    Ok(run_in_contexts(second_run, with_tests)?.0)
-}
-
-/// The same, with the projection the last run made.
+/// The metrics of a projection of the crate with a context, as `(chain, parses)` of those that parse a file, in a run with
+/// no saved state (`second_run` is false) or one the first run saved, and the projection the last run made.
 fn run_in_contexts(second_run: bool, with_tests: bool) -> Result<(Vec<(String, u64)>, CrateIr)> {
     let options = SemanticCargoOptions::default()
         .with_cfg_contexts(vec![SemanticContextKey::enabling(["kani"])])
@@ -158,38 +158,27 @@ fn by_pass(found: &[(String, u64)], query: &str) -> std::collections::BTreeMap<S
 /// The file-level query each copy of a file runs.
 const FILES_PARSE: &str = "> EditionedFileId::parse_";
 
-/// A restored run takes the functions of each copy and the gates of each original from the saved
-/// state: the passes over contexts parse nothing and read no gates.
+/// A restored run takes the functions of each context and the gates of each original from the saved state: the passes
+/// over contexts parse nothing and read no gates. What the leaf pass finds from that run is what it finds from any
+/// other: every test function of the integration test is a leaf, and each calls the library.
 #[test]
-fn a_restored_run_parses_nothing_for_the_passes_over_contexts() -> Result<()> {
-    let found = parses_in_contexts(true, true)?;
-    assert_eq!(
-        by_pass(&found, FILES_PARSE),
-        std::collections::BTreeMap::new()
-    );
+fn a_restored_run_parses_nothing_for_the_passes_over_contexts_and_finds_the_leaf_functions() -> Result<()> {
+    let (found, graph) = run_in_contexts(true, true)?;
+    let mut checks = Checks::default();
+    let parsed = by_pass(&found, FILES_PARSE);
+    checks.check("the passes over contexts parse nothing", parsed.is_empty(), || format!("{parsed:#?}"));
     let gates: u64 = found
         .iter()
         .filter(|(key, _)| {
-            key.starts_with("steps.gates_in <")
-                && key.contains("< harvest <")
-                && key.ends_with("> gates_in")
+            key.starts_with("steps.gates_in <") && key.contains("< harvest <") && key.ends_with("> gates_in")
         })
         .map(|(_, count)| *count)
         .sum();
-    assert_eq!(gates, 0, "the gates were read again: {found:#?}");
-    Ok(())
-}
-
-/// What the leaf pass finds, whichever way its contexts are read: every test function of the integration test is a leaf,
-/// and each calls the library. The result, not what it cost to find it.
-#[test]
-fn the_leaf_functions_found_through_a_context_are_every_test_function_and_each_calls_the_library() -> Result<()> {
-    let (_, graph) = run_in_contexts(false, true)?;
+    checks.check("the passes over contexts read no gates", gates == 0, || format!("{gates} read: {found:#?}"));
     let leaves = graph.leaf_functions().into_diagnostic()?;
-    assert_eq!(leaves.len(), 4, "every test function is a leaf: {leaves:#?}");
-    assert!(
-        leaves.iter().all(|leaf| !leaf.callees().is_empty()),
-        "each calls the library: {leaves:#?}"
-    );
-    Ok(())
+    checks.check("every test function is a leaf", leaves.len() == 4, || format!("{leaves:#?}"));
+    checks.check("each leaf calls the library", leaves.iter().all(|leaf| !leaf.callees().is_empty()), || {
+        format!("{leaves:#?}")
+    });
+    checks.finish()
 }

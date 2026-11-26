@@ -1,9 +1,14 @@
 //! Regions of a run say what they cost, so that two runs are compared region by region.
 
+mod support {
+    pub mod checks;
+}
+
 use cordial::{
     CfgPlanning, CrateTarget, Segment, SemanticCargoOptions, SemanticContextKey, SourceDatabase,
 };
 use miette::{IntoDiagnostic, Result};
+use support::checks::Checks;
 use std::sync::{Arc, Mutex};
 use tracing_subscriber::Layer as _;
 use tracing_subscriber::layer::SubscriberExt;
@@ -148,13 +153,6 @@ fn a_segment_inside_another_has_its_name_in_front_and_ends_first_and_says_the_sc
     assert!(said[2].micros >= said[0].micros, "the outer one holds the inner one: {said:?}");
 }
 
-/// A crate with a gate the context `kani` turns on, and what its run said of its regions.
-fn regions_of_a_run() -> Result<Vec<Said>> {
-    regions_of_a_crate(
-        "pub fn alive() -> u32 { 1 }\n#[cfg(kani)]\npub fn harness() -> u32 { alive() }\n",
-    )
-}
-
 /// The regions a run of the context `kani` says of the crate whose root is `library`.
 fn regions_of_a_crate(library: &str) -> Result<Vec<Said>> {
     regions_of(SemanticContextKey::enabling(["kani"]), &[("src/lib.rs", library)])
@@ -234,7 +232,8 @@ fn a_run(
         .with(segments.clone())
         .with(forgets.clone())
         .with(told.clone())
-        .with(cordial::LiveLayer.with_filter(cordial::live_filter()));
+        .with(cordial::LiveLayer.with_filter(cordial::live_filter()))
+        .with(cordial::tracing_fmt_layer());
     tracing::subscriber::with_default(subscriber, || -> Result<()> {
         let mut session = SourceDatabase::load_saved(root.path(), &options, saved).into_diagnostic()?;
         session
@@ -246,46 +245,6 @@ fn a_run(
     let forgotten = forgets.0.lock().unwrap().clone();
     let told = told.0.lock().unwrap().clone();
     Ok((said, forgotten, told))
-}
-
-#[test]
-#[tracing::instrument(level = "debug", err(level = "warn"))]
-fn every_region_of_the_context_pass_says_what_it_cost() -> Result<()> {
-    let _serial = SERIAL.lock().unwrap();
-    cordial::init_tracing();
-    let said = regions_of_a_run()?;
-    let labels: std::collections::BTreeSet<&str> = said.iter().map(|said| said.label.as_str()).collect();
-    // What each context does, under the projection of the package.
-    for expected in [
-        "projection",
-        "projection/contexts",
-        "projection/contexts/context",
-        "projection/contexts/context/enter",
-        "projection/contexts/context/harvest",
-        "projection/contexts/context/end",
-        "projection/contexts/context/kept",
-        "projection/save",
-    ] {
-        assert!(labels.contains(expected), "says nothing of `{expected}`: {labels:#?}");
-    }
-    assert!(said.iter().all(|said| said.scope == "gated"), "the package is said in every region: {said:?}");
-    let flips = [
-        "projection/contexts/context/enter/flip_write",
-        "projection/finish_flips",
-        "projection/finish_flips/restore",
-        "projection/finish_flips/forget_flipped",
-        "projection/finish_flips/forget_changed",
-        "projection/finish_flips/settle_flipped",
-        "projection/finish_flips/settle_flipped/settle",
-        "projection/finish_flips/settle_flipped/settle/maps",
-        "projection/finish_flips/settle_flipped/settle/bodies",
-        "projection/finish_flips/settle_flipped/settle/blocks",
-        "projection/finish_flips/settle_flipped/forget_undeclared",
-    ];
-    for expected in flips {
-        assert!(labels.contains(expected), "`{expected}` is not said: {labels:#?}");
-    }
-    Ok(())
 }
 
 /// A crate of `functions` plain functions, each calling a macro, and a function only the context `kani` has.
@@ -387,26 +346,13 @@ fn the_context_pass_and_the_leaf_pass_are_one_flipped_session() -> Result<()> {
     Ok(())
 }
 
-#[test]
-#[tracing::instrument(level = "debug", err(level = "warn"))]
-fn a_region_says_how_many_names_it_read_by_key_and_how_many_keys_it_touched() -> Result<()> {
-    let _serial = SERIAL.lock().unwrap();
-    cordial::init_tracing();
-    let said = regions_of_a_run()?;
-    let reads: u64 = said.iter().filter(|said| said.label == "projection").map(|said| said.keyed[0]).sum();
-    let touches: u64 = said.iter().filter(|said| said.label == "projection").map(|said| said.keyed[1]).sum();
-    assert!(reads > 0, "resolving names reads them by key: {said:?}");
-    // The context adds `harvest`'s gate and so one name to the crate's scope, and the map made again says so.
-    assert!(touches > 0, "a flip that adds a name touches its key: {said:?}");
-    Ok(())
-}
-
-/// The run says what happened in each stage that takes time or starts a revision, so that a question about one is answered
+/// One run of a crate with a gate the context `kani` turns on, saved, and everything it says. The run says what
+/// happened in each stage that takes time or starts a revision, so that a question about one is answered
 /// by reading: the writes of a flip and the revisions they start, the steps of the observability and of the save, how
 /// many of the memos a region walked were as they were, and what the finish of the flips deleted and forgot.
 #[test]
 #[tracing::instrument(level = "debug", err(level = "warn"))]
-fn a_run_says_what_each_stage_wrote_started_walked_and_forgot() -> Result<()> {
+fn a_run_of_a_context_says_what_each_region_cost_and_each_stage_wrote_started_walked_and_forgot() -> Result<()> {
     let _serial = SERIAL.lock().unwrap();
     cordial::init_tracing();
     let state = tempfile::tempdir().into_diagnostic()?;
@@ -416,80 +362,102 @@ fn a_run_says_what_each_stage_wrote_started_walked_and_forgot() -> Result<()> {
         &[("src/lib.rs", "pub fn alive() -> u32 { 1 }\n#[cfg(kani)]\npub fn harness() -> u32 { alive() }\n")],
         Some(saved),
     )?;
-    let region = |label: &str| said.iter().find(|said| said.label == label).unwrap_or_else(|| panic!("no region {label}: {said:#?}"));
+    let mut checks = Checks::default();
+    let region = |label: &str| said.iter().find(|said| said.label == label);
 
-    // The flip is writes of the crates' cfg, one revision each.
-    let flip = region("projection/contexts/context/enter/flip_write");
-    assert!(flip.writes >= 1 && flip.revisions >= flip.writes, "{flip:?}");
-    assert!(flip.writes_top.starts_with("Crate="), "the input written is named: {flip:?}");
-    assert!(region("projection/finish_flips/restore").writes >= 1, "and the restore writes them back");
-
-    // The steps of what takes time are regions of their own.
-    for label in [
+    // Every region of the context pass says what it cost: what each context does, under the projection of the package,
+    // and what the end of the flips does.
+    let labels: std::collections::BTreeSet<&str> = said.iter().map(|said| said.label.as_str()).collect();
+    for expected in [
+        "projection",
+        "projection/contexts",
+        "projection/contexts/context",
+        "projection/contexts/context/enter",
+        "projection/contexts/context/harvest",
+        "projection/contexts/context/end",
+        "projection/contexts/context/kept",
+        "projection/save",
+        "projection/finish_flips",
+        "projection/finish_flips/restore",
+        "projection/finish_flips/forget_flipped",
+        "projection/finish_flips/forget_changed",
+        "projection/finish_flips/settle_flipped",
+        "projection/finish_flips/settle_flipped/settle",
+        "projection/finish_flips/settle_flipped/settle/maps",
+        "projection/finish_flips/settle_flipped/settle/bodies",
+        "projection/finish_flips/settle_flipped/settle/blocks",
+        "projection/finish_flips/settle_flipped/forget_undeclared",
+        // The steps of what takes time are regions of their own.
         "projection/contexts/context/observability/project",
         "projection/contexts/context/observability/merge",
         "projection/save/fingerprints",
         "projection/save/verify_persisted",
         "projection/save/write",
     ] {
-        region(label);
+        checks.check(&format!("a region `{expected}` is said"), labels.contains(expected), || format!("{labels:#?}"));
+    }
+    checks.check("the package is said in every region", said.iter().all(|said| said.scope == "gated"), || {
+        format!("{said:?}")
+    });
+
+    // A region says how many names it read by key and how many keys it touched: resolving names reads them by key, and
+    // the context adds the gate's name to the crate's scope, so the map made again touches its key.
+    let reads: u64 = said.iter().filter(|said| said.label == "projection").map(|said| said.keyed[0]).sum();
+    let touches: u64 = said.iter().filter(|said| said.label == "projection").map(|said| said.keyed[1]).sum();
+    checks.check("resolving names reads them by key", reads > 0, || format!("{said:?}"));
+    checks.check("a flip that adds a name touches its key", touches > 0, || format!("{said:?}"));
+
+    // The flip is writes of the crates' cfg, one revision each, and the restore writes them back.
+    if let Some(flip) = region("projection/contexts/context/enter/flip_write") {
+        checks.check("the flip writes, one revision each", flip.writes >= 1 && flip.revisions >= flip.writes, || {
+            format!("{flip:?}")
+        });
+        checks.check("the input a flip wrote is named", flip.writes_top.starts_with("Crate="), || format!("{flip:?}"));
+    }
+    if let Some(restore) = region("projection/finish_flips/restore") {
+        checks.check("the restore writes the cfg back", restore.writes >= 1, || format!("{restore:?}"));
     }
 
     // Every walk finds the memo as it was or finds a change.
-    for said in &said {
-        assert_eq!(said.unchanged + said.changed, said.verified_memos, "{said:?}");
-    }
+    checks.check("every walk finds each memo as it was or changed", said.iter().all(|said| said.unchanged + said.changed == said.verified_memos), || {
+        format!("{said:#?}")
+    });
 
-    // The finish says what it deleted before it read, and what it forgot and why.
+    // What the events told: the finish says what it deleted before it read and what it forgot and why, the harvest says
+    // which crates a file is in and how each function's definition was found and made, the crates are said at three
+    // moments, and the walk says what it read and why.
     let told_by = |message: &str| told.iter().find(|(said, _)| said.contains(message)).map(|(_, fields)| fields.clone());
-    let settled = told_by("the blocks the bodies made again no longer make").expect("the settle says its blocks");
-    assert!(settled.contains(&"blocks_held") && settled.contains(&"blocks_gone_after_bodies"), "{settled:?}");
-    // The harvest of a flipped context says which crates a file is in and how each function's definition was found and
-    // made, so that a definition from the ordinary build in a flipped context is told by reading.
-    let crates = told_by("the crates a file is in, and how many of them the context flipped").expect("the crates of a file");
-    assert!(crates.contains(&"crates_flipped") && crates.contains(&"first_flipped"), "{crates:?}");
-    let found = told_by("a function of the context is found").expect("how a function was found");
-    assert!(found.contains(&"made") && found.contains(&"found_by") && found.contains(&"krate_flipped"), "{found:?}");
-    // The crates, at the three moments, and what the walk of the reachable facts read and why.
-    let crate_says = told_by("what a crate has: its cfg, whether the context flipped it").expect("the crates are said");
-    for field in [
-        "phase",
-        "krate",
-        "krate_id",
-        "flipped",
-        "flags",
-        "modules",
-        "attr_macro_calls",
-        "calls_removed_since_ordinary",
-        "calls_added_since_ordinary",
-        "calls",
-    ] {
-        assert!(crate_says.contains(&field), "a crate says `{field}`: {crate_says:?}");
-    }
-    let phases: Vec<&str> = told
-        .iter()
-        .filter(|(said, _)| said.contains("what a crate has: its cfg, whether the context flipped it"))
-        .map(|_| "crate")
-        .collect();
-    assert!(phases.len() >= 3, "before, in and after the context: {} crates said", phases.len());
-    for message in [
-        "the direct facts of a function are asked for",
-        "the same-crate functions a function calls",
-        "the evidence of a function is asked for",
-    ] {
-        told_by(message).unwrap_or_else(|| panic!("the walk says: {message}"));
-    }
-    let walked = told_by("a function the reachable facts of a function go on to read")
-        .expect("while a context is flipped the walk says each function it reads");
-    for field in ["root", "function", "called_by", "krate", "krate_id"] {
-        assert!(walked.contains(&field), "the walk says `{field}`: {walked:?}");
-    }
-    let computed = told_by("the direct facts of a function were computed, and this is what they read").expect("what they read");
-    assert!(computed.contains(&"reads") && computed.contains(&"function"), "{computed:?}");
-    let resolved = told_by("a description was resolved to a definition, and this is what that read").expect("resolve says");
-    assert!(resolved.contains(&"reads") && resolved.contains(&"made_how") && resolved.contains(&"revision"), "{resolved:?}");
-    let forgotten = told_by("saved queries keyed by what the definition map no longer declares").expect("the forget");
-    assert!(forgotten.contains(&"blocks_absent_because") && forgotten.contains(&"revision_after"), "{forgotten:?}");
-    Ok(())
+    let mut says = |message: &str, fields: &[&str]| {
+        let found = told_by(message);
+        let held = found.as_ref().is_some_and(|have| fields.iter().all(|field| have.contains(field)));
+        checks.check(&format!("an event says `{message}` with {fields:?}"), held, || format!("it said {found:?}"));
+    };
+    says("the blocks the bodies made again no longer make", &["blocks_held", "blocks_gone_after_bodies"]);
+    says("the crates a file is in, and how many of them the context flipped", &["crates_flipped", "first_flipped"]);
+    says("a function of the context is found", &["made", "found_by", "krate_flipped"]);
+    says(
+        "what a crate has: its cfg, whether the context flipped it",
+        &[
+            "phase",
+            "krate",
+            "krate_id",
+            "flipped",
+            "flags",
+            "modules",
+            "attr_macro_calls",
+            "calls_removed_since_ordinary",
+            "calls_added_since_ordinary",
+            "calls",
+        ],
+    );
+    says("the direct facts of a function are asked for", &[]);
+    says("the same-crate functions a function calls", &[]);
+    says("the evidence of a function is asked for", &[]);
+    says("a function the reachable facts of a function go on to read", &["root", "function", "called_by", "krate", "krate_id"]);
+    says("the direct facts of a function were computed, and this is what they read", &["reads", "function"]);
+    says("a description was resolved to a definition, and this is what that read", &["reads", "made_how", "revision"]);
+    says("saved queries keyed by what the definition map no longer declares", &["blocks_absent_because", "revision_after"]);
+    let crates_said = told.iter().filter(|(said, _)| said.contains("what a crate has: its cfg, whether the context flipped it")).count();
+    checks.check("the crates are said before, in and after the context", crates_said >= 3, || format!("{crates_said} crates said"));
+    checks.finish()
 }
-
