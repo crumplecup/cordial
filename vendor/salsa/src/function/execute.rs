@@ -425,8 +425,14 @@ impl MemoHeader {
         //    (we can't rely on `iteration` being updated for nested cycles because the nested cycles may have completed successfully).
         // b) It's guaranteed that this query will panic again anyway.
         // That's why we simply propagate the panic here. It simplifies our lives and it also avoids duplicate panic messages.
+        // A memo that is final and holds no value had its value dropped (see `drop_regenerable_values`): it is
+        // computed again, as a query with no memo is. Only a provisional one with no value is a poisoned memo.
+        if !has_value && !self.may_be_provisional() {
+            return None;
+        }
         if !has_value {
             tracing::warn!(
+                query = ?database_key_index,
                 "Propagating panic for cycle head that panicked in an earlier execution in that revision"
             );
             Cancelled::PropagatedPanic.throw();
@@ -594,6 +600,11 @@ impl<'a, C: Configuration> PoisonProvisionalIfPanicking<'a, C> {
 impl<C: Configuration> Drop for PoisonProvisionalIfPanicking<'_, C> {
     fn drop(&mut self) {
         if thread::panicking() {
+            tracing::warn!(
+                query = ?self.ingredient.database_key_index(self.id),
+                thread = ?thread::current().name(),
+                "a query is unwound by a panic or a cancellation, and its memo is poisoned for the revision"
+            );
             let revisions = QueryRevisions::fixpoint_initial(
                 self.ingredient.database_key_index(self.id),
                 IterationStamp::initial(self.zalsa.runtime().cancellation_count()),

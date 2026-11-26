@@ -94,7 +94,8 @@ fn priming_with(pressure: Pressure, leaf: bool) -> Result<Chunks> {
         .collect();
     std::fs::write(root.path().join("src/lib.rs"), library).into_diagnostic()?;
     let subscriber = tracing_subscriber::registry()
-        .with(MetricsLayer.with_filter(cordial::metrics_filter_with(true)));
+        .with(MetricsLayer.with_filter(cordial::metrics_filter_with(true)))
+        .with(cordial::tracing_fmt_layer());
     let _subscriber = tracing::subscriber::set_default(subscriber);
     cordial::feel_pressure_at(match pressure {
         Pressure::Absent => cordial::Pressure::None,
@@ -247,7 +248,8 @@ fn spilled_values_are_read_back_and_the_graph_is_the_same() -> Result<()> {
         .collect();
     std::fs::write(root.path().join("src/lib.rs"), library).into_diagnostic()?;
     let subscriber = tracing_subscriber::registry()
-        .with(MetricsLayer.with_filter(cordial::metrics_filter_with(true)));
+        .with(MetricsLayer.with_filter(cordial::metrics_filter_with(true)))
+        .with(cordial::tracing_fmt_layer());
     let _subscriber = tracing::subscriber::set_default(subscriber);
 
     let (plain, spilled_plain) = graph_under(root.path(), Pressure::Absent)?;
@@ -294,7 +296,8 @@ fn a_context_run_under_pressure_drops_what_is_regenerable_and_finds_the_same_gra
     )
     .into_diagnostic()?;
     let subscriber = tracing_subscriber::registry()
-        .with(MetricsLayer.with_filter(cordial::metrics_filter_with(true)));
+        .with(MetricsLayer.with_filter(cordial::metrics_filter_with(true)))
+        .with(cordial::tracing_fmt_layer());
     let _subscriber = tracing::subscriber::set_default(subscriber);
     let options = SemanticCargoOptions::default()
         .with_cfg_contexts(vec![SemanticContextKey::enabling(["kani"])])
