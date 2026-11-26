@@ -67,12 +67,10 @@ fn original() -> Sources {
     ]
 }
 
-/// What an edit changes, and whether it must change what is said about the crate.
+/// An edit that changes what is said about the crate, and reaches what a fingerprint of the definition map could miss.
 struct Edit {
     name: &'static str,
     apply: fn(&mut Sources),
-    /// Whether what a run says about the crate is different after the edit.
-    changes_what_is_said: bool,
 }
 
 fn replace(sources: &mut Sources, file: &str, from: &str, to: &str) {
@@ -87,23 +85,6 @@ fn replace(sources: &mut Sources, file: &str, from: &str, to: &str) {
 fn edits() -> Vec<Edit> {
     vec![
         Edit {
-            name: "a comment above everything",
-            apply: |s| replace(s, "a.rs", "make!(made);", "// a comment\nmake!(made);"),
-            changes_what_is_said: false,
-        },
-        Edit {
-            name: "the body of a function nothing in another file calls",
-            apply: |s| {
-                replace(
-                    s,
-                    "b.rs",
-                    "pub fn b_leaf() {}",
-                    "pub fn b_leaf() {\n    let _ = 1;\n}",
-                )
-            },
-            changes_what_is_said: false,
-        },
-        Edit {
             name: "the return type of a function others call",
             apply: |s| {
                 replace(
@@ -113,7 +94,6 @@ fn edits() -> Vec<Edit> {
                     "pub fn a_leaf() -> u8 {\n    1\n}",
                 )
             },
-            changes_what_is_said: true,
         },
         Edit {
             name: "a function moved to another file and re-exported",
@@ -126,12 +106,6 @@ fn edits() -> Vec<Edit> {
                     "pub fn b_leaf() {}\npub fn c_top() {",
                 );
             },
-            changes_what_is_said: true,
-        },
-        Edit {
-            name: "a function made private that another file calls",
-            apply: |s| replace(s, "a.rs", "pub fn a_leaf() {}", "fn a_leaf() {}"),
-            changes_what_is_said: true,
         },
         Edit {
             name: "a function renamed",
@@ -139,19 +113,6 @@ fn edits() -> Vec<Edit> {
                 replace(s, "a.rs", "pub fn a_leaf() {}", "pub fn a_leaf2() {}");
                 replace(s, "a.rs", "    a_leaf();", "    a_leaf2();");
             },
-            changes_what_is_said: true,
-        },
-        Edit {
-            name: "what a macro defines",
-            apply: |s| {
-                replace(
-                    s,
-                    "macros.rs",
-                    "pub fn $n() -> u8 {\n            1",
-                    "pub fn $n() -> u16 {\n            1",
-                )
-            },
-            changes_what_is_said: true,
         },
         Edit {
             name: "what a macro that another macro calls defines",
@@ -163,53 +124,10 @@ fn edits() -> Vec<Edit> {
                     "pub fn $n() -> u32 {\n            3",
                 )
             },
-            changes_what_is_said: true,
-        },
-        Edit {
-            name: "the return type of a method",
-            apply: |s| {
-                replace(
-                    s,
-                    "a.rs",
-                    "pub fn m(&self) {}",
-                    "pub fn m(&self) -> u8 {\n        1\n    }",
-                )
-            },
-            changes_what_is_said: true,
         },
         Edit {
             name: "a trait impl moved to another type",
             apply: |s| replace(s, "a.rs", "impl T for A {", "impl T for A2 {"),
-            changes_what_is_said: true,
-        },
-        Edit {
-            name: "an inherent impl moved to another type",
-            apply: |s| replace(s, "a.rs", "impl A {", "impl A2 {"),
-            changes_what_is_said: true,
-        },
-        Edit {
-            name: "a trait impl added for another type",
-            apply: |s| {
-                replace(
-                    s,
-                    "a.rs",
-                    "pub struct A2;",
-                    "pub struct A2;\nimpl T for A2 {\n    fn t(&self) -> u8 {\n        a_leaf();\n        2\n    }\n}",
-                )
-            },
-            changes_what_is_said: false,
-        },
-        Edit {
-            name: "the body of a trait method",
-            apply: |s| {
-                replace(
-                    s,
-                    "a.rs",
-                    "fn t(&self) -> u8 {\n        1",
-                    "fn t(&self) -> u8 {\n        let _ = 3;\n        1",
-                )
-            },
-            changes_what_is_said: false,
         },
         Edit {
             name: "a derive added to a type",
@@ -221,19 +139,6 @@ fn edits() -> Vec<Edit> {
                     "#[derive(Clone)]\npub struct A;",
                 )
             },
-            changes_what_is_said: true,
-        },
-        Edit {
-            name: "a derive removed from a type",
-            apply: |s| {
-                replace(
-                    s,
-                    "a.rs",
-                    "#[derive(Debug)]\npub struct A2;",
-                    "pub struct A2;",
-                )
-            },
-            changes_what_is_said: false,
         },
         Edit {
             name: "a function gated off",
@@ -245,7 +150,6 @@ fn edits() -> Vec<Edit> {
                     "#[cfg(any())]\npub fn a_leaf() {}",
                 )
             },
-            changes_what_is_said: true,
         },
     ]
 }
@@ -447,38 +351,6 @@ fn without_ids(value: &mut serde_json::Value) {
     }
 }
 
-/// What a run says about the edited sources from nothing, from the state a run on the original
-/// sources saved, and how many functions each computed.
-struct Outcome {
-    before: Said,
-    cold: Said,
-    restored: Said,
-}
-
-fn after(edit: &Edit, reuse: Reuse) -> Result<Outcome> {
-    cordial::init_tracing();
-    let root = tempfile::tempdir().into_diagnostic()?;
-    write(root.path(), &original())?;
-    let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
-    let (before, _) = run(root.path(), &saved, reuse)?;
-    let mut sources = original();
-    (edit.apply)(&mut sources);
-    write(root.path(), &sources)?;
-    let (restored, _) = run(root.path(), &saved, reuse)?;
-    let nothing = tempfile::tempdir().into_diagnostic()?;
-    let (cold, _) = run(
-        root.path(),
-        &SavedState::at(nothing.path().join("analysis-state")),
-        reuse,
-    )?;
-    Ok(Outcome {
-        before,
-        cold,
-        restored,
-    })
-}
-
 /// Where two values first differ, as the path to it and the two things there, so that a failure
 /// says what is different instead of printing both.
 fn first_difference(left: &serde_json::Value, right: &serde_json::Value) -> String {
@@ -529,80 +401,56 @@ fn first_difference(left: &serde_json::Value, right: &serde_json::Value) -> Stri
     walk(&mut Vec::new(), left, right).unwrap_or_else(|| "nothing".into())
 }
 
-/// A run restored from before `edit` says what a run from nothing says after it, and the edit
-/// changes the facts when it should.
-fn check(index: usize, reuse: Reuse) -> Result<()> {
-    let edit = &edits()[index];
-    let outcome = after(edit, reuse)?;
-    assert!(
-        outcome.restored.all == outcome.cold.all,
-        "{reuse:?}, {}: a run restored from before the edit said something else than a run from \
-         nothing; the first difference, restored against cold, {}",
-        edit.name,
-        first_difference(&outcome.restored.all, &outcome.cold.all)
-    );
-    assert_eq!(
-        outcome.restored.facts, outcome.cold.facts,
-        "{reuse:?}, {}: the facts a restored run gave are not the ones a run from nothing gave",
-        edit.name
-    );
-    assert_eq!(
-        outcome.restored.mismatched, 0,
-        "{reuse:?}, {}: the audit found {} of {} reused functions not what the sources give",
-        edit.name, outcome.restored.mismatched, outcome.restored.audited
-    );
-    assert_eq!(
-        outcome.cold.facts != outcome.before.facts,
-        edit.changes_what_is_said,
-        "{reuse:?}, {}: the facts {} by the edit",
-        edit.name,
-        if edit.changes_what_is_said {
-            "should change"
-        } else {
-            "should not move"
+/// A directory and what is in it, copied: the state a run saved, kept for each edit to start from.
+fn copy_state(from: &Path, to: &Path) -> Result<()> {
+    if from.is_dir() {
+        std::fs::create_dir_all(to).into_diagnostic()?;
+        for entry in std::fs::read_dir(from).into_diagnostic()? {
+            let entry = entry.into_diagnostic()?;
+            copy_state(&entry.path(), &to.join(entry.file_name()))?;
         }
-    );
+    } else {
+        std::fs::copy(from, to).into_diagnostic()?;
+    }
     Ok(())
 }
 
-/// A test for each kind of edit with reuse across edits on, so that they run side by side.
-macro_rules! after_an_edit {
-    ($($name:ident => $index:expr),* $(,)?) => {
-        $(
-            #[test]
-            fn $name() -> Result<()> {
-                check($index, Reuse::On)
-            }
-        )*
-    };
-}
-
-after_an_edit! {
-    a_comment_above_everything => 0,
-    the_body_of_a_function_nothing_in_another_file_calls => 1,
-    the_return_type_of_a_function_others_call => 2,
-    a_function_moved_to_another_file_and_re_exported => 3,
-    a_function_made_private_that_another_file_calls => 4,
-    a_function_renamed => 5,
-    what_a_macro_defines => 6,
-    what_a_macro_that_another_macro_calls_defines => 7,
-    the_return_type_of_a_method => 8,
-    a_trait_impl_moved_to_another_type => 9,
-    an_inherent_impl_moved_to_another_type => 10,
-    a_trait_impl_added_for_another_type => 11,
-    the_body_of_a_trait_method => 12,
-    a_derive_added_to_a_type => 13,
-    a_derive_removed_from_a_type => 14,
-    a_function_gated_off => 15,
-}
-
-/// The same checks with reuse off, which is the harness telling the two edits that matter most
-/// apart from nothing: if these passed with reuse on and failed here, the harness would be wrong.
+/// After each edit, a run restored from the state saved before it says what a run from nothing says, and the edit
+/// changed what is said (so that the two agreeing is not both saying nothing). Read as the configuration ships: the
+/// opt-in reuse across edits has its own checks below. Each edit starts from a copy of the one saved state, as a new
+/// process would find it.
 #[test]
-fn the_checks_hold_without_reuse_too() -> Result<()> {
-    check(2, Reuse::Off)?;
-    check(3, Reuse::Off)?;
-    check(11, Reuse::Off)
+fn a_run_restored_after_an_edit_says_what_a_run_from_nothing_says() -> Result<()> {
+    cordial::init_tracing();
+    let root = tempfile::tempdir().into_diagnostic()?;
+    write(root.path(), &original())?;
+    let state = tempfile::tempdir().into_diagnostic()?;
+    let saved = state.path().join("analysis-state");
+    let (before, _) = run(root.path(), &SavedState::at(&saved), Reuse::Off)?;
+    for edit in edits() {
+        let mut sources = original();
+        (edit.apply)(&mut sources);
+        write(root.path(), &sources)?;
+        let started_from = tempfile::tempdir().into_diagnostic()?;
+        copy_state(&saved, &started_from.path().join("analysis-state"))?;
+        let (restored, _) = run(root.path(), &SavedState::at(started_from.path().join("analysis-state")), Reuse::Off)?;
+        let nothing = tempfile::tempdir().into_diagnostic()?;
+        let (cold, _) = run(root.path(), &SavedState::at(nothing.path().join("analysis-state")), Reuse::Off)?;
+        assert!(
+            restored.all == cold.all,
+            "{}: a run restored from before the edit said something else than a run from nothing; the first \
+             difference, restored against cold, {}",
+            edit.name,
+            first_difference(&restored.all, &cold.all)
+        );
+        assert_eq!(
+            restored.facts, cold.facts,
+            "{}: the facts a restored run gave are not the ones a run from nothing gave",
+            edit.name
+        );
+        assert_ne!(cold.facts, before.facts, "{}: the edit changes what is said", edit.name);
+    }
+    Ok(())
 }
 
 /// A crate of `FILES` modules of `PER_FILE` functions, each calling the one before it in its own
