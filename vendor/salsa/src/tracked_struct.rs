@@ -1497,19 +1497,15 @@ mod persistence {
         {
             let Self { zalsa, .. } = self;
 
-            let count = zalsa
-                .table()
-                .slots_of::<Value<C>>()
-                // Deleted values remain allocated for reuse with `updated_at == None`.
-                .filter(|(_, value)| value.updated_at.load().is_some())
-                .count();
+            // Deleted values remain allocated for reuse with `updated_at == None`, and a live value may sit in a slot
+            // after them, or in one that was reused (its id has a generation): every slot is written, so that
+            // restoring allocates them in the same order and gives each the id it had.
+            let count = zalsa.table().slots_of::<Value<C>>().count();
             let mut map = serializer.serialize_map(Some(count))?;
 
-            for (id, value) in zalsa
-                .table()
-                .slots_of::<Value<C>>()
-                .filter(|(_, value)| value.updated_at.load().is_some())
-            {
+            for (id, value) in zalsa.table().slots_of::<Value<C>>() {
+                // The id the table gives is of the slot; the generation is the value's.
+                let id = id.with_generation(value.generation.load(std::sync::atomic::Ordering::Acquire));
                 map.serialize_entry(&id.as_bits(), value)?;
             }
 
@@ -1604,11 +1600,14 @@ mod persistence {
         {
             let DeserializeIngredient { zalsa, ingredient } = self;
 
+            let mut restored_before = 0_u64;
             while let Some((id, value)) = access.next_entry::<u64, DeserializeValue<C>>()? {
+                restored_before += 1;
                 let id = Id::from_bits(id);
                 let (page_idx, _) = crate::table::split_id(id);
 
-                if value.updated_at.load().is_some() {
+                let deleted = value.updated_at.load().is_none();
+                if !deleted {
                     ingredient.restored.lock().insert(value.identity, id);
                     ingredient
                         .has_restored
@@ -1642,13 +1641,33 @@ mod persistence {
                         .table()
                         .page::<Value<C>>(page_idx)
                         .allocate(page_idx, |_| value)
-                        .unwrap_or_else(|_| panic!("serialized an invalid `Id`: {id:?}"))
+                        .map_err(|_| {
+                            de::Error::custom(format_args!(
+                                "tracked struct `{}`: the page {page_idx:?} of the serialized id {id:?} (slot {}, generation {}) has no room for it",
+                                std::any::type_name::<C>(),
+                                id.index(),
+                                id.generation(),
+                            ))
+                        })?
                 };
 
-                assert_eq!(
-                    allocated_id, id,
-                    "values are serialized in allocation order"
-                );
+                // The slot is where it was; its generation is the value's, as it is at runtime (a slot that was
+                // reused has an id with a generation, and a fresh allocation has none).
+                if allocated_id.index() != id.index() {
+                    return Err(de::Error::custom(format_args!(
+                        "tracked struct `{}`: values must be serialized in allocation order, and the serialized id {id:?} (slot {}, generation {}) was allocated at slot {} (the {} before it in this ingredient)",
+                        std::any::type_name::<C>(),
+                        id.index(),
+                        id.generation(),
+                        allocated_id.index(),
+                        restored_before,
+                    )));
+                }
+
+                if deleted {
+                    // A deleted value is free to be reused, with the next generation after the one it last had.
+                    ingredient.free_list.push(id);
+                }
             }
 
             Ok(())
