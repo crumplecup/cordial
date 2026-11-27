@@ -87,14 +87,17 @@ pub fn block_declaration(db: &dyn SourceDatabase, block: BlockId) -> Declaration
 /// any name is added to it, and what asks about one function would run again for each one. The answer to each item is
 /// a query of its own (below) that reads these sets and is a `bool`, which is the same after a name is added, so what
 /// read it is not run again.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct DeclaredIn {
     declarations: FxHashSet<ModuleDefId>,
     impls: FxHashSet<ImplId>,
     extern_blocks: FxHashSet<ExternBlockId>,
 }
 
-#[salsa::tracked(returns(ref))]
+/// Persisted, as the queries that read it are: a query that is not persisted is replaced, in the saved memos of what read it,
+/// by the persisted inputs it read, and these would then be found out of date by any change to the module's data, which
+/// is what this exists to stop.
+#[salsa::tracked(returns(ref), persist)]
 fn module_declares<'db>(db: &'db dyn SourceDatabase, module: ModuleIdLt<'db>) -> Option<Arc<DeclaredIn>> {
     // SAFETY: the module is of this database, and is not kept.
     let module = unsafe { module.to_static() };
