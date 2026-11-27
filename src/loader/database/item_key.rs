@@ -357,6 +357,15 @@ fn resolve<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Option<Modu
     found
 }
 
+/// A crate's name, for the log.
+fn crate_name_of(db: &RootDatabase, krate: ra_ap_ide_db::base_db::Crate) -> String {
+    krate
+        .extra_data(db)
+        .display_name
+        .as_ref()
+        .map_or_else(|| "(unnamed)".to_owned(), ToString::to_string)
+}
+
 /// A description cut short, for the log.
 fn description_of_text(text: &str) -> String {
     text.chars().take(200).collect()
@@ -404,8 +413,21 @@ fn find_definition<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Opt
         }
         ra_ap_ide_db::base_db::relevant_crates(root, file)
             .iter()
-            .find_map(|krate| generated_definition(db, GeneratedKey::new(db, *krate, key)))
-            .map(ModuleDef::from)
+            .find_map(|krate| {
+                // Said where the index of what a crate generated is consulted, and for which kind of crate: a library's index
+                // is every declaration the library makes.
+                if tracing::enabled!(target: "cordial::semantic::resolve", tracing::Level::DEBUG) {
+                    tracing::debug!(
+                        target: "cordial::semantic::resolve",
+                        krate = %crate_name_of(root, *krate),
+                        local = krate.data(root).origin.is_local(),
+                        description = %description_of_text(descriptor),
+                        "a description is looked up in the index of what a crate generated"
+                    );
+                }
+                generated_definition(db, GeneratedKey::new(db, *krate, key))
+            })
+            .map(SavedDefinition::definition)
     })
 }
 
@@ -420,9 +442,34 @@ fn find_definition<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Opt
 /// by a change to any of them.
 #[salsa::tracked(returns(copy), persist)]
 #[instrument(level = "trace", skip(db, key))]
-fn generated_definition<'db>(db: &'db dyn SemanticDatabase, key: GeneratedKey<'db>) -> Option<ra_ap_hir_def::ModuleDefId> {
+fn generated_definition<'db>(db: &'db dyn SemanticDatabase, key: GeneratedKey<'db>) -> Option<SavedDefinition> {
     let definition = generated_in(db, *key.krate(db)).get(key.description(db).descriptor(db).as_str()).copied()?;
-    ra_ap_hir_def::ModuleDefId::try_from(definition).ok()
+    SavedDefinition::of(definition)
+}
+
+/// A definition as a saved state can hold it. A function is saved as `hir` saves it, which has a case for the method a
+/// built-in derive synthesized (it has no id of a function); anything else as the id of the definition. A saved form that was
+/// only the id of a definition lost every derive's method, and with it their saved evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum SavedDefinition {
+    Function(ra_ap_hir::Function),
+    Other(ra_ap_hir_def::ModuleDefId),
+}
+
+impl SavedDefinition {
+    fn of(definition: ModuleDef) -> Option<Self> {
+        match definition {
+            ModuleDef::Function(function) => Some(Self::Function(function)),
+            other => ra_ap_hir_def::ModuleDefId::try_from(other).ok().map(Self::Other),
+        }
+    }
+
+    fn definition(self) -> ModuleDef {
+        match self {
+            Self::Function(function) => ModuleDef::Function(function),
+            Self::Other(id) => ModuleDef::from(id),
+        }
+    }
 }
 
 /// A crate and a description, for the lookup of the description in what the crate's macros generated. One value that does
