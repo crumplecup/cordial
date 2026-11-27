@@ -622,8 +622,11 @@ impl<'db> InherentImpls<'db> {
             def_map: &DefMap,
             map: &mut FxHashMap<SimplifiedType<'db>, Vec<ImplId>>,
         ) {
-            for (_module_id, module_data) in def_map.modules(db) {
-                for impl_id in module_data.scope.inherent_impls() {
+            // The impls of each module are read as the key of its impls, which a name added to the module does not change: the
+            // index depends on the modules there are and on what each has of these, and not on every name in every module.
+            for module_id in def_map.module_ids(db) {
+                let scope = def_map.scope_impls(db, module_id);
+                for impl_id in scope.inherent_impls() {
                     let interner = DbInterner::new_no_crate(db);
                     let self_ty = db.impl_self_ty(impl_id);
                     let self_ty = self_ty.instantiate_identity().skip_norm_wip();
@@ -636,7 +639,7 @@ impl<'db> InherentImpls<'db> {
 
                 // To better support custom derives, collect impls in all unnamed const items.
                 // const _: () = { ... };
-                for konst in module_data.scope.unnamed_consts() {
+                for konst in scope.unnamed_consts() {
                     let body = Body::of(db, konst.into());
                     for (_, block_def_map) in body.blocks(db) {
                         collect(db, block_def_map, map);
@@ -750,8 +753,10 @@ impl<'db> TraitImpls<'db> {
             lang_items: &LangItems,
             map: &mut FxHashMap<TraitId, OneTraitImplsBuilder<'db>>,
         ) {
-            for (_module_id, module_data) in def_map.modules(db) {
-                for impl_id in module_data.scope.trait_impls() {
+            // The impls of each module are read as the key of its impls (see `InherentImpls`).
+            for module_id in def_map.module_ids(db) {
+                let scope = def_map.scope_impls(db, module_id);
+                for impl_id in scope.trait_impls() {
                     let trait_ref = match db.impl_trait(impl_id) {
                         Some(tr) => tr.instantiate_identity().skip_norm_wip(),
                         None => continue,
@@ -784,7 +789,7 @@ impl<'db> TraitImpls<'db> {
                     }
                 }
 
-                for impl_id in module_data.scope.builtin_derive_impls() {
+                for impl_id in scope.builtin_derive_impls() {
                     let loc = impl_id.loc(db);
                     let Some(trait_id) = loc.trait_.get_id(lang_items) else { continue };
                     let entry = map.entry(trait_id).or_default();
@@ -797,7 +802,7 @@ impl<'db> TraitImpls<'db> {
 
                 // To better support custom derives, collect impls in all unnamed const items.
                 // const _: () = { ... };
-                for konst in module_data.scope.unnamed_consts() {
+                for konst in scope.unnamed_consts() {
                     let body = Body::of(db, konst.into());
                     for (_, block_def_map) in body.blocks(db) {
                         collect(db, block_def_map, lang_items, map);

@@ -754,6 +754,12 @@ fn traits_facet() -> Name {
     Name::new_symbol_root(Symbol::intern("#traits"))
 }
 
+/// The name of the key of a module's impls (inherent, trait and derived) and its unnamed consts, which the impls of a crate are
+/// collected from. It is not a name that can be written, so that no lookup is of it.
+fn impls_facet() -> Name {
+    Name::new_symbol_root(Symbol::intern("#impls"))
+}
+
 /// What a lookup of `name` finds in `scope`, if there is one.
 fn found_in<'a>(scope: Option<&'a ItemScope>, name: &Name) -> Option<(PerNs, Option<&'a [MacroId]>)> {
     scope.map(|scope| scope.found(name))
@@ -786,6 +792,21 @@ fn touch_changed_names(
         let traits = |scope: Option<&ItemScope>| scope.map(|scope| scope.traits().collect::<rustc_hash::FxHashSet<_>>());
         if traits(old).unwrap_or_default() != traits(new).unwrap_or_default() {
             let key = ScopeKeyLt::new(db, unsafe { module.to_db(db) }, traits_facet());
+            salsa::keyed::touch(db, key.as_id());
+            touched += 1;
+        }
+        let impls = |scope: Option<&ItemScope>| {
+            scope.map(|scope| {
+                (
+                    scope.inherent_impls().collect::<rustc_hash::FxHashSet<_>>(),
+                    scope.trait_impls().collect::<rustc_hash::FxHashSet<_>>(),
+                    scope.builtin_derive_impls().collect::<rustc_hash::FxHashSet<_>>(),
+                    scope.unnamed_consts().collect::<rustc_hash::FxHashSet<_>>(),
+                )
+            })
+        };
+        if impls(old).unwrap_or_default() != impls(new).unwrap_or_default() {
+            let key = ScopeKeyLt::new(db, unsafe { module.to_db(db) }, impls_facet());
             salsa::keyed::touch(db, key.as_id());
             touched += 1;
         }
@@ -1478,6 +1499,24 @@ impl DefMap {
             .flat_map(|cells| cells.iter())
             .map(move |(&id, cell)| (id, &**cell.data(db)));
         self.modules.iter().chain(cells).chain(crate_cells)
+    }
+
+    /// The modules of this map, and nothing that any holds: what asks depends on which modules there are, and on no module's
+    /// contents (`modules` reads each of them whole, which is every name in every module).
+    pub fn module_ids<'a>(&'a self, db: &'a dyn SourceDatabase) -> impl Iterator<Item = ModuleId> + 'a {
+        let crate_cells = self
+            .frozen
+            .then(|| crate_module_cells(db, self.krate))
+            .into_iter()
+            .flat_map(|cells| cells.keys().copied());
+        self.modules.keys().copied().chain(self.cells.keys().copied()).chain(crate_cells)
+    }
+
+    /// The scope of a module, for a reader of its impls and unnamed consts and of nothing else (`inherent_impls`,
+    /// `trait_impls`, `builtin_derive_impls`, `unnamed_consts`): the reader depends on the key of the module's impls, which a
+    /// name added to the module does not change. A map that is being made, and a block's map, are read whole.
+    pub fn scope_impls<'a>(&'a self, db: &'a dyn SourceDatabase, id: ModuleIdLt<'_>) -> &'a ItemScope {
+        self.scope_read(db, id, &impls_facet())
     }
 
     /// Query keys declared in this map's modules, excluding imports and inherited names.

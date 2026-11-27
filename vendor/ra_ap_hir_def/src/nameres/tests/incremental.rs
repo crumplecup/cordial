@@ -1412,3 +1412,61 @@ $0"#;
     let kind = call.loc(&db).kind.clone();
     let _ = call.macro_arg_considering_derives(&db, &kind);
 }
+
+/// What the impls of a crate are collected from, as the indexes of a crate's impls ask for it: the modules there are, and the
+/// impls and unnamed consts of each.
+#[salsa::tracked]
+fn counts_the_impls_of_a_crate(db: &dyn SourceDatabase, krate: base_db::Crate) -> usize {
+    let def_map = crate_def_map(db, krate);
+    def_map
+        .module_ids(db)
+        .map(|module| {
+            let scope = def_map.scope_impls(db, module);
+            scope.inherent_impls().count() + scope.trait_impls().count() + scope.unnamed_consts().count()
+        })
+        .sum()
+}
+
+/// A name added to a module does not make what collects the crate's impls run again; an impl added to it does.
+#[test]
+fn what_collects_the_impls_of_a_crate_runs_again_for_an_impl_added_to_a_module_and_not_for_a_name() {
+    use salsa::Setter as _;
+    let fixture = r#"
+//- /a.rs crate:a
+pub struct S;
+
+impl S {
+    pub fn f(&self) {}
+}
+
+#[cfg(name_flag)]
+pub fn appears() {}
+
+#[cfg(impl_flag)]
+impl S {
+    pub fn g(&self) {}
+}
+"#;
+    let (mut db, _) = TestDB::with_many_files(fixture);
+    let krate = local_crates(&db)[0];
+    assert_eq!(*counts_the_impls_of_a_crate(&db, krate), 1, "the module has the impl that is not behind a flag");
+
+    let mut with_name = krate.cfg_options(&db).clone();
+    with_name.insert_atom(Symbol::intern("name_flag"));
+    krate.set_cfg_options(&mut db).to(with_name.clone());
+    assert!(value_named(&db, krate, "appears").is_some(), "not vacuous: the flip added a name to the module");
+    let executed = db.log_executed(|| {
+        assert_eq!(*counts_the_impls_of_a_crate(&db, krate), 1, "and the module has the same impls");
+    });
+    let ran = |name: &str| executed.iter().filter(|event| event.contains(name)).count();
+    assert_eq!(ran("counts_the_impls_of_a_crate"), 0, "a name added to the module is not what it reads: {executed:?}");
+
+    let mut with_impl = with_name;
+    with_impl.insert_atom(Symbol::intern("impl_flag"));
+    krate.set_cfg_options(&mut db).to(with_impl);
+    let executed = db.log_executed(|| {
+        assert_eq!(*counts_the_impls_of_a_crate(&db, krate), 2, "an impl added to the module is one more");
+    });
+    let ran = |name: &str| executed.iter().filter(|event| event.contains(name)).count();
+    assert_eq!(ran("counts_the_impls_of_a_crate"), 1, "and what reads the module's impls runs again: {executed:?}");
+}
