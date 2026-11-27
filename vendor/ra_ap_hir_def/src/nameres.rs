@@ -343,12 +343,30 @@ impl DefMap {
             // panic's message does not.
             let module_crate = salsa::with_attached_database(|db| id.krate(db))
                 .map_or_else(|| "(no database attached)".to_owned(), crate_label);
+            // Whether the id the lookup used is the id the module has now: a module made again has the id of its slot with
+            // the next generation, and what holds the old one (a saved memo, an impl's location) asks for a module that
+            // is not in the map though another with the same name and parents is.
+            use salsa::plumbing::AsId as _;
+            let wanted = format!("{id:?}");
+            let same_fields_now: Vec<u64> = if self.frozen {
+                crate_module_cells(db, self.krate())
+                    .keys()
+                    .filter(|key| format!("{key:?}") == wanted)
+                    .map(|key| key.as_id().as_bits())
+                    .collect()
+            } else {
+                Vec::new()
+            };
             tracing::error!(
                 target: "cordial::nameres",
                 def_map_crate = %crate_label(self.krate()),
                 module_crate = %module_crate,
                 def_map_root = ?self.root,
                 module = ?id,
+                module_id = id.as_id().as_bits(),
+                module_existence = ?salsa::Database::existence(db, id.as_id()),
+                same_fields_now = ?same_fields_now,
+                frozen = self.frozen,
                 queries = %salsa::Backtrace::capture().map(|stack| stack.to_string()).unwrap_or_default(),
                 "a module is not in the def map it was looked up in"
             );
@@ -1151,12 +1169,15 @@ pub(crate) struct DefMapExtras {
 }
 
 // Independent projections backdate external and local changes separately. They share
-// allocations with the persisted owner, and must also be evicted to release the maps. They are persisted, as the
-// projections of the cells and the extras are: a query that is not persisted is replaced, in the memos of what read it,
-// by the persisted inputs it read, so a restored run would find what read the map out of date whenever the owner's
-// cells or extras are what changed (a cfg that is flipped adds modules and takes them away), though the map is the one it
-// was.
-#[salsa::tracked(returns(ref), persist)]
+// allocations with the persisted owner, and must also be evicted to release the maps.
+//
+// They are not persisted. Persisting them makes a restored run find far less out of date (a flip changes the owner's cells
+// and extras, which they do not carry), but then the memos saved of what read the map, recorded in whatever cfg state the
+// save found them in, are verified in the state the next run starts in, and verifying them runs queries on ids that name
+// something only the other state has: five panics in rust-analyzer's own queries (a module, an impl's items, a block's map,
+// an attribute, a macro call in an expansion), each on a different path. That needs the state to be settled (what was
+// recorded under another cfg forgotten) before anything is read in it, and is not safe without that.
+#[salsa::tracked(returns(ref))]
 fn external_def_map(db: &dyn SourceDatabase, crate_id: Crate) -> Arc<DefMap> {
     Arc::clone(&crate_local_def_map(db, crate_id).def_map)
 }
@@ -1246,7 +1267,7 @@ fn crate_module_cell<'db>(db: &'db dyn SourceDatabase, module: ModuleIdLt<'db>) 
     crate_module_cells(db, module.krate(db)).get(&unsafe { module.to_static() }).copied()
 }
 
-#[salsa::tracked(returns(ref), persist)]
+#[salsa::tracked(returns(ref))]
 pub(crate) fn local_def_map(db: &dyn SourceDatabase, crate_id: Crate) -> Arc<LocalDefMap> {
     Arc::clone(&crate_local_def_map(db, crate_id).local)
 }
