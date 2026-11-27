@@ -240,18 +240,24 @@ pub(super) fn expanded_definition(
     for depth in 0..MAX_ATTRIBUTE_MACRO_DEPTH {
         let expansion = sema.expand_attr_macro(&ast::Item::Fn(current.clone()));
         // The crate that made the call, and the cfg that crate has now: a call made while a cfg applied an attribute
-        // macro is not one the crate makes when the cfg does not, and expanding it is expanding what is not there.
-        let call_crate = expansion.as_ref().and_then(|expansion| {
-            let call = expansion.value.file_id.macro_file()?;
-            let krate = call.loc(sema.db).krate;
-            let cfg = format!("{:?}", krate.cfg_options(sema.db));
-            Some((
-                ra_ap_hir::Crate::from(krate)
-                    .display_name(sema.db)
-                    .map_or_else(|| "?".to_owned(), |name| name.to_string()),
-                cfg.chars().take(240).collect::<String>(),
-            ))
-        });
+        // macro is not one the crate makes when the cfg does not, and expanding it is expanding what is not there. Read only
+        // when it is said: the whole of a crate's cfg is read for it, and whatever reads that depends on every atom of it,
+        // so a function with an attribute macro would be asked again whenever any atom is flipped.
+        let call_crate = if tracing::enabled!(target: "cordial::semantic::harvest", tracing::Level::DEBUG) {
+            expansion.as_ref().and_then(|expansion| {
+                let call = expansion.value.file_id.macro_file()?;
+                let krate = call.loc(sema.db).krate;
+                let cfg = format!("{:?}", krate.cfg_options(sema.db));
+                Some((
+                    ra_ap_hir::Crate::from(krate)
+                        .display_name(sema.db)
+                        .map_or_else(|| "?".to_owned(), |name| name.to_string()),
+                    cfg.chars().take(240).collect::<String>(),
+                ))
+            })
+        } else {
+            None
+        };
         tracing::debug!(
             target: "cordial::semantic::harvest",
             function = %name.text(),

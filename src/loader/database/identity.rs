@@ -137,7 +137,10 @@ pub(crate) fn macro_resolution(
         return AttributePathIdentity::NotInScope;
     };
     let krate = around.module().krate(sema.db);
-    if krate.cfg(sema.db).check(&super::contexts::guard(scope)) == Some(false) {
+    // Asked of the crate's cfg an atom at a time (`base().cfg`), so that this depends on the atoms the guard mentions and not
+    // on all of the crate's options, which `Crate::cfg` returns whole: flipping an atom the guard does not mention does not
+    // make every classification of a path in the crate run again.
+    if ra_ap_cfg::CfgCheck::check(&krate.base().cfg(sema.db), &super::contexts::guard(scope)) == Some(false) {
         say_instrument_unresolved(sema, scope, path, "the scope is inactive under the crate's cfg", Some(krate));
         return AttributePathIdentity::NotInScope;
     }
