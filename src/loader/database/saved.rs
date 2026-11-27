@@ -337,6 +337,8 @@ impl SavedState {
                     entries = entry.entries,
                     chunks = entry.chunks.len() as u64,
                     reused = was_reused,
+                    unchanged = segment.unchanged,
+                    canonical = segment.canonical,
                     micros,
                     resident_kib = after.map_or(0, |sample| sample.resident_kib()),
                     peak_kib = after.map_or(0, |sample| sample.peak_kib()),

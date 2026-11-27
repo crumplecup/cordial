@@ -470,10 +470,22 @@ mod persistence {
             let zalsa = self.zalsa_mut();
             let zalsa: &Zalsa = zalsa;
             zalsa.begin_save();
-            let canonical = zalsa
+            // Canonical when every persisted memo was verified in this revision: what a later save can take unchanged. Said, with
+            // the ingredients that keep it from being, because a state that is not canonical cannot be reused at all.
+            let not_verified: Vec<&'static str> = zalsa
                 .ingredients()
                 .filter(|ingredient| ingredient.should_serialize(zalsa))
-                .all(|ingredient| ingredient.all_verified_now(zalsa));
+                .filter(|ingredient| !ingredient.all_verified_now(zalsa))
+                .map(|ingredient| ingredient.debug_name())
+                .collect();
+            let canonical = not_verified.is_empty();
+            ::tracing::info!(
+                target: "salsa::persistence",
+                canonical,
+                ingredients_with_memos_not_verified = not_verified.len() as u64,
+                first_of_them = ?not_verified.iter().take(8).collect::<Vec<_>>(),
+                "the save is canonical when every persisted memo is verified now"
+            );
             header(&SerializeHeader {
                 format: if canonical {
                     FormatVersion::Canonical
