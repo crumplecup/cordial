@@ -13,11 +13,11 @@ mod support {
     pub mod executions;
 }
 
-use cordial::{
-    BasicQuery, CfgPlanning, CrateIr, CrateTarget, IrView, SavedState, SemanticCargoOptions,
-    SourceDatabase,
-};
+use cordial::{CfgPlanning, CrateTarget, SavedState, SemanticCargoOptions, SourceDatabase};
+#[cfg(not(feature = "quick"))]
+use cordial::{BasicQuery, CrateIr, IrView};
 use miette::{IntoDiagnostic, Result};
+#[cfg(not(feature = "quick"))]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -67,12 +67,14 @@ fn original() -> Sources {
     ]
 }
 
+#[cfg(not(feature = "quick"))]
 /// An edit that changes what is said about the crate, and reaches what a fingerprint of the definition map could miss.
 struct Edit {
     name: &'static str,
     apply: fn(&mut Sources),
 }
 
+#[cfg(not(feature = "quick"))]
 fn replace(sources: &mut Sources, file: &str, from: &str, to: &str) {
     let entry = sources
         .iter_mut()
@@ -82,6 +84,7 @@ fn replace(sources: &mut Sources, file: &str, from: &str, to: &str) {
     entry.1 = entry.1.replacen(from, to, 1);
 }
 
+#[cfg(not(feature = "quick"))]
 fn edits() -> Vec<Edit> {
     vec![
         Edit {
@@ -182,6 +185,7 @@ fn sources_of(root: &Path) -> Vec<PathBuf> {
 #[derive(Clone, Copy, Debug)]
 enum Reuse {
     On,
+    #[cfg(not(feature = "quick"))]
     Off,
 }
 
@@ -228,13 +232,16 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for AuditEvents {
 /// facts about each function with where things are taken out too, so that an edit that only moves
 /// things is not taken for one that changes what they say.
 struct Said {
+    #[cfg(not(feature = "quick"))]
     all: serde_json::Value,
+    #[cfg(not(feature = "quick"))]
     facts: BTreeMap<String, serde_json::Value>,
     /// Reused functions the run computed again, and how many of those differed.
     audited: u64,
     mismatched: u64,
 }
 
+#[cfg(not(feature = "quick"))]
 /// The facts about each function by name, without ids or places.
 fn facts_of(graph: &CrateIr) -> Result<BTreeMap<String, serde_json::Value>> {
     fn without_places(value: &mut serde_json::Value) {
@@ -298,15 +305,24 @@ fn run_with(
     let graph = session
         .project(&CrateTarget::new("gated", root), &sources_of(root))
         .into_diagnostic()?;
-    let mut all = serde_json::to_value(graph.snapshot().into_diagnostic()?).into_diagnostic()?;
-    without_ids(&mut all);
+    // What the graph says is read only by the slow tests that compare it.
+    #[cfg(feature = "quick")]
+    drop(graph);
+    #[cfg(not(feature = "quick"))]
+    let all = {
+        let mut all = serde_json::to_value(graph.snapshot().into_diagnostic()?).into_diagnostic()?;
+        without_ids(&mut all);
+        all
+    };
     let (audited, mismatched) = audit
         .0
         .lock()
         .map(|all| all.iter().fold((0, 0), |(a, m), (x, y)| (a + x, m + y)))
         .unwrap_or_default();
     let said = Said {
+        #[cfg(not(feature = "quick"))]
         all,
+        #[cfg(not(feature = "quick"))]
         facts: facts_of(&graph)?,
         audited,
         mismatched,
@@ -335,6 +351,7 @@ fn run_with(
 /// The kinds of query the last run executed the most of.
 static RAN_MOST: Mutex<String> = Mutex::new(String::new());
 
+#[cfg(not(feature = "quick"))]
 fn without_ids(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Object(map) => {
@@ -351,6 +368,7 @@ fn without_ids(value: &mut serde_json::Value) {
     }
 }
 
+#[cfg(not(feature = "quick"))]
 /// Where two values first differ, as the path to it and the two things there, so that a failure
 /// says what is different instead of printing both.
 fn first_difference(left: &serde_json::Value, right: &serde_json::Value) -> String {
@@ -401,6 +419,7 @@ fn first_difference(left: &serde_json::Value, right: &serde_json::Value) -> Stri
     walk(&mut Vec::new(), left, right).unwrap_or_else(|| "nothing".into())
 }
 
+#[cfg(not(feature = "quick"))]
 /// A directory and what is in it, copied: the state a run saved, kept for each edit to start from.
 fn copy_state(from: &Path, to: &Path) -> Result<()> {
     if from.is_dir() {
@@ -419,6 +438,8 @@ fn copy_state(from: &Path, to: &Path) -> Result<()> {
 /// changed what is said (so that the two agreeing is not both saying nothing). Read as the configuration ships: the
 /// opt-in reuse across edits has its own checks below. Each edit starts from a copy of the one saved state, as a new
 /// process would find it.
+// Slow (over 60s): compiled only without the default `quick` feature; run with `just test-slow`.
+#[cfg(not(feature = "quick"))]
 #[test]
 fn a_run_restored_after_an_edit_says_what_a_run_from_nothing_says() -> Result<()> {
     cordial::init_tracing();
@@ -479,6 +500,7 @@ fn independent_files() -> Result<tempfile::TempDir> {
     Ok(root)
 }
 
+#[cfg(not(feature = "quick"))]
 /// How many functions' evidence a restored run computed after the body of the last function of
 /// the third file changed, which nothing calls.
 fn computed_after_a_body_edit(reuse: Reuse) -> Result<(usize, u64, u64)> {
@@ -507,6 +529,8 @@ fn computed_after_a_body_edit(reuse: Reuse) -> Result<(usize, u64, u64)> {
 /// reuse across edits and without it, because the definition map is saved: a saved query that gives
 /// the value it had does not change, and what read it is still valid. The option adds the audit, and
 /// the fingerprints of what is not saved.
+// Slow (over 60s): compiled only without the default `quick` feature; run with `just test-slow`.
+#[cfg(not(feature = "quick"))]
 #[test]
 fn an_edit_to_a_body_computes_the_functions_of_its_file_and_not_the_crate() -> Result<()> {
     let (everything, audited_without, _) = computed_after_a_body_edit(Reuse::Off)?;

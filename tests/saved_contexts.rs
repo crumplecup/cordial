@@ -724,6 +724,7 @@ fn an_edit_evaluates_only_the_functions_it_changes_in_the_process_that_made_it()
     Ok(())
 }
 
+#[cfg(not(feature = "quick"))]
 /// A crate that depends on `count` crates of one function each.
 fn crate_with_dependencies(count: usize) -> Result<tempfile::TempDir> {
     let root = tempfile::tempdir().into_diagnostic()?;
@@ -750,6 +751,7 @@ fn crate_with_dependencies(count: usize) -> Result<tempfile::TempDir> {
     Ok(root)
 }
 
+#[cfg(not(feature = "quick"))]
 /// The queries a cold and then a restored run executed over a crate with `count` dependencies.
 fn executions_over(count: usize) -> Result<(usize, usize)> {
     use tracing_subscriber::prelude::*;
@@ -765,6 +767,8 @@ fn executions_over(count: usize) -> Result<(usize, usize)> {
     Ok((cold, executions.take().values().sum()))
 }
 
+// Slow (over 60s): compiled only without the default `quick` feature; run with `just test-slow`.
+#[cfg(not(feature = "quick"))]
 #[test]
 #[tracing::instrument(level = "debug", err(level = "warn"))]
 fn the_queries_a_run_executes_grow_with_the_crates_in_it() -> Result<()> {
@@ -830,6 +834,7 @@ fn a_file_two_crates_include_is_found_again_for_each_of_them() -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(feature = "quick"))]
 /// A crate with one file of `count` impl blocks of one method each, with its state saved by a
 /// first run, and how long a second, restored run takes.
 fn restored_time_over_impls(count: usize) -> Result<std::time::Duration> {
@@ -853,6 +858,8 @@ fn restored_time_over_impls(count: usize) -> Result<std::time::Duration> {
 /// in its file: one file of many impl blocks with one label (so each is told from the others by
 /// an ordinal) took 68 s to restore at 4,000 impls when each was counted against the ones before
 /// it, and takes 12 s now, over a base of about 4 s.
+// Slow (over 60s): compiled only without the default `quick` feature; run with `just test-slow`.
+#[cfg(not(feature = "quick"))]
 #[test]
 #[tracing::instrument(level = "debug", err(level = "warn"))]
 fn the_time_to_name_functions_does_not_grow_with_the_square_of_a_files_items() -> Result<()> {
@@ -979,10 +986,12 @@ fn a_files_copies_are_not_walked_again_for_their_places() -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(feature = "quick"))]
 /// The bytes and microseconds of the saved Salsa memos' decoding, from the loader's own event.
 #[derive(Default, Clone)]
 struct DecodeRate(std::sync::Arc<std::sync::Mutex<Vec<(u64, u64, u64)>>>);
 
+#[cfg(not(feature = "quick"))]
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for DecodeRate {
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
         #[derive(Default)]
@@ -1017,6 +1026,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for DecodeRate {
     }
 }
 
+#[cfg(not(feature = "quick"))]
 /// Microseconds the restored run took to decode its saved memos, for a file of `count` impls.
 fn decode_micros(count: usize) -> Result<u64> {
     let rate = DecodeRate::default();
@@ -1040,6 +1050,7 @@ fn decode_micros(count: usize) -> Result<u64> {
         .ok_or_else(|| miette::miette!("the restored run decoded nothing"))
 }
 
+#[cfg(not(feature = "quick"))]
 /// Microseconds and edges the restored run took to decode its saved memos, for a crate of `files`
 /// modules of a function each.
 fn decode_over_files(files: usize) -> Result<(u64, u64)> {
@@ -1071,6 +1082,8 @@ fn decode_over_files(files: usize) -> Result<(u64, u64)> {
 /// of `n` files has memos with `n` edges each if each is given a copy: the edges restoring gives
 /// memos grow with the square of the files, and so does the time. A memo is given a reference to
 /// the set it shares instead, so they grow with the files.
+// Slow (over 60s): compiled only without the default `quick` feature; run with `just test-slow`.
+#[cfg(not(feature = "quick"))]
 #[test]
 #[tracing::instrument(level = "debug", err(level = "warn"))]
 fn restoring_gives_memos_edges_in_proportion_to_the_files_of_the_crate() -> Result<()> {
@@ -1090,6 +1103,8 @@ fn restoring_gives_memos_edges_in_proportion_to_the_files_of_the_crate() -> Resu
 /// What decoding the saved memos costs for each function grows with neither the functions nor
 /// the state: twice the functions take about twice as long, not four times, and a function costs
 /// well under a millisecond (in the unoptimised build the tests run in).
+// Slow (over 60s): compiled only without the default `quick` feature; run with `just test-slow`.
+#[cfg(not(feature = "quick"))]
 #[test]
 #[tracing::instrument(level = "debug", err(level = "warn"))]
 fn decoding_the_saved_memos_costs_the_same_for_each_function() -> Result<()> {
