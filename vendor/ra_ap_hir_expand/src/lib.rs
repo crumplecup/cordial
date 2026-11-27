@@ -554,9 +554,31 @@ impl MacroCallId {
         let (parse, map) = loc.kind.file_id().parse_with_map(db);
         let root = parse.syntax_node();
 
+        // A saved memo can name a call that is not in its file any more: a call in the expansion of another, whose output
+        // is not what it was (under another cfg, or after an edit), or an item an edit removed. It has nothing to expand,
+        // and an empty argument, which is what a call whose input cannot be used has.
+        let no_argument = || {
+            let span = map.span_for_range(root.text_range());
+            (
+                tt::TopSubtree::from_token_trees(
+                    tt::Delimiter { open: span, close: span, kind: tt::DelimiterKind::Invisible },
+                    tt::TokenTreesView::empty(),
+                ),
+                SyntaxFixupUndoInfo::default(),
+                span,
+            )
+        };
         let (is_derive, censor_item_tree_attr_ids, item_node, span) = match &loc.kind {
             MacroCallKind::FnLike { ast_id, .. } => {
-                let node = &ast_id.to_ptr(db).to_node(&root);
+                let Ok(ptr) = ast_id.file_id.ast_id_map(db).try_get(ast_id.value) else {
+                    tracing::debug!(
+                        target: "cordial::attrs",
+                        in_file = ?ast_id.file_id,
+                        "a macro call that is not in its file any more has an empty argument"
+                    );
+                    return no_argument();
+                };
+                let node = &ptr.to_node(&root);
                 let path_range = node
                     .path()
                     .map_or_else(|| node.syntax().text_range(), |path| path.syntax().text_range());
@@ -623,12 +645,22 @@ impl MacroCallId {
                 unreachable!("`MacroCallId::macro_arg` called with `MacroCallKind::Derive`")
             }
             MacroCallKind::Attr { ast_id, censored_attr_ids: attr_ids, .. } => {
-                let node = ast_id.to_ptr(db).to_node(&root);
-                if attr_ids.invoc_attr().find_attr_range_with_source_opt(db, loc.krate, &node).is_none() {
-                    // Said before it panics, and with everything about the call: which crate made it, under which cfg,
-                    // for which attribute, of which item, and what that crate has now.
+                let Ok(ptr) = ast_id.file_id.ast_id_map(db).try_get(ast_id.value) else {
+                    tracing::debug!(
+                        target: "cordial::attrs",
+                        in_file = ?ast_id.file_id,
+                        "an attribute macro call whose item is not in its file any more has an empty argument"
+                    );
+                    return no_argument();
+                };
+                let node = ptr.to_node(&root);
+                let Some((_, attr)) = attr_ids.invoc_attr().find_attr_range_with_source_opt(db, loc.krate, &node) else {
+                    // A saved memo can name a call whose attribute the cfg now in force does not have (a `cfg_attr` that
+                    // is off, in the context being read): there is nothing to expand, and it has an empty argument. Said,
+                    // with everything about the call: which crate made it, under which cfg, for which attribute, of which
+                    // item, and what that crate has now.
                     let atoms = format!("{:?}", loc.krate.cfg_options(db));
-                    tracing::error!(
+                    tracing::debug!(
                         target: "cordial::attrs",
                         call = format_args!("{:#x}", salsa::plumbing::AsId::as_id(&self).as_bits()),
                         krate = ?loc.krate,
@@ -650,11 +682,10 @@ impl MacroCallId {
                             .join(" "),
                         in_file = ?loc.kind.file_id(),
                         item = %node.syntax().to_string().chars().take(160).collect::<String>(),
-                        "an attribute macro call whose attribute its crate's cfg does not have, about to be expanded"
+                        "an attribute macro call whose attribute its crate's cfg does not have, so it has an empty argument"
                     );
-                }
-                let (_, attr) =
-                    attr_ids.invoc_attr().find_attr_range_with_source(db, loc.krate, &node);
+                    return no_argument();
+                };
                 let range = attr
                     .path()
                     .map(|path| path.syntax().text_range())

@@ -73,6 +73,12 @@ impl TraitItems {
                 );
             }
         };
+        if !module_is_in_force(db, module_id, "trait") {
+            return (
+                TraitItems { macro_calls: ThinVec::new(), items: Box::default() },
+                DefDiagnostics::new(vec![]),
+            );
+        }
         let source = ast_id.with_value(node).to_node(db);
         if source.eq_token().is_some() {
             // FIXME(trait-alias) probably needs special handling here
@@ -157,6 +163,12 @@ impl ImplItems {
             }
         };
 
+        if !module_is_in_force(db, module_id, "impl") {
+            return (
+                ImplItems { items: Box::default(), macro_calls: ThinVec::new() },
+                DefDiagnostics::new(vec![]),
+            );
+        }
         let collector =
             AssocItemCollector::new(db, module_id, ItemContainerId::ImplId(id), ast_id.file_id);
         let source = ast_id.with_value(node).to_node(db);
@@ -164,6 +176,23 @@ impl ImplItems {
 
         (ImplItems { items, macro_calls }, DefDiagnostics::new(diagnostics))
     }
+}
+
+/// Whether the module an item is in is in the map that is in force. A state a run saved holds ids of items in modules that
+/// only another cfg declares, and the memos of what they hold are asked for, and verified, in the state where the module is
+/// not: such an item has no members there, and says so, where the module's lookup would panic.
+fn module_is_in_force(db: &dyn SourceDatabase, module_id: ModuleId, item: &'static str) -> bool {
+    let (def_map, _) = module_id.local_def_map(db);
+    let present = def_map.try_module_data(db, module_id).is_some();
+    if !present {
+        tracing::debug!(
+            target: "cordial::nameres",
+            item,
+            module = ?module_id,
+            "the module of an item is not in the map in force, so it has no members"
+        );
+    }
+    present
 }
 
 impl ImplItems {

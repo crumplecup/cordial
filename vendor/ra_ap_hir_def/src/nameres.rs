@@ -1353,13 +1353,19 @@ pub fn block_def_map<'db>(db: &'db dyn SourceDatabase, block_id: BlockIdLt<'db>)
     );
     def_map.facts = crate_map.facts;
 
-    let (def_map, _, _) = collector::collect_defs(
-        db,
-        def_map,
-        TreeId::new(ast_id.file_id, Some(block_id)),
-        Some(local_def_map),
-    );
-    let mut def_map = def_map;
+    // A saved state holds the blocks of bodies in modules that only another cfg declares, and verifying what read one asks
+    // for its map in the state where the module is not: a block of nothing has nothing in it.
+    let (parent_map, _) = module.local_def_map(db);
+    let mut def_map = if parent_map.try_module_data(db, module).is_some() {
+        collector::collect_defs(db, def_map, TreeId::new(ast_id.file_id, Some(block_id)), Some(local_def_map)).0
+    } else {
+        tracing::debug!(
+            target: "cordial::nameres",
+            parent_module = ?module,
+            "the module of a block is not in the map in force, so the block has nothing in it"
+        );
+        def_map
+    };
     let _ = def_map.freeze(db);
     def_map
 }

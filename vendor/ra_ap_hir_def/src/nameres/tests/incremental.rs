@@ -775,10 +775,10 @@ impl tracing::Subscriber for EventsSaid {
 }
 
 /// The call of an attribute macro that a cfg applied, asked to be expanded after the cfg is flipped so that it does not
-/// apply it: it cannot be, and the call says which crate made it, under which cfg and for which attribute, before it
-/// fails, so that a log of a run that fails there says what the call was.
+/// apply it: it has nothing to expand and an empty argument, and the call says which crate made it, under which cfg and
+/// for which attribute, so that a log of a run that asks says what the call was.
 #[test]
-fn an_attribute_macro_call_that_the_cfg_no_longer_has_says_what_it_is_before_it_fails() {
+fn an_attribute_macro_call_that_the_cfg_no_longer_has_says_what_it_is_and_has_an_empty_argument() {
     use salsa::Setter as _;
     let fixture = r#"
 //- proc_macros: identity
@@ -804,7 +804,7 @@ pub fn f() {}
             let _ = call.macro_arg_considering_derives(&db, &kind);
         }))
     });
-    assert!(result.is_err(), "a call for an attribute the cfg no longer has cannot be expanded");
+    assert!(result.is_ok(), "a call for an attribute the cfg no longer has has an empty argument, and does not panic");
     let said = said.0.lock().unwrap().clone();
     let event = said
         .iter()
@@ -1220,4 +1220,195 @@ pub fn ordinary() { inner::helper(); }
         executed.iter().any(|event| event.contains("resolves_a_path_into_another_crate")),
         "what read `helper` was not run again after the file lost it: {executed:?}"
     );
+}
+
+/// An impl that a run remembered: what a saved memo holds, keyed by something that exists.
+#[salsa::input(persist)]
+struct Remembered {
+    #[returns(copy)]
+    implementation: crate::ImplId,
+}
+
+/// Saved, and read the impl's items first: what a function's facts do when they used a method of an impl.
+#[salsa::tracked(persist)]
+fn counts_the_items_of_what_was_remembered(db: &dyn SourceDatabase, remembered: Remembered) -> usize {
+    crate::nameres::assoc::ImplItems::of(db, remembered.implementation(db)).0.items.len()
+}
+
+/// What was saved of an impl is asked for in a state where its module is not declared, after an edit and after what a
+/// restored database does not hold is dropped.
+///
+/// The impl is made in the cfg that declares its module, and what reads its items is computed; the cfg is put back, so
+/// that the module is not in the map in force; the file is edited; and what a saved state does not keep is dropped (a
+/// restored run has no memo of it). Asking again verifies what was saved, which runs the impl's items on a module that is
+/// not in the map: rust-analyzer's code assumes every id it is asked about is in the map it is asked in.
+#[test]
+fn what_was_saved_of_an_impl_in_a_module_the_cfg_no_longer_declares_is_asked_for_after_an_edit_and_the_regenerable_memos_are_dropped()
+{
+    use salsa::Setter as _;
+    let text = r#"
+macro_rules! make { () => { pub fn g(&self) {} }; }
+
+#[cfg(flag)]
+mod m {
+    pub struct S;
+    impl S {
+        pub fn f(&self) {}
+        make!();
+    }
+}
+"#;
+    let (mut db, position) = TestDB::with_position(&format!("//- /main.rs crate:main\n{text}$0"));
+    let krate = db.fetch_test_crate();
+    let ordinary = krate.cfg_options(&db).clone();
+    let mut flipped = ordinary.clone();
+    flipped.insert_atom(Symbol::intern("flag"));
+
+    krate.set_cfg_options(&mut db).to(flipped);
+    let implementation = crate_def_map(&db, krate)
+        .modules(&db)
+        .flat_map(|(_, module)| module.scope.impls().collect::<Vec<_>>())
+        .next()
+        .expect("the module the flag declares has an impl");
+    let remembered = Remembered::new(&db, implementation);
+    assert_eq!(*counts_the_items_of_what_was_remembered(&db, remembered), 2, "where the module is declared, the impl has its function and the one the macro makes");
+
+    krate.set_cfg_options(&mut db).to(ordinary);
+    db.set_file_text(position.file_id.file_id(&db), &format!("{text}// edited\n"));
+    salsa::Database::drop_regenerable_values(&mut db);
+
+    assert_eq!(*counts_the_items_of_what_was_remembered(&db, remembered), 0, "where the module is not declared, the impl has no items");
+}
+
+/// A trait that a run remembered.
+#[salsa::input(persist)]
+struct RememberedTrait {
+    #[returns(copy)]
+    tr: crate::TraitId,
+}
+
+#[salsa::tracked(persist)]
+fn counts_the_items_of_what_trait_was_remembered(db: &dyn SourceDatabase, remembered: RememberedTrait) -> usize {
+    crate::nameres::assoc::TraitItems::query(db, remembered.tr(db)).items.len()
+}
+
+/// The same for a trait: what was saved of a trait in a module the cfg no longer declares is asked for after an edit and
+/// after what a restored database does not hold is dropped.
+#[test]
+fn what_was_saved_of_a_trait_in_a_module_the_cfg_no_longer_declares_is_asked_for_after_an_edit_and_the_regenerable_memos_are_dropped()
+{
+    use salsa::Setter as _;
+    let text = r#"
+macro_rules! make { () => { fn g(&self); }; }
+
+#[cfg(flag)]
+mod m {
+    pub trait T {
+        fn f(&self);
+        make!();
+    }
+}
+"#;
+    let (mut db, position) = TestDB::with_position(&format!("//- /main.rs crate:main\n{text}$0"));
+    let krate = db.fetch_test_crate();
+    let ordinary = krate.cfg_options(&db).clone();
+    let mut flipped = ordinary.clone();
+    flipped.insert_atom(Symbol::intern("flag"));
+
+    krate.set_cfg_options(&mut db).to(flipped);
+    let tr = crate_def_map(&db, krate)
+        .modules(&db)
+        .flat_map(|(_, module)| module.scope.declarations().collect::<Vec<_>>())
+        .find_map(|def| match def {
+            crate::ModuleDefId::TraitId(tr) => Some(tr),
+            _ => None,
+        })
+        .expect("the module the flag declares has a trait");
+    let remembered = RememberedTrait::new(&db, tr);
+    assert_eq!(*counts_the_items_of_what_trait_was_remembered(&db, remembered), 2);
+
+    krate.set_cfg_options(&mut db).to(ordinary);
+    db.set_file_text(position.file_id.file_id(&db), &format!("{text}// edited\n"));
+    salsa::Database::drop_regenerable_values(&mut db);
+
+    assert_eq!(*counts_the_items_of_what_trait_was_remembered(&db, remembered), 0);
+}
+
+/// A block that a run remembered.
+#[salsa::input(persist)]
+struct RememberedBlock {
+    #[returns(copy)]
+    block: crate::BlockId,
+}
+
+#[salsa::tracked(persist)]
+fn counts_what_a_remembered_block_declares(db: &dyn SourceDatabase, remembered: RememberedBlock) -> usize {
+    crate::nameres::block_def_map(db, remembered.block(db))
+        .modules(db)
+        .map(|(_, module)| module.scope.declarations().count())
+        .sum()
+}
+
+/// The same for the map of a block in the body of a function in a module the cfg no longer declares.
+#[test]
+fn what_was_saved_of_a_block_in_a_module_the_cfg_no_longer_declares_is_asked_for_after_an_edit_and_the_regenerable_memos_are_dropped()
+{
+    use salsa::Setter as _;
+    let text = r#"
+#[cfg(flag)]
+mod m {
+    pub fn f() {
+        struct Inner;
+        impl Inner { fn g(&self) {} }
+    }
+}
+"#;
+    let (mut db, position) = TestDB::with_position(&format!("//- /main.rs crate:main\n{text}$0"));
+    let krate = db.fetch_test_crate();
+    let ordinary = krate.cfg_options(&db).clone();
+    let mut flipped = ordinary.clone();
+    flipped.insert_atom(Symbol::intern("flag"));
+
+    krate.set_cfg_options(&mut db).to(flipped);
+    let function = crate_def_map(&db, krate)
+        .modules(&db)
+        .flat_map(|(_, module)| module.scope.declarations().collect::<Vec<_>>())
+        .find_map(|def| match def {
+            crate::ModuleDefId::FunctionId(function) => Some(function),
+            _ => None,
+        })
+        .expect("the module the flag declares has a function");
+    let body = crate::expr_store::Body::of(&db, crate::DefWithBodyId::FunctionId(function));
+    let (block, _) = body.blocks(&db).next().expect("the function's block declares items");
+    let remembered = RememberedBlock::new(&db, block);
+    assert!(*counts_what_a_remembered_block_declares(&db, remembered) > 0, "where the module is declared, its block declares the struct");
+
+    krate.set_cfg_options(&mut db).to(ordinary);
+    db.set_file_text(position.file_id.file_id(&db), &format!("{text}// edited\n"));
+    salsa::Database::drop_regenerable_values(&mut db);
+
+    assert_eq!(*counts_what_a_remembered_block_declares(&db, remembered), 0);
+}
+
+/// The same for a call whose item an edit removed: what a saved memo names is not in its file.
+#[test]
+fn an_attribute_macro_call_whose_item_an_edit_removed_has_an_empty_argument() {
+    let fixture = r#"
+//- proc_macros: identity
+//- /main.rs crate:main
+#[proc_macros::identity]
+pub fn f() {}
+$0"#;
+    let (mut db, position) = TestDB::with_position(fixture);
+    let krate = db.fetch_test_crate();
+    let call = crate_def_map(&db, krate)
+        .modules(&db)
+        .flat_map(|(_, module)| module.scope.attr_macro_invocs().map(|(_, call)| call).collect::<Vec<_>>())
+        .next()
+        .expect("the macro applies to the function");
+    db.set_file_text(position.file_id.file_id(&db), "");
+    salsa::Database::drop_regenerable_values(&mut db);
+
+    let kind = call.loc(&db).kind.clone();
+    let _ = call.macro_arg_considering_derives(&db, &kind);
 }
