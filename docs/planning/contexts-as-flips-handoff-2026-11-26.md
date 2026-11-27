@@ -3,6 +3,49 @@
 Supersedes the status sections of `contexts-as-flips-handoff.md` (2026-11-25). Read `contexts-as-flips.md` for the plan and
 `CLAUDE.md` for the rules. This file is what a new agent needs to pick up the unfinished work without repeating this session.
 
+## Update (2026-11-27): why an incremental run cost as much as a cold one, and what was fixed
+
+Measured first (baselines marked with `cordial perf baseline`, cordial on itself, cold 396 to 409 s, warm 9 s, incremental 451 s). A one-line edit cost **more**
+than a cold run. The causes, in the order they were found. Each was found by naming the reader with the library's own events and reproduced in a unit test before it
+was fixed; none needed a large run to understand.
+
+1. **A restored run fell back to cold.** Restoring a state that had a deleted tracked struct panicked ("restoring it panicked" in the run log, and no other sign):
+   saving wrote only live values with the id of their *slot* (no generation), and restoring allocated them one after another. Fixed in `vendor/salsa`
+   (`tracked_struct.rs`, `3f07fb86`, `104003a0`): every slot is saved with its real id, deleted ones go back on the free list, the restore errors are typed. Tests:
+   `tests/salsa_deleted_slots.rs`. Effect: 451 s became 343 s against 409 s cold.
+2. **The projections of a crate's map were not persisted**, so the saved memos of what read the map were flattened to the persisted owner, and every flip found them
+   out of date (`62ca9e76`). Persisting them made restored runs verify memos recorded in another cfg state, which ran rust-analyzer's queries on ids that name
+   something only the other state has. Five panics (an impl's and a trait's items, a block's map, an attribute macro call, a call that is not in its file); each is
+   reproduced in ten milliseconds in `nameres/tests/incremental.rs` by saving a memo in the state that declares the item, putting the cfg back, editing, calling
+   `drop_regenerable_values` (which is what a restore leaves) and asking again; each answers "absent" now (`e34a06c1`). **Do not persist a firewall projection without a
+   test of this shape.**
+3. **Cordial read all of a crate's cfg in two places** (`999c1d62`): a debug event's text was built unconditionally in `populate::expanded_definition`, and
+   `identity::macro_resolution` used `Crate::cfg`, which returns the options whole. 42,077 whole reads became 10,554 on elicit_doc. `tests/cfg_is_read_by_atom.rs`
+   says nothing but `cfg_atom_enabled` reads them (`salsa::input_read` is the event).
+4. **Whole-module reads** (`ff93e93b`, `81d40889`): the crate-wide impl indexes read every module whole; a module's impls are a key of their own now (`scope_impls`,
+   `module_ids`, `impls_facet`), and "is this module in the map" is `has_module`, which reads no data.
+5. **The flatten rule.** A query that is not persisted is replaced, in the saved memos of what read it, by the persisted inputs it read. So a non-persisted *firewall*
+   (a small stable answer many things read) is not a firewall after a restore. Fixed for `module_declares` (`1e8b70e9`) and for the lookup of a generated definition
+   (`generated_definition`, `393cbf27`, `09eb2e47`; the saved evidence of 30,825 functions had carried about 17,000 edges each through `resolve` and `generated_in`).
+   The run record says what is flattened into what: `persistence.<ingredient>.breadth` (or `RUST_LOG=salsa::persistence=info`). **Read it for the next one.**
+
+New events that answer "why did this run again" without a debugger: `salsa::stale` (memo and the input edge that made it stale), `salsa::backdate` (a re-run query's
+verdict and why), `salsa::input_read` (who read a whole input field), `cordial::nameres` (which part of a crate's map differs, and how the cells and extras differ; why a
+module was not found), `cordial::whole_module` (who reads a module whole, with the call site).
+
+Also: `Present` and `Absent` (`queries.rs`, `cfba736a`): saved evidence is asked for only through a witness that the state in force declares the function;
+`persisted_evidence` is private to its module.
+
+**Open, in order of what the evidence says:**
+- After all of the above, a run after an edit to one file on elicit_doc still found 7,777 memos out of date (11,435 before the projections were persisted, 40,207
+  before that). The largest remaining groups are the crate-wide impl indexes re-running when a flip adds an impl (inherent to flips: the crate's impls differ),
+  macro-argument and expansion queries, and `persisted_evidence <- crate_module_cells`. 180 of 2,142 functions are evaluated for a comment appended to a small
+  file, and they are not that file's: find out why (the `cordial::semantic::reach` events name them).
+- The save writes about 938 MB on every run (`0 of 109 ingredients unchanged`, 82 s of the 343 s). Not looked at.
+- The baselines predate everything after `104003a0` and were taken on a loaded machine in part; re-record on a quiet one (`cordial perf workflow`).
+- Rules learned the hard way this session: reproduce at the smallest level that can show the failure (a unit test) before touching anything; never commit a change
+  that has only been checked at the small scale (the persisted projections were, and failed at cordial's); a run to *validate* is not a run to *understand*.
+
 ## Update (same day, later): sections 1, 2 and the blocked default switch are resolved
 
 Commit `7e44ed70` committed the whole working tree and **made `Flips` the default**. The restored cross-crate test is green. The causes, in the order they were found and
