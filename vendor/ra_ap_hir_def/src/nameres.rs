@@ -172,7 +172,7 @@ impl LocalDefMap {
 /// computed by the `crate_def_map` query. Additionally, every block expression introduces the
 /// opportunity to write arbitrary item and module hierarchies, and thus gets its own `DefMap` that
 /// is computed by the `block_def_map` query.
-#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DefMap {
     /// The crate this `DefMap` belongs to.
     krate: Crate,
@@ -1018,7 +1018,7 @@ fn def_map_declared_query_keys(
 
 // Keep the large payloads in the query memo so spilling that memo can release them.
 // Tracked module/block identities are still created by the same owner query.
-#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DefMapPair {
     pub(crate) def_map: Arc<DefMap>,
     pub(crate) local: Arc<LocalDefMap>,
@@ -1027,6 +1027,118 @@ pub(crate) struct DefMapPair {
     /// What the map says that no name resolution reads, so that a map that says something more of it (a macro
     /// defined, a derive with helpers, in a module the cfg adds) is the map it was.
     pub(crate) extras: Arc<DefMapExtras>,
+}
+
+/// How a map differs from the one it was, as counts and a first example of each: what only the old one has, what only the
+/// new one has, and what both have and differs.
+fn difference_of_maps<'new, K: std::fmt::Debug, V: PartialEq + std::fmt::Debug>(
+    old: Vec<(&K, &V)>,
+    new_lookup: &dyn Fn(&K) -> Option<&'new V>,
+    new_len: usize,
+) -> String {
+    let (mut only_old, mut changed, mut shared) = (0_usize, 0_usize, 0_usize);
+    let (mut first_only_old, mut first_changed) = (None, None);
+    for (key, value) in &old {
+        match new_lookup(key) {
+            None => {
+                only_old += 1;
+                first_only_old.get_or_insert_with(|| format!("{key:?}"));
+            }
+            Some(other) if other != *value => {
+                changed += 1;
+                shared += 1;
+                first_changed.get_or_insert_with(|| format!("{key:?}: {value:?} -> {other:?}"));
+            }
+            Some(_) => shared += 1,
+        }
+    }
+    let only_new = new_len.saturating_sub(shared);
+    format!(
+        "(old {}, new {new_len}; only in the old {only_old}, only in the new {only_new}, changed {changed}; first only in the old: {first_only_old:?}; first changed: {first_changed:?})",
+        old.len()
+    )
+}
+
+impl DefMap {
+    /// The fields of this map that are not what `other`'s are, by name: a map is the map it was when there are none.
+    fn differing_fields(&self, other: &Self) -> Vec<&'static str> {
+        let Self {
+            krate,
+            block,
+            root,
+            modules,
+            cells,
+            frozen,
+            facts,
+            prelude,
+            macro_use_prelude,
+            derive_helpers_in_scope,
+            macro_def_to_macro_id,
+            diagnostics,
+            diagnostics_cell,
+            data,
+        } = self;
+        let mut differing = Vec::new();
+        macro_rules! compare {
+            ($($field:ident),*) => { $(if $field != &other.$field { differing.push(stringify!($field)); })* };
+        }
+        compare!(
+            krate, block, root, modules, cells, frozen, facts, prelude, macro_use_prelude, derive_helpers_in_scope,
+            macro_def_to_macro_id, diagnostics, diagnostics_cell, data
+        );
+        differing
+    }
+}
+
+impl PartialEq for DefMap {
+    fn eq(&self, other: &Self) -> bool {
+        self.differing_fields(other).is_empty()
+    }
+}
+
+impl PartialEq for DefMapPair {
+    fn eq(&self, other: &Self) -> bool {
+        // Which part of a crate's map is not what it was, said where it is found: a map that is not the one it was makes
+        // everything that read it run again, and nothing else says why.
+        let mut differing: Vec<String> = Vec::new();
+        if self.def_map != other.def_map {
+            differing.push(format!("def_map {:?}", self.def_map.differing_fields(&other.def_map)));
+        }
+        if self.local != other.local {
+            differing.push("local".to_owned());
+        }
+        if self.cells != other.cells {
+            differing.push(format!(
+                "cells {}",
+                difference_of_maps(self.cells.iter().collect(), &|key| other.cells.get(key), other.cells.len())
+            ));
+        }
+        if self.extras != other.extras {
+            let (old, new) = (&self.extras, &other.extras);
+            differing.push(format!(
+                "extras: macro_def_to_macro_id {}; derive_helpers_in_scope {}",
+                difference_of_maps(
+                    old.macro_def_to_macro_id.iter().collect(),
+                    &|key| new.macro_def_to_macro_id.get(key),
+                    new.macro_def_to_macro_id.len()
+                ),
+                difference_of_maps(
+                    old.derive_helpers_in_scope.iter().collect(),
+                    &|key| new.derive_helpers_in_scope.get(key),
+                    new.derive_helpers_in_scope.len()
+                ),
+            ));
+        }
+        if !differing.is_empty() {
+            tracing::debug!(
+                target: "cordial::nameres",
+                krate = ?self.def_map.krate,
+                differing = ?differing,
+                "a crate's map is not the map it was"
+            );
+        }
+        differing.is_empty()
+    }
 }
 
 /// What a crate's map says of macro definitions and derive helpers, read by whoever asks for them and by no
@@ -1039,8 +1151,12 @@ pub(crate) struct DefMapExtras {
 }
 
 // Independent projections backdate external and local changes separately. They share
-// allocations with the persisted owner, and must also be evicted to release the maps.
-#[salsa::tracked(returns(ref))]
+// allocations with the persisted owner, and must also be evicted to release the maps. They are persisted, as the
+// projections of the cells and the extras are: a query that is not persisted is replaced, in the memos of what read it,
+// by the persisted inputs it read, so a restored run would find what read the map out of date whenever the owner's
+// cells or extras are what changed (a cfg that is flipped adds modules and takes them away), though the map is the one it
+// was.
+#[salsa::tracked(returns(ref), persist)]
 fn external_def_map(db: &dyn SourceDatabase, crate_id: Crate) -> Arc<DefMap> {
     Arc::clone(&crate_local_def_map(db, crate_id).def_map)
 }
@@ -1130,7 +1246,7 @@ fn crate_module_cell<'db>(db: &'db dyn SourceDatabase, module: ModuleIdLt<'db>) 
     crate_module_cells(db, module.krate(db)).get(&unsafe { module.to_static() }).copied()
 }
 
-#[salsa::tracked(returns(ref))]
+#[salsa::tracked(returns(ref), persist)]
 pub(crate) fn local_def_map(db: &dyn SourceDatabase, crate_id: Crate) -> Arc<LocalDefMap> {
     Arc::clone(&crate_local_def_map(db, crate_id).local)
 }
