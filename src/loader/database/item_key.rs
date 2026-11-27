@@ -404,7 +404,7 @@ fn find_definition<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Opt
         }
         ra_ap_ide_db::base_db::relevant_crates(root, file)
             .iter()
-            .find_map(|krate| generated_definition(db, *krate, key))
+            .find_map(|krate| generated_definition(db, GeneratedKey::new(db, *krate, key)))
             .map(ModuleDef::from)
     })
 }
@@ -420,13 +420,18 @@ fn find_definition<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Opt
 /// by a change to any of them.
 #[salsa::tracked(returns(copy), persist)]
 #[instrument(level = "trace", skip(db, key))]
-fn generated_definition<'db>(
-    db: &'db dyn SemanticDatabase,
-    krate: ra_ap_ide_db::base_db::Crate,
-    key: ItemKey<'db>,
-) -> Option<ra_ap_hir_def::ModuleDefId> {
-    let definition = generated_in(db, krate).get(key.descriptor(db).as_str()).copied()?;
+fn generated_definition<'db>(db: &'db dyn SemanticDatabase, key: GeneratedKey<'db>) -> Option<ra_ap_hir_def::ModuleDefId> {
+    let definition = generated_in(db, *key.krate(db)).get(key.description(db).descriptor(db).as_str()).copied()?;
     ra_ap_hir_def::ModuleDefId::try_from(definition).ok()
+}
+
+/// A crate and a description, for the lookup of the description in what the crate's macros generated. One value that does
+/// not expire, so that the query has no arguments of its own for salsa to intern for the revision: a saved state holds this,
+/// and reading a saved memo named by arguments that were not interned again in the restoring run panics.
+#[salsa::interned(persist, revisions = usize::MAX)]
+struct GeneratedKey<'db> {
+    krate: ra_ap_ide_db::base_db::Crate,
+    description: ItemKey<'db>,
 }
 
 /// Every definition of `krate` that a macro generated, by description: the way back from a
