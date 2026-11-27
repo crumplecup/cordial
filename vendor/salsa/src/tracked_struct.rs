@@ -742,10 +742,18 @@ where
         {
             // SAFETY: `updated_at` is never exclusively borrowed, so borrowing it is sound
             let last_updated_at = unsafe { (*data_raw).updated_at.load() };
-            assert!(
-                last_updated_at.is_some(),
-                "two concurrent writers to {id:?}, should not be possible"
-            );
+            // A struct that was deleted (by the creating query not making it again, or by its owner deleting it) is not
+            // updated: the memo of the query that made it, saved or not, still lists its id, and making it again is
+            // making a new one, which takes the slot with the next generation.
+            if last_updated_at.is_none() {
+                ::tracing::debug!(
+                    target: "salsa::create",
+                    struct_kind = C::DEBUG_NAME,
+                    id = id.as_bits(),
+                    "a tracked struct a memo lists was deleted, and is made again as a new one"
+                );
+                return Err(fields);
+            }
 
             // The value is already read-locked, but we can reuse it safely as per above.
             if last_updated_at == Some(zalsa.current_revision()) {
@@ -1043,7 +1051,8 @@ where
             })
             .map(|(id, value)| StructEntry {
                 value,
-                key: self.database_key_index(id),
+                // The id the table gives is of the slot; the generation is the value's.
+                key: self.database_key_index(id.with_generation(value.generation.load(std::sync::atomic::Ordering::Acquire))),
             })
     }
 }

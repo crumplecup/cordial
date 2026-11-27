@@ -73,3 +73,21 @@ fn a_database_saved_with_a_reused_slot_is_restored_with_the_ids_it_had() {
     assert_eq!(saved.len(), 4);
     assert_eq!(restored, saved);
 }
+
+#[test]
+fn the_live_structs_of_a_database_are_listed_with_the_ids_they_have() {
+    // The module `1` is deleted and made again with the next generation: the list says that id and not the slot's.
+    let mut db = Db::default();
+    let source = Source::new(&db, 1);
+    ids(&db);
+    for value in [2, 1] {
+        source.set_value(&mut db).to(value);
+        ids(&db);
+    }
+    let mut made = ids(&db);
+    let mut listed: Vec<u64> =
+        salsa::plumbing::live_struct_ids(&db, "Module").into_iter().map(|id| id.as_bits()).collect();
+    made.sort_unstable();
+    listed.sort_unstable();
+    assert_eq!(listed, made);
+}
