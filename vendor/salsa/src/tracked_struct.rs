@@ -455,6 +455,11 @@ where
     /// Memo table storing the results of query functions etc.
     /*unsafe */
     memos: MemoTable,
+
+    /// Whether what is saved of this slot is not what the state the database was restored from holds: it was
+    /// allocated, deleted, or had a field or its generation changed since. A restored slot is not changed, and a
+    /// slot that is only verified again is not: its stamps are saved as canonical ones, which do not move.
+    changed: std::sync::atomic::AtomicBool,
 }
 
 // ANCHOR_END: ValueStruct
@@ -648,6 +653,7 @@ where
             // SAFETY: We only ever access the memos of a value that we allocated through
             // our `MemoTableTypes`.
             memos: unsafe { MemoTable::new(self.memo_table_types()) },
+            changed: std::sync::atomic::AtomicBool::new(true),
         };
 
         while let Some(id) = self.free_list.pop() {
@@ -797,6 +803,7 @@ where
         // SAFETY: `revisions` contains `AtomicRevision` values which can be safely accessed
         // concurrently with `tracked_field::maybe_changed_after`.
         let revisions = unsafe { &(*data_raw).revisions };
+        let revisions_before: Vec<_> = (0..C::TRACKED_FIELD_INDICES.len()).map(|i| revisions[i].load()).collect();
 
         let identity_fields_changed =
             C::update_fields(current_deps.changed_at, revisions, old_fields, fields);
@@ -829,7 +836,17 @@ where
                 revisions[i].store(new_revisions[i].load());
             }
         }
+        let durability_changed = *durability != current_deps.durability;
         *durability = current_deps.durability;
+        // A field whose value is not the one it had has a revision that moved; what is saved of a slot that is only
+        // verified again is as it was.
+        if identity_fields_changed
+            || durability_changed
+            || (0..revisions_before.len()).any(|i| revisions[i].load() != revisions_before[i])
+        {
+            // SAFETY: `changed` is atomic.
+            unsafe { (*data_raw).changed.store(true, std::sync::atomic::Ordering::Release) };
+        }
         // SAFETY: `updated_at` is never exclusively borrowed, so borrowing it is sound
         // release the lock
         let swapped_out = unsafe { (*data_raw).updated_at.swap(Some(zalsa.current_revision())) };
@@ -900,6 +917,9 @@ where
         // SAFETY: The memo table belongs to a value that we allocated, so it
         // has the correct type.
         unsafe { self.clear_memos(zalsa, memo_table, id) };
+
+        // SAFETY: `changed` is atomic.
+        unsafe { (*data).changed.store(true, std::sync::atomic::Ordering::Release) };
 
         // now that all cleanup has occurred, make available for re-use
         self.free_list.push(id);
@@ -1249,7 +1269,7 @@ where
     ) {
         f(&persistence::SerializeIngredient {
             zalsa,
-            _ingredient: self,
+            ingredient: self,
         })
     }
 
@@ -1493,7 +1513,7 @@ mod persistence {
         C: Configuration,
     {
         pub zalsa: &'db Zalsa,
-        pub _ingredient: &'db IngredientImpl<C>,
+        pub ingredient: &'db IngredientImpl<C>,
     }
 
     impl<C> serde::Serialize for SerializeIngredient<'_, C>
@@ -1504,19 +1524,70 @@ mod persistence {
         where
             S: serde::Serializer,
         {
-            let Self { zalsa, .. } = self;
+            let Self { zalsa, ingredient } = self;
 
             // Deleted values remain allocated for reuse with `updated_at == None`, and a live value may sit in a slot
             // after them, or in one that was reused (its id has a generation): every slot is written, so that
             // restoring allocates them in the same order and gives each the id it had.
             let count = zalsa.table().slots_of::<Value<C>>().count();
-            let mut map = serializer.serialize_map(Some(count))?;
+            let slots: Vec<(String, &Value<C>)> = zalsa
+                .table()
+                .slots_of::<Value<C>>()
+                .map(|(id, value)| {
+                    // The id the table gives is of the slot; the generation is the value's. The key is text, as a function
+                    // ingredient's is, so that the tool that cuts the entries into chunks can say which are which.
+                    let id = id.with_generation(value.generation.load(std::sync::atomic::Ordering::Acquire));
+                    (id.as_bits().to_string(), value)
+                })
+                .collect();
 
-            for (id, value) in zalsa.table().slots_of::<Value<C>>() {
-                // The id the table gives is of the slot; the generation is the value's.
-                let id = id.with_generation(value.generation.load(std::sync::atomic::Ordering::Acquire));
-                map.serialize_entry(&id.as_bits(), value)?;
+            // The chunks of the last state, where the tool said how it cut this ingredient: a run of slots that is one of
+            // them, none of which changed since, is not encoded again.
+            let plan = zalsa.chunk_plan_of(ingredient.ingredient_index);
+            let first: crate::hash::FxHashMap<&str, (usize, &crate::chunks::PlannedChunk)> = plan
+                .as_ref()
+                .map(|plan| {
+                    plan.iter()
+                        .enumerate()
+                        .map(|(index, chunk)| (chunk.first_key.as_str(), (index, chunk)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let unchanged = |value: &Value<C>| !value.changed.load(std::sync::atomic::Ordering::Acquire);
+
+            // Each slot, and each run that stands for a chunk, is an entry; the length is not known before the runs are.
+            let mut map = serializer.serialize_map(None)?;
+            let (mut reused_chunks, mut reused_slots) = (0_u64, 0_u64);
+            let mut at = 0;
+            while at < slots.len() {
+                let (key, value) = &slots[at];
+                if unchanged(value)
+                    && let Some((index, chunk)) = first.get(key.as_str())
+                {
+                    let end = at.saturating_add(usize::try_from(chunk.entries).unwrap_or(usize::MAX));
+                    if end <= slots.len()
+                        && slots[at..end].iter().all(|(_, value)| unchanged(value))
+                        && crate::chunks::key_digest(slots[at..end].iter().map(|(key, _)| key.as_str())) == chunk.keys
+                    {
+                        map.serialize_entry(&format!("{}{index}", crate::chunks::REUSED_PREFIX), &())?;
+                        reused_chunks += 1;
+                        reused_slots += chunk.entries;
+                        at = end;
+                        continue;
+                    }
+                }
+                map.serialize_entry(key, *value)?;
+                at += 1;
             }
+            ::tracing::debug!(
+                target: "salsa::persistence",
+                ingredient = C::DEBUG_NAME,
+                slots = count,
+                planned_chunks = plan.as_ref().map_or(0, |plan| plan.len()),
+                reused_chunks,
+                reused_slots,
+                "tracked structs saved, where the chunks of the last state that nothing changed in are linked"
+            );
 
             map.end()
         }
@@ -1540,6 +1611,7 @@ mod persistence {
                 revisions,
                 fields,
                 memos: _,
+                changed: _,
             } = self;
 
             value.serialize_field("identity", &identity)?;
@@ -1610,9 +1682,14 @@ mod persistence {
             let DeserializeIngredient { zalsa, ingredient } = self;
 
             let mut restored_before = 0_u64;
-            while let Some((id, value)) = access.next_entry::<u64, DeserializeValue<C>>()? {
+            while let Some((id, value)) = access.next_entry::<String, DeserializeValue<C>>()? {
                 restored_before += 1;
-                let id = Id::from_bits(id);
+                let id = Id::from_bits(id.parse::<u64>().map_err(|error| {
+                    de::Error::custom(format_args!(
+                        "tracked struct `{}`: the key {id:?} is not the bits of an id: {error}",
+                        std::any::type_name::<C>(),
+                    ))
+                })?);
                 let (page_idx, _) = crate::table::split_id(id);
 
                 let deleted = value.updated_at.load().is_none();
@@ -1633,6 +1710,7 @@ mod persistence {
                     // SAFETY: We only ever access the memos of a value that we allocated through
                     // our `MemoTableTypes`.
                     memos: unsafe { MemoTable::new(ingredient.memo_table_types()) },
+                    changed: std::sync::atomic::AtomicBool::new(false),
                 };
 
                 // Force initialize the relevant page.
