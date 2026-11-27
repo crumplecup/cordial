@@ -90,7 +90,14 @@ impl SourceDatabase {
                 self.check_room();
             }
             self.prime_in_chunks("workspace", &pending, |db, text| {
-                let _ = queries::persisted_evidence(db, ItemKey::new(db, text.clone()));
+                match queries::Present::of_key(db, ItemKey::new(db, text.clone())) {
+                    Ok(present) => {
+                        let _ = present.evidence(db);
+                    }
+                    Err(absent) => {
+                        tracing::debug!(target: "cordial::prime", description = %text, %absent, "no evidence is asked of a function the state in force does not have");
+                    }
+                }
             });
             return had_work;
         }

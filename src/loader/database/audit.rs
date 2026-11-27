@@ -14,7 +14,7 @@ use tracing::instrument;
 use super::SourceDatabase;
 use super::item_key::{self, ItemKey};
 use super::prime::crate_functions;
-use super::queries::{self, FunctionKey, function_evidence, persisted_evidence};
+use super::queries::{self, FunctionKey, function_evidence};
 use ra_ap_hir::Crate;
 
 /// How many reused functions are computed again, at most.
@@ -56,11 +56,12 @@ impl SourceDatabase {
             let (mut audited, mut mismatched) = (0usize, Vec::new());
             for text in reused.iter().step_by(stride) {
                 let key = ItemKey::new(&self.db, text.clone());
-                let Some(function) = item_key::function_of(&self.db, key) else {
+                let Ok(present) = queries::Present::of_key(&self.db, key) else {
                     continue;
                 };
+                let function = present.function();
                 audited += 1;
-                let saved = persisted_evidence(&self.db, key);
+                let saved = present.evidence(&self.db);
                 let fresh = function_evidence(&self.db, FunctionKey::new(&self.db, function));
                 if saved != fresh {
                     tracing::error!(

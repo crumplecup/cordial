@@ -869,7 +869,7 @@ impl super::SourceDatabase {
         let before = salsa::persisted_executions();
         ra_ap_hir::attach_db(&self.db, || {
             let nothing = super::item_key::ItemKey::new(&self.db, String::new());
-            let _ = super::queries::persisted_evidence(&self.db, nothing);
+            super::queries::warm_up_persisted_evidence(&self.db, nothing);
         });
         // What asking about nothing computed is not new to what was saved: it is the
         // question's own answer, and the same in every run.

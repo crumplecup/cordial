@@ -444,7 +444,7 @@ pub(super) fn function_evidence<'db>(
 #[salsa::tracked(persist, returns(ref))]
 #[instrument(level = "debug", skip(db, key))]
 #[hotpath::measure]
-pub(super) fn persisted_evidence<'db>(
+fn persisted_evidence<'db>(
     db: &'db dyn SemanticDatabase,
     key: super::item_key::ItemKey<'db>,
 ) -> Option<SemanticFunction> {
@@ -505,27 +505,111 @@ pub(super) fn in_file(
     }
 }
 
-/// The evidence of `function`. From the persisted query when its description finds this
-/// same function again (so a restored database can answer without computing it), from the
-/// process-local one when it cannot (a function a macro generated, say).
+/// Why a function has no evidence in the state in force.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, derive_more::Display, derive_more::Error)]
+pub(super) enum Absent {
+    /// Its description finds no function, or finds another one: a function a macro generated, or one an edit removed or renamed.
+    #[display("the description does not find this function again")]
+    Unfound,
+    /// The function is not in its file any more (an edit removed it).
+    #[display("the function is not written in its file any more")]
+    Removed,
+    /// The cfg in force does not declare it: a context's function, asked for in the state that is not the context's.
+    #[display("the cfg in force does not declare the function")]
+    Undeclared,
+}
+
+/// A function that the state in force declares: the only thing the saved evidence is asked for.
+///
+/// Asking for the saved evidence of a function that is not there verifies what was saved of it, which runs queries on ids
+/// that name something only another cfg state has, in rust-analyzer's code, which assumes every id it is given is in the
+/// state it is asked in. A `Present` is made only by looking first (`of_key`, `of_function`), and `persisted_evidence` is
+/// private to this module, so the unchecked question cannot be asked.
+#[derive(Clone, Copy)]
+pub(super) struct Present<'db> {
+    key: super::item_key::ItemKey<'db>,
+    function: Function,
+}
+
+impl<'db> Present<'db> {
+    /// The function `key` describes, when the state in force declares it.
+    #[instrument(level = "trace", skip(db, key))]
+    pub(super) fn of_key(db: &'db dyn SemanticDatabase, key: super::item_key::ItemKey<'db>) -> Result<Self, Absent> {
+        let function = super::item_key::function_of(db, key).ok_or(Absent::Unfound)?;
+        Self::declared(db, key, function)
+    }
+
+    /// `function`, when its description finds it again and the state in force declares it.
+    #[instrument(level = "trace", skip(db, function))]
+    pub(super) fn of_function(db: &'db dyn SemanticDatabase, function: Function) -> Result<Self, Absent> {
+        let root = db.root_database();
+        let definition = ra_ap_hir::ModuleDef::Function(function);
+        let key = super::item_key::key_of(root, definition);
+        if !super::item_key::finds(db, key, definition) {
+            return Err(Absent::Unfound);
+        }
+        Self::declared(db, key, function)
+    }
+
+    fn declared(
+        db: &'db dyn SemanticDatabase,
+        key: super::item_key::ItemKey<'db>,
+        function: Function,
+    ) -> Result<Self, Absent> {
+        let root = db.root_database();
+        if !function.is_written(root) {
+            return Err(Absent::Removed);
+        }
+        if !function.declaration(root).is_declared() {
+            return Err(Absent::Undeclared);
+        }
+        Ok(Self { key, function })
+    }
+
+    /// The function.
+    pub(super) fn function(self) -> Function {
+        self.function
+    }
+
+    /// Its saved evidence: from the persisted query, so that a restored database can answer without computing it.
+    pub(super) fn evidence(self, db: &'db dyn SemanticDatabase) -> &'db Option<SemanticFunction> {
+        persisted_evidence(db, self.key)
+    }
+}
+
+/// What a function that is not there has: nothing.
+static NO_EVIDENCE: Option<SemanticFunction> = None;
+
+/// The evidence of `function`. From the persisted query when its description finds this same function again and the state
+/// in force declares it (so a restored database can answer without computing it), from the process-local one when it cannot
+/// find it (a function a macro generated, say), and none for one the state does not declare.
 #[instrument(level = "trace", skip(db, function))]
 pub(super) fn evidence_of<'db>(
     db: &'db dyn SemanticDatabase,
     function: Function,
 ) -> &'db Option<SemanticFunction> {
     let root = db.root_database();
-    let definition = ra_ap_hir::ModuleDef::Function(function);
-    let key = super::item_key::key_of(root, definition);
-    if super::item_key::finds(db, key, definition) {
-        persisted_evidence(db, key)
-    } else {
-        tracing::debug!(
-            target: "cordial::semantic::identity",
-            description = %super::item_key::key_text(root, key),
-            "evidence computed in this process: the description does not find this function again"
-        );
-        function_evidence(db, FunctionKey::new(db, function))
+    match Present::of_function(db, function) {
+        Ok(present) => present.evidence(db),
+        Err(Absent::Unfound) => {
+            tracing::debug!(
+                target: "cordial::semantic::identity",
+                description = %super::item_key::key_text(root, super::item_key::key_of(root, ra_ap_hir::ModuleDef::Function(function))),
+                "evidence computed in this process: the description does not find this function again"
+            );
+            function_evidence(db, FunctionKey::new(db, function))
+        }
+        Err(absent) => {
+            tracing::trace!(target: "cordial::semantic::identity", %absent, "a function the state in force does not have has no evidence");
+            &NO_EVIDENCE
+        }
     }
+}
+
+/// Ask the persisted evidence a harmless question, for what it gives the persisted queries that read it: a saved state
+/// then finds them set up.
+pub(super) fn warm_up_persisted_evidence(db: &dyn SemanticDatabase, nothing: super::item_key::ItemKey<'_>) {
+    let _ = persisted_evidence(db, nothing);
 }
 
 #[instrument(level = "debug", skip(db, key))]
