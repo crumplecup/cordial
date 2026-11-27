@@ -413,6 +413,13 @@ fn find_definition<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Opt
         }
         ra_ap_ide_db::base_db::relevant_crates(root, file)
             .iter()
+            // A file in several crates (every integration test that includes a library's sources) has a description that
+            // names the crate that defines it: only that crate's index can hold the definition, and asking the others makes
+            // a saved lookup for each of them, which nothing will ever read.
+            .filter(|krate| {
+                site.krate.is_empty()
+                    || path_of(root, krate.data(root).root_file_id).is_some_and(|path| path.text == site.krate)
+            })
             .find_map(|krate| {
                 // Said where the index of what a crate generated is consulted, and for which kind of crate: a library's index
                 // is every declaration the library makes.

@@ -70,3 +70,44 @@ fn a_restored_run_does_not_compute_again_the_evidence_of_a_method_a_derive_made(
     );
     Ok(())
 }
+
+/// An integration test that includes a library's source file is a second crate with the same file, and the derive's methods are
+/// described with the crate that defines them. Only that crate's index is asked: asking each crate that has the file made a
+/// saved lookup for every one of them (23,000 on elicit_doc, with its thirty such tests), none of which a later run reads.
+#[test]
+#[tracing::instrument(level = "debug", err(level = "warn"))]
+fn a_derive_s_method_is_looked_up_in_the_crate_that_defines_it_and_not_in_each_that_includes_its_file() -> Result<()> {
+    cordial::init_tracing();
+    let root = tempfile::tempdir().into_diagnostic()?;
+    std::fs::create_dir_all(root.path().join("src")).into_diagnostic()?;
+    std::fs::create_dir_all(root.path().join("tests")).into_diagnostic()?;
+    std::fs::write(
+        root.path().join("Cargo.toml"),
+        "[package]\nname='derived'\nversion='0.1.0'\nedition='2024'\n[workspace]\n",
+    )
+    .into_diagnostic()?;
+    std::fs::write(root.path().join("src/lib.rs"), LIBRARY).into_diagnostic()?;
+    std::fs::write(root.path().join("src/shapes.rs"), SHAPES).into_diagnostic()?;
+    for name in ["first", "second", "third"] {
+        std::fs::write(
+            root.path().join(format!("tests/{name}.rs")),
+            "#[path = \"../src/shapes.rs\"]\nmod shapes;\n",
+        )
+        .into_diagnostic()?;
+    }
+    let state = tempfile::tempdir().into_diagnostic()?;
+    let saved = SavedState::at(state.path().join("analysis-state"));
+    let executions = Executions::default();
+    let subscriber = tracing_subscriber::registry().with(executions.clone()).with(cordial::tracing_fmt_layer());
+    tracing::subscriber::with_default(subscriber, || run(root.path(), &saved))?;
+    let counts = executions.take();
+    let looked_up: usize =
+        counts.iter().filter(|(name, _)| name.ends_with("> generated_definition")).map(|(_, count)| *count).sum();
+    assert!(looked_up > 0, "not vacuous: the derive's methods were looked up: {counts:#?}");
+    assert!(
+        looked_up <= 12,
+        "each of the four crates (the library and the three tests) has its own `clone`, `fmt` and `eq`, each looked up once in \
+         the crate that defines it: {looked_up} lookups were made: {counts:#?}"
+    );
+    Ok(())
+}
