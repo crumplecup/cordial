@@ -16,16 +16,22 @@ memory_limit = "75%"
 [hotpath]
 output_path = "hotpath.json"
 
+# The workflow `cordial perf workflow` measures on this project (named `cordial`, the default): cold, warm, and
+# incremental, which appends a comment line to `edit` and restores it. `src/error.rs` defines `CordialError` and
+# `CordialResult`, which more than five hundred source files use, so the edit reaches the most dependents of any.
+[perf.workflows.cordial]
+edit = "src/error.rs"
+
 # Named test sets for `cordial perf tests timing <name>`: nextest filtersets.
 [perf.tests.perf]
 filter = "binary(perf_record)"
 
 # Every test: the overview run. Serialized it takes hours; --threads trades
 # exactness for time.
-# The cfg context tests: small, and they exercise the context copy, priming and
-# the query reuse that a profile reports.
+# The cfg context tests: small, and they exercise flipping a context's cfg in the workspace's crates, the
+# priming and the query reuse that a profile reports.
 [perf.tests.context]
-filter = "binary(context_crates)"
+filter = "binary(context_flips)"
 
 [perf.tests.all]
 filter = "all()"
