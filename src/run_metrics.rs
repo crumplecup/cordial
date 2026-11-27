@@ -41,8 +41,10 @@ const STEPS_KEPT: usize = 400;
 /// Where a run's metrics are written, in its store.
 const FILE: &str = "metrics.json";
 
-/// The most names a run keeps, so that a field with many values cannot grow the file without end.
-const LIMIT: usize = 4_000;
+/// The most names a run keeps, so that a field with many values cannot grow the file without end. A workspace with
+/// hundreds of library crates says a dozen numbers about each one's definition map (3,800 names for cordial's), and
+/// the regions of the run, which say where its time went, are said after them.
+const LIMIT: usize = 20_000;
 
 /// The fields that say what an event is about, in the order they are looked for.
 const QUALIFIERS: &[&str] = &[

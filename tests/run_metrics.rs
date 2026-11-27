@@ -93,6 +93,45 @@ fn a_runs_events_are_added_up_by_what_they_are_about() {
 
 /// A run that is ended from outside its own flow (the memory limit stops it where it is) has still
 /// said what it had done, and why it ended and what it was doing: that is when the numbers matter.
+/// A workspace with hundreds of library crates says a dozen numbers about the definition map of each, and the regions of
+/// the run, which say where its time went, come after: they are kept whatever came before.
+#[test]
+fn the_regions_of_a_run_are_kept_after_the_definition_maps_of_hundreds_of_crates() {
+    let subscriber =
+        tracing_subscriber::registry().with(MetricsLayer.with_filter(metrics_filter()));
+    tracing::subscriber::with_default(subscriber, || {
+        for number in 0..400_u64 {
+            // Digits are not part of a name in the metrics, so the crates are told apart by letters.
+            let krate = format!("library_{}{}", char::from(b'a' + u8::try_from(number / 26).unwrap_or(0) % 26), char::from(b'a' + u8::try_from(number % 26).unwrap_or(0)));
+            tracing::info!(
+                target: "cordial::definition_maps",
+                krate = krate.as_str(),
+                elapsed_ms = 1_u64, expansions = 2_u64, files = 3_u64, held_kib = 4_u64, modules = 5_u64,
+                items = 6_u64, macros = 7_u64, impls = 8_u64, traits = 9_u64, uses = 10_u64, derives = 11_u64,
+                "a definition map"
+            );
+        }
+        tracing::info!(
+            target: "cordial::segment",
+            label = "projection/contexts/context/harvest",
+            scope = "specimen",
+            micros = 1_500_u64,
+            queries = 70_u64,
+            "a region of the run"
+        );
+    });
+    let root = tempfile::tempdir().expect("a directory");
+    let store = StoreLayout::from_root(root.path().to_path_buf(), "specimen".to_owned());
+    cordial::write_run_metrics(&store).expect("the metrics are written");
+    let metrics = cordial::read_run_metrics(&store);
+    let regions: Vec<(&String, &u64)> = metrics.values().iter().filter(|(key, _)| key.starts_with("segment.")).collect();
+    assert!(
+        regions.iter().any(|(key, value)| key.ends_with(".micros") && **value == 1_500),
+        "the region's time is kept, of {} names in all: {regions:?}",
+        metrics.values().len()
+    );
+}
+
 #[test]
 fn a_run_ended_from_outside_its_flow_still_says_what_it_had_done() {
     let root = tempfile::tempdir().expect("a directory");
