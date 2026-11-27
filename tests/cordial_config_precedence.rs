@@ -188,3 +188,15 @@ fn a_stale_cfg_context_mode_key_is_ignored_and_the_rest_of_the_file_is_read() ->
     );
     Ok(())
 }
+
+/// This repository's own `cordial.toml` is read whole: its performance workflow names the file the incremental state edits.
+/// A file that does not deserialize is replaced by the defaults without a word, and `cordial perf workflow` then measures
+/// no incremental state.
+#[test]
+fn this_repositorys_own_config_names_the_file_its_perf_workflow_edits() {
+    cordial::init_tracing();
+    let store = tempfile::tempdir().expect("a directory");
+    let config = load_cordial_config(std::path::Path::new(env!("CARGO_MANIFEST_DIR")), store.path());
+    let edit = config.perf().workflows().get("cordial").and_then(|workflow| workflow.edit().clone());
+    assert_eq!(edit, Some(std::path::PathBuf::from("src/perf/spread.rs")), "workflows: {:?}", config.perf().workflows());
+}

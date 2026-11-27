@@ -16,12 +16,6 @@ memory_limit = "75%"
 [hotpath]
 output_path = "hotpath.json"
 
-# The workflow `cordial perf workflow` measures on this project (named `cordial`, the default): cold, warm, and
-# incremental, which appends a comment line to `edit` and restores it. `src/error.rs` defines `CordialError` and
-# `CordialResult`, which more than five hundred source files use, so the edit reaches the most dependents of any.
-[perf.workflows.cordial]
-edit = "src/error.rs"
-
 # Named test sets for `cordial perf tests timing <name>`: nextest filtersets.
 [perf.tests.perf]
 filter = "binary(perf_record)"

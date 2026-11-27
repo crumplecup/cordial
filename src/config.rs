@@ -264,7 +264,15 @@ pub fn load_cordial_config(workspace_root: &Path, store_home: &Path) -> CordialC
             "`cfg_context_mode` in cordial.toml is ignored: a cfg context is read by flipping the cfg of the workspace's crates; remove the key"
         );
     }
-    settings.and_then(|settings| settings.try_deserialize()).unwrap_or_default()
+    match settings.and_then(|settings| settings.try_deserialize()) {
+        Ok(config) => config,
+        Err(error) => {
+            // A file that cannot be read as a configuration is not half used: none of it is, and the run goes on with the
+            // defaults, so it says so.
+            ::tracing::warn!(%error, workspace = %workspace_root.display(), "the configuration could not be read, so the defaults are used");
+            CordialConfig::default()
+        }
+    }
 }
 
 /// Same as [`load_cordial_config`] using the session's project root and store home.
