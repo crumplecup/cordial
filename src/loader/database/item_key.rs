@@ -404,8 +404,22 @@ fn find_definition<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Opt
         }
         ra_ap_ide_db::base_db::relevant_crates(root, file)
             .iter()
-            .find_map(|krate| generated_in(db, *krate).get(descriptor.as_str()).copied())
+            .find_map(|krate| generated_definition(db, *krate, key))
     })
+}
+
+/// The definition `krate` generated that `key` describes: one entry of [`generated_in`], as a query of its own. What asks for
+/// a description depends on its entry and not on the index as a whole, which a flip of the cfg changes (what a macro
+/// generates under one cfg is not what it generates under another): the index is read again for each description, which
+/// is a lookup, and what asked is made again only for those whose entry is not what it was.
+#[salsa::tracked(returns(copy))]
+#[instrument(level = "trace", skip(db, key))]
+fn generated_definition<'db>(
+    db: &'db dyn SemanticDatabase,
+    krate: ra_ap_ide_db::base_db::Crate,
+    key: ItemKey<'db>,
+) -> Option<ModuleDef> {
+    generated_in(db, krate).get(key.descriptor(db).as_str()).copied()
 }
 
 /// Every definition of `krate` that a macro generated, by description: the way back from a
