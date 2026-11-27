@@ -183,7 +183,7 @@ impl ImplItems {
 /// not: such an item has no members there, and says so, where the module's lookup would panic.
 fn module_is_in_force(db: &dyn SourceDatabase, module_id: ModuleId, item: &'static str) -> bool {
     let (def_map, _) = module_id.local_def_map(db);
-    let present = def_map.try_module_data(db, module_id).is_some();
+    let present = def_map.has_module(db, module_id);
     if !present {
         tracing::debug!(
             target: "cordial::nameres",

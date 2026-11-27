@@ -1376,7 +1376,7 @@ pub fn block_def_map<'db>(db: &'db dyn SourceDatabase, block_id: BlockIdLt<'db>)
     // A saved state holds the blocks of bodies in modules that only another cfg declares, and verifying what read one asks
     // for its map in the state where the module is not: a block of nothing has nothing in it.
     let (parent_map, _) = module.local_def_map(db);
-    let mut def_map = if parent_map.try_module_data(db, module).is_some() {
+    let mut def_map = if parent_map.has_module(db, module) {
         collector::collect_defs(db, def_map, TreeId::new(ast_id.file_id, Some(block_id)), Some(local_def_map)).0
     } else {
         tracing::debug!(
