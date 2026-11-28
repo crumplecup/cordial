@@ -374,6 +374,7 @@ where
             ingredient = C::DEBUG_NAME,
             nanos = total.saturating_sub(children),
             again = u64::from(again),
+            key = active_query.database_key_index.key_index().as_bits(),
             "a query executed"
         );
 

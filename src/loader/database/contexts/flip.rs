@@ -146,15 +146,11 @@ impl SourceDatabase {
                     let _ = ra_ap_hir_def::nameres::crate_def_map(db, *krate);
                 }
             }
-            // The bodies before the blocks: a body that is made again deletes the blocks it made before and does not
-            // make again, and a block that was read in the revision cannot be deleted in it. Reading what a block is
-            // of is reading it.
-            {
-                let _bodies = crate::Segment::begin("bodies");
-                for (krate, _) in cfgs.cfgs() {
-                    ra_ap_hir_def::declaration::settle_bodies(db, *krate);
-                }
-            }
+            // The bodies are not made again here. They were, all of them, so that none would be made later in parallel
+            // and delete a block that another thread had read in the revision; but a body that was never made in this
+            // process was made here for nothing (13,467 bodies and the 44,566 expansions in them on amenable, 4 s and
+            // more), and a tracked struct that was read in a revision is now deleted in a later one and not refused. A
+            // body that a flip made is made again when something asks for it, against the ordinary cfg.
             let gone = held
                 .iter()
                 .filter(|key| salsa::Database::existence(db, **key) != salsa::Existence::Exists)
