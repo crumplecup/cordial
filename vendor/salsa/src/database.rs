@@ -358,8 +358,8 @@ mod persistence {
             }
         }
 
-        /// The memos of one part of `parts` of every persisted ingredient: part `part` takes every
-        /// `parts`th memo. Calling it for each part, each from a handle of its own on its own
+        /// The memos of one part of `parts` of every persisted ingredient: part `part` takes the memos whose
+        /// key, as a number, is `part` modulo `parts`: a part does not depend on which memos exist when it looks. Calling it for each part, each from a handle of its own on its own
         /// thread, verifies every memo as [`Self::verify_persisted_memos`] does, with the walks
         /// through what the memos read shared between the threads as queries are.
         pub fn verify_persisted_memos_part(&self, part: usize, parts: usize) {

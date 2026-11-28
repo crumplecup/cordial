@@ -840,7 +840,6 @@ where
         }
         let started = std::time::Instant::now();
         let (mut memos, mut current, mut unchanged, mut changed) = (0u64, 0u64, 0u64, 0u64);
-        let mut seen = 0usize;
         for entry in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa) {
             let memo_ingredient_index = self.memo_ingredient_indices.get(entry.ingredient_index());
             let Some(memo) =
@@ -852,9 +851,10 @@ where
             if !memo.should_serialize() {
                 continue;
             }
-            // This part's memos are every `parts`th one, in the order the ingredient lists them.
-            seen += 1;
-            if (seen - 1) % parts.max(1) != part {
+            // A memo belongs to the part its key says, and not the part its place in a count says: verifying makes memos
+            // (a query that runs makes the memos of what it asks), so the memos one part sees are not the ones another did,
+            // and a count shifts: a memo that no part counted as its own was never verified.
+            if usize::try_from(entry.key_index().as_bits() % u64::try_from(parts.max(1)).unwrap_or(1)).unwrap_or(0) != part {
                 continue;
             }
             memos += 1;
@@ -896,9 +896,20 @@ where
             let memo_ingredient_index = self.memo_ingredient_indices.get(entry.ingredient_index());
             let memo =
                 self.get_memo_from_table_for(zalsa, entry.key_index(), memo_ingredient_index);
-            if memo.is_some_and(|memo| {
-                memo.should_serialize() && memo.header.verified_at.load() != current
-            }) {
+            if let Some(memo) = memo
+                && memo.should_serialize()
+                && memo.header.verified_at.load() != current
+            {
+                // Said for the first, so that a save that is not canonical says which memo kept it from being, and how it stands.
+                ::tracing::debug!(
+                    target: "salsa::persistence",
+                    ingredient = C::DEBUG_NAME,
+                    key = entry.key_index().as_bits(),
+                    verified_at = ?memo.header.verified_at.load(),
+                    current = ?current,
+                    from_state = memo.is_from_state(),
+                    "a persisted memo is not verified as of this revision, so the save is not canonical"
+                );
                 return false;
             }
         }
