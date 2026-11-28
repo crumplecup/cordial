@@ -61,12 +61,19 @@ fn a_restored_run_does_not_compute_again_the_evidence_of_a_method_a_derive_made(
     let subscriber = tracing_subscriber::registry().with(executions.clone()).with(cordial::tracing_fmt_layer());
     tracing::subscriber::with_default(subscriber, || run(root.path(), &saved))?;
     let counts = executions.take();
-    let evaluated: usize =
-        counts.iter().filter(|(name, _)| name.ends_with("> function_evidence")).map(|(_, count)| *count).sum();
+    let read_again = |query: &str| -> usize {
+        counts.iter().filter(|(name, _)| name.ends_with(query)).map(|(_, count)| *count).sum()
+    };
     assert_eq!(
-        evaluated, 1,
-        "only `ordinary` was edited, and its evidence is the one that is computed again; what a derive made (`clone`, `fmt` \
-         and `eq`) is saved: {counts:#?}"
+        read_again("> direct_facts"),
+        1,
+        "only `ordinary` was edited, and its body is the one read again; what a derive made (`clone`, `fmt` and `eq`) is saved: \
+         {counts:#?}"
+    );
+    assert_eq!(
+        read_again("> function_evidence"),
+        0,
+        "the edit changed no call, so the facts of `ordinary` are what they were and its evidence is not made again: {counts:#?}"
     );
     Ok(())
 }

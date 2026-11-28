@@ -329,10 +329,18 @@ pub(super) fn definition(db: &RootDatabase, id: SemanticItemId) -> Option<Module
     found
 }
 
-#[salsa::tracked(returns(copy))]
+fn resolve<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Option<ModuleDef> {
+    resolved(db, key).map(SavedDefinition::definition)
+}
+
+/// The definition a description names, as a saved state holds it. It is saved so that what reads it stops being a reader of the
+/// file's text: finding the definition parses the file, and a memo that read it would be saved as depending on the text of the
+/// whole file, and be out of date for a comment anywhere in it. This runs again for the new text, finds the same definition, and
+/// is not changed; the evidence above it is not asked again.
+#[salsa::tracked(persist, returns(copy))]
 #[instrument(level = "debug", skip(db, key))]
 #[hotpath::measure]
-fn resolve<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Option<ModuleDef> {
+fn resolved<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Option<SavedDefinition> {
     let found = find_definition(db, key);
     if tracing::enabled!(target: "cordial::semantic::resolve", tracing::Level::DEBUG) {
         // Said when it runs, and so only when it is not as it was: what it found, how that was made, and what it read,
@@ -354,7 +362,7 @@ fn resolve<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Option<Modu
             "a description was resolved to a definition, and this is what that read"
         );
     }
-    found
+    found.and_then(SavedDefinition::of)
 }
 
 /// A crate's name, for the log.
