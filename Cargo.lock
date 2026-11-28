@@ -1820,6 +1820,7 @@ dependencies = [
  "ra_ap_test_fixture",
  "ra_ap_test_utils",
  "ra_ap_tt",
+ "rmp-serde",
  "rustc-hash 2.1.3",
  "rustc_apfloat",
  "salsa",

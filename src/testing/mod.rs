@@ -11,7 +11,7 @@ mod wrapper_oracle;
 #[cfg(feature = "rustdoc")]
 mod load_view;
 
-pub use run_key::{run_cache_digest, run_cache_digest_of_crate};
+pub use run_key::{module_data_decoded, run_cache_digest, run_cache_digest_of_crate};
 
 /// Exercise the run cache's atomic publication without loading a workspace.
 ///

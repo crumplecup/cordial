@@ -552,7 +552,7 @@ impl DefMap {
             let data = Arc::new(data);
             held.insert(id, Arc::clone(&data));
             let origin = data.origin;
-            let cell = ModuleCellLt::new(db, id, origin, data);
+            let cell = ModuleCellLt::new(db, id, origin, LazyModuleData::new(data));
             // The table the stale events join to: a cell's `data` and `origin` are the fields a changed key names.
             if self.block.is_none() && tracing::enabled!(target: "cordial::keyed", tracing::Level::DEBUG) {
                 use salsa::plumbing::AsId;
@@ -727,9 +727,12 @@ pub struct ModuleCellLt<'db> {
     /// Shared with what remembers the map (see `previous`), so that remembering it does not copy it.
     #[tracked]
     #[returns(ref)]
-    pub data: Arc<ModuleData>,
+    pub data: LazyModuleData,
 }
 pub type ModuleCell = ModuleCellLt<'static>;
+
+mod lazy_data;
+pub use lazy_data::{LazyModuleData, module_data_decoded};
 
 impl<'db> ModuleCellLt<'db> {
     /// # Safety

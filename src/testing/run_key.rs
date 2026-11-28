@@ -42,3 +42,10 @@ pub fn run_cache_digest_of_crate(
     ))
     .map(|inputs| inputs.within(crate_name).digest())
 }
+
+/// How many modules' data this process has decoded from what a saved state held: what a restored run did not need is not
+/// counted.
+#[must_use]
+pub fn module_data_decoded() -> u64 {
+    ra_ap_hir_def::nameres::module_data_decoded()
+}

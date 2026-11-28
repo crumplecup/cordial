@@ -195,7 +195,7 @@ pub(crate) struct Built {
 
 /// The modules of each crate as the cells a restored state holds had them, taken once before any map is made in the
 /// process (see [`seed_from_cells`]).
-type Seeds = Option<FxHashMap<Crate, FxHashMap<ModuleId, Arc<ModuleData>>>>;
+type Seeds = Option<FxHashMap<Crate, FxHashMap<ModuleId, crate::nameres::LazyModuleData>>>;
 
 /// The maps each crate of a database made last.
 #[derive(Default)]
@@ -216,11 +216,11 @@ pub(crate) fn seed_from_cells(db: &dyn SourceDatabase) {
     if seeds.is_some() {
         return;
     }
-    let mut taken: FxHashMap<Crate, FxHashMap<ModuleId, Arc<ModuleData>>> = FxHashMap::default();
+    let mut taken: FxHashMap<Crate, FxHashMap<ModuleId, crate::nameres::LazyModuleData>> = FxHashMap::default();
     for id in salsa::plumbing::live_struct_ids(db, "ModuleCellLt") {
         let cell = crate::nameres::ModuleCell::from_id(id);
         // What the state says is not what the map being made reads: nothing here is a dependency of it.
-        let ((module, data), _) = salsa::keyed::unrecorded(db, || (cell.module(db), Arc::clone(cell.data(db))));
+        let ((module, data), _) = salsa::keyed::unrecorded(db, || (cell.module(db), cell.data(db).clone()));
         taken.entry(module.krate(db)).or_default().insert(unsafe { module.to_static() }, data);
     }
     tracing::info!(
@@ -235,7 +235,9 @@ pub(crate) fn seed_from_cells(db: &dyn SourceDatabase) {
 /// The modules `krate` had in the cells of a restored state, once: the map made now says what changed against them.
 pub(crate) fn take_seed(db: &dyn SourceDatabase, krate: Crate) -> Option<FxHashMap<ModuleId, Arc<ModuleData>>> {
     let kept = salsa::plumbing::extension::<Previous, _>(db);
-    kept.1.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut().and_then(|seeds| seeds.remove(&krate))
+    // The data of the modules is decoded here, for the crate whose map is being made, and for no other.
+    let seed = kept.1.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut().and_then(|seeds| seeds.remove(&krate))?;
+    Some(seed.into_iter().map(|(module, data)| (module, Arc::clone(data.arc()))).collect())
 }
 
 /// The address of the item tree of `file` as `krate` has it.

@@ -101,6 +101,9 @@ version = "2.1.1"
 [dependencies.rustc_apfloat]
 version = "0.2.3"
 
+[dependencies.rmp-serde]
+version = "1"
+
 [dependencies.serde]
 version = "1"
 features = ["derive", "rc"]

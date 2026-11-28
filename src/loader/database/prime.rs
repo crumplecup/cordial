@@ -645,3 +645,15 @@ fn function_of(item: AssocItem) -> Option<Function> {
         _ => None,
     }
 }
+
+impl SourceDatabase {
+    /// How many modules the crates of the database have, the dependencies' and the sysroot's among them. Counting them
+    /// reads the data of each, which a state restored lazily has not decoded until something does.
+    #[instrument(level = "debug", skip(self))]
+    #[hotpath::measure(impl_type = "SourceDatabase")]
+    pub fn modules_of_every_crate(&self) -> usize {
+        attach_db(&self.db, || {
+            Crate::all(&self.db).into_iter().map(|krate| krate.modules(&self.db).len()).sum()
+        })
+    }
+}
