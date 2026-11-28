@@ -109,8 +109,15 @@ pub fn scan_crate_doc_warnings(
         return Ok(Vec::new());
     };
     let ahead = prefetched().remove(&prefetch_key(crate_root, crate_name, policy));
+    let waited = std::time::Instant::now();
     let output = match ahead.map(std::thread::JoinHandle::join) {
         Some(Ok(output)) => {
+            tracing::info!(
+                target: "cordial::cache",
+                crate_name,
+                waited_ms = u64::try_from(waited.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "cargo doc: the run started ahead was waited for"
+            );
             crate::host::event(format!(
                 "cargo doc {crate_name}: collected from the run started ahead"
             ));

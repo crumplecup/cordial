@@ -154,9 +154,15 @@ impl CacheToken {
         let cache = locked(&self.cache).clone();
         let name = target.crate_name();
         if let Some(cache) = &cache {
+            let read = std::time::Instant::now();
             match cache.read_crate_ir(name) {
                 Ok(Some(ir)) => {
-                    tracing::info!(target: "cordial::cache", crate_name = %name, "result cache hit");
+                    tracing::info!(
+                        target: "cordial::cache",
+                        crate_name = %name,
+                        read_ms = u64::try_from(read.elapsed().as_millis()).unwrap_or(u64::MAX),
+                        "result cache hit"
+                    );
                     crate::host::cache_hit();
                     crate::host::event(format!("crate IR {name}: reused from the run cache"));
                     locked(&self.reporter).say(format!("Reusing the cached analysis of {name}"));
@@ -206,7 +212,13 @@ impl CacheToken {
                 }
             }
         }
+        let projecting = std::time::Instant::now();
         let facts = self.with_loaded_database(|database| database.project_path_inclusions())?;
+        tracing::info!(
+            target: "cordial::cache",
+            elapsed_ms = u64::try_from(projecting.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "path inclusions: projected"
+        );
         if let Some(cache) = &cache
             && let Err(error) = cache.write_path_inclusions(&facts)
         {
@@ -244,7 +256,13 @@ impl CacheToken {
         } else {
             crate::host::event("call graph: no cache key; building it".to_owned());
         }
+        let building = std::time::Instant::now();
         let facts = compute()?;
+        tracing::info!(
+            target: "cordial::cache",
+            elapsed_ms = u64::try_from(building.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "call graph: built"
+        );
         if let Some(cache) = &cache
             && let Err(error) = cache.write_call_graph(policy, &facts)
         {

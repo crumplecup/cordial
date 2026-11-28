@@ -590,6 +590,7 @@ impl SavedState {
         let mut bytes = 0_u64;
         let chunk_dir = dir.join(super::state_chunks::CHUNKS);
         for entry in &manifest {
+            let segment_started = std::time::Instant::now();
             let reader =
                 super::state_chunks::chunked_reader(&chunk_dir, entry.entries, &entry.chunks)
                     .map_err(|error| format!("salsa {} unreadable ({error})", entry.name))?;
@@ -601,6 +602,14 @@ impl SavedState {
                 )
                 .map_err(|error| format!("salsa {} unreadable ({error})", entry.name))?;
             bytes += entry.bytes();
+            tracing::debug!(
+                target: "cordial::cache",
+                ingredient = entry.name,
+                index = entry.index,
+                bytes = entry.bytes(),
+                micros = u64::try_from(segment_started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                "restored a segment"
+            );
         }
         let canonical = header.is_canonical();
         target.finish_segments(header);

@@ -59,6 +59,15 @@ impl HookTimings {
     /// Add an elapsed duration to one hook's aggregate.
     #[instrument(level = "trace", skip(self))]
     pub fn record(&mut self, stage: &str, id: &str, elapsed: Duration) {
+        // Said as it is recorded, so that a log of a run says where its wall time went among the hooks as well as among
+        // the stages of the analysis.
+        tracing::info!(
+            target: "cordial::hook_timing",
+            stage,
+            id,
+            elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            "a hook ran"
+        );
         let key = (stage.to_string(), id.to_string());
         let entry = self.0.entry(key).or_insert_with(|| HookTiming {
             stage: stage.to_string(),
