@@ -257,7 +257,7 @@ impl CacheToken {
     #[tracing::instrument(level = "debug", skip(self, cache))]
     #[hotpath::measure]
     fn explain_miss(&self, cache: &RunCache, crate_name: &str) {
-        let changed = cache.changed_since_last();
+        let changed = cache.changed_since_last(crate_name);
         let shown: Vec<_> = changed.iter().take(3).cloned().collect();
         tracing::info!(
             target: "cordial::cache",

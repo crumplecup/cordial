@@ -1,10 +1,12 @@
 //! Cached analysis artifacts, one directory per key.
 //!
-//! An entry is `{store}/cache/run/{digest}/` holding one compressed IR per
-//! target, the workspace path-inclusion facts, and the inputs that produced
-//! them. Each artifact is written atomically and is valid on its own for its
-//! key, so a run that needs one the entry lacks computes just that one and adds
-//! it. Only the entry for the current key is kept.
+//! An entry is `{store}/cache/run/{digest}/` holding the workspace path-inclusion facts, the call graph, and the
+//! inputs that produced them. Each artifact is written atomically and is valid on its own for its key, so a run that
+//! needs one the entry lacks computes just that one and adds it. Only the entry for the current key is kept.
+//!
+//! The compressed IR of a target is not in it: it is kept in `{store}/cache/run-crates/` under the digest of what
+//! that crate can see, its own sources and those of the local crates it depends on, so that an edit to a crate that is
+//! not one of those leaves it as it was. Only the newest of a crate is kept.
 
 use super::key::Inputs;
 use crate::{CordialResult, CrateIr, StoreLayout};
@@ -76,7 +78,19 @@ impl RunCache {
     pub(crate) fn write_crate_ir(&self, crate_name: &str, ir: &CrateIr) -> CordialResult<()> {
         self.begin_write()?;
         let path = self.crate_path(crate_name);
-        write_ir(&path, ir)
+        let directory = self.crates_dir();
+        std::fs::create_dir_all(&directory)?;
+        write_ir(&path, ir)?;
+        // What an earlier edit of what the crate sees left is not read again.
+        let prefix = format!("{}-", crate_name.replace('-', "_"));
+        for entry in std::fs::read_dir(&directory)?.filter_map(Result::ok) {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if entry.path() != path && name.starts_with(&prefix) && name.ends_with(".ir.zst") {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+        Ok(())
     }
 
     /// The workspace path-inclusion facts, if this entry has them.
@@ -134,11 +148,11 @@ impl RunCache {
         self.directory.join(format!("call_graph-{policy}.json.zst"))
     }
 
-    /// Inputs that differ from the most recent other entry, for a miss message.
-    /// Empty when there is no earlier entry to compare with.
+    /// Inputs of the crate `crate_name` that differ from the most recent other entry, for a miss message. Empty when
+    /// there is no earlier entry to compare with.
     #[instrument(level = "debug", skip(self))]
     #[hotpath::measure]
-    pub(crate) fn changed_since_last(&self) -> Vec<String> {
+    pub(crate) fn changed_since_last(&self, crate_name: &str) -> Vec<String> {
         let newest = std::fs::read_dir(&self.root)
             .into_iter()
             .flatten()
@@ -153,7 +167,10 @@ impl RunCache {
             return Vec::new();
         };
         match read_json::<Inputs>(&previous.join(INPUTS_FILE)) {
-            Ok(Some(earlier)) => self.inputs.changed_since(&earlier),
+            Ok(Some(earlier)) => self
+                .inputs
+                .within(crate_name)
+                .changed_since(&earlier.within(crate_name)),
             _ => Vec::new(),
         }
     }
@@ -165,7 +182,7 @@ impl RunCache {
         if self.pruned.swap(true, Ordering::Relaxed) {
             return Ok(());
         }
-        std::fs::create_dir_all(self.directory.join("ir"))?;
+        std::fs::create_dir_all(&self.directory)?;
         write_json(&self.directory.join(INPUTS_FILE), &self.inputs)?;
         for entry in std::fs::read_dir(&self.root)?.filter_map(Result::ok) {
             if entry.path() != self.directory && entry.path().is_dir() {
@@ -175,11 +192,23 @@ impl RunCache {
         Ok(())
     }
 
+    /// Where the IR of every crate is kept, beside the run entries.
+    #[instrument(level = "trace", skip(self))]
+    fn crates_dir(&self) -> PathBuf {
+        self.root
+            .parent()
+            .unwrap_or(&self.root)
+            .join("run-crates")
+    }
+
+    /// Where the IR of a crate is kept for what it can see now.
     #[instrument(level = "trace", skip(self))]
     fn crate_path(&self, crate_name: &str) -> PathBuf {
-        self.directory
-            .join("ir")
-            .join(format!("{crate_name}.ir.zst"))
+        let seen = self.inputs.within(crate_name).digest();
+        self.crates_dir().join(format!(
+            "{}-{seen}.ir.zst",
+            crate_name.replace('-', "_")
+        ))
     }
 }
 

@@ -22,3 +22,23 @@ pub fn run_cache_digest(
     ))
     .map(|inputs| inputs.digest())
 }
+
+/// The digest that names the cached results of the crate `crate_name` of the project on `project_root`: what its
+/// analysis can depend on, and not the files of the crates it cannot see.
+///
+/// # Errors
+///
+/// When the project's packages cannot be listed.
+#[instrument(level = "debug", err(level = "warn"))]
+#[hotpath::measure]
+pub fn run_cache_digest_of_crate(
+    project_root: &Path,
+    crate_name: &str,
+) -> crate::CordialResult<String> {
+    crate::run_cache::gather(&crate::run_cache::KeyRequest::new(
+        project_root,
+        String::new(),
+        None,
+    ))
+    .map(|inputs| inputs.within(crate_name).digest())
+}

@@ -136,3 +136,60 @@ fn a_repeat_run_reuses_the_analysis_and_a_changed_source_does_not() -> Result<()
     );
     Ok(())
 }
+
+/// Which crate of a workspace of two that do not depend on each other has its source edited.
+#[derive(Clone, Copy)]
+enum Edited {
+    /// The crate whose reuse is looked at.
+    SomethingToCatch,
+    /// The other one.
+    NothingToSee,
+}
+
+fn two_crates() -> Result<tempfile::TempDir> {
+    let root = tempfile::tempdir().into_diagnostic()?;
+    std::fs::write(
+        root.path().join("Cargo.toml"),
+        "[workspace]\nresolver = '2'\nmembers = ['kept', 'other']\n",
+    )
+    .into_diagnostic()?;
+    for name in ["kept", "other"] {
+        std::fs::create_dir_all(root.path().join(name).join("src")).into_diagnostic()?;
+        std::fs::write(
+            root.path().join(name).join("Cargo.toml"),
+            format!("[package]\nname='{name}'\nversion='0.1.0'\nedition='2024'\n"),
+        )
+        .into_diagnostic()?;
+        std::fs::write(root.path().join(name).join("src/lib.rs"), LIBRARY).into_diagnostic()?;
+    }
+    Ok(root)
+}
+
+/// What the run after an edit of `edited` says of the crate `kept`.
+fn messages_of_kept_after(edited: Edited) -> Result<Vec<String>> {
+    let root = two_crates()?;
+    let store = tempfile::tempdir().into_diagnostic()?;
+    run(root.path(), store.path())?;
+    let file = match edited {
+        Edited::SomethingToCatch => "kept/src/lib.rs",
+        Edited::NothingToSee => "other/src/lib.rs",
+    };
+    std::fs::write(root.path().join(file), EDITED).into_diagnostic()?;
+    Ok(run(root.path(), store.path())?.0)
+}
+
+#[test]
+fn an_edit_of_a_crate_leaves_the_cached_analysis_of_one_that_cannot_see_it() -> Result<()> {
+    cordial::init_tracing();
+    let own = messages_of_kept_after(Edited::SomethingToCatch)?;
+    assert!(
+        !any(&own, "Reusing the cached analysis of kept"),
+        "an edit of the crate's own source: {own:?}"
+    );
+    let unrelated = messages_of_kept_after(Edited::NothingToSee)?;
+    assert!(
+        any(&unrelated, "Reusing the cached analysis of kept"),
+        "an edit of a crate that has nothing to do with it: {unrelated:?}"
+    );
+    Ok(())
+}
