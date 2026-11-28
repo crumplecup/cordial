@@ -379,6 +379,39 @@ impl SourceDatabase {
         );
     }
 
+    /// Ask, of every impl, trait, enum and block the database holds, whether the definition map declares it, and forget
+    /// nothing. What the ordinary build says of itself before the flips is the same after them, and asked before the save it
+    /// is in the saved state: asked after, a restored run asks it again for every one (13,000 queries on amenable).
+    #[instrument(level = "debug", skip(self))]
+    pub(in crate::loader::database) fn prime_declared_roots(&mut self) {
+        use ra_ap_hir_def::declaration::{
+            block_declaration, enum_declaration, impl_declaration, trait_declaration,
+        };
+        use ra_ap_hir_def::{BlockId, EnumId, ImplId, TraitId};
+        use salsa::plumbing::FromId as _;
+        let _prime = crate::Segment::begin("declared_roots");
+        let held = |db: &mut ra_ap_ide_db::RootDatabase, name: &str| salsa::Database::memo_keys(db, &[name]);
+        let impls = held(&mut self.db, "ImplItems::of_");
+        let traits = held(&mut self.db, "TraitItems::query_with_diagnostics_");
+        let enums = held(&mut self.db, "EnumVariants::of_");
+        let blocks = held(&mut self.db, "block_def_map");
+        let db = &self.db;
+        attach_db(db, || {
+            for key in &impls {
+                let _ = impl_declaration(db, ImplId::from_id(*key)).is_declared();
+            }
+            for key in &traits {
+                let _ = trait_declaration(db, TraitId::from_id(*key)).is_declared();
+            }
+            for key in &enums {
+                let _ = enum_declaration(db, EnumId::from_id(*key)).is_declared();
+            }
+            for key in &blocks {
+                let _ = block_declaration(db, BlockId::from_id(*key)).is_declared();
+            }
+        });
+    }
+
     /// Forget the saved queries that are keyed by an impl, a trait, an enum or a block that the definition map no
     /// longer has: they are the flipped state's, and verifying one runs it against a module that is gone. Said for
     /// each kind, how many are held and how many are not declared.

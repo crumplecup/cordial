@@ -114,6 +114,7 @@ pub fn load_workspace_into_db_with_vfs(
     db: &mut RootDatabase,
     vfs: vfs::Vfs,
 ) -> anyhow::Result<(vfs::Vfs, Option<ProcMacroClient>)> {
+    let load_started = std::time::Instant::now();
     let (sender, receiver) = unbounded();
     let mut vfs = vfs;
     let mut loader = {
@@ -158,6 +159,12 @@ pub fn load_workspace_into_db_with_vfs(
         }
     }
 
+    tracing::info!(
+        target: "cordial::load",
+        step = "proc-macro server",
+        ms = u64::try_from(load_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "the proc-macro server is started"
+    );
     let (crate_graph, proc_macros) = ws.to_crate_graph(
         &mut |path: &AbsPath| {
             let contents = loader.load_sync(path);
@@ -168,6 +175,12 @@ pub fn load_workspace_into_db_with_vfs(
             })
         },
         extra_env,
+    );
+    tracing::info!(
+        target: "cordial::load",
+        step = "crate graph",
+        ms = u64::try_from(load_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "the crate graph is made and the files it names are read"
     );
     let proc_macros = {
         let proc_macro_server = match &proc_macro_server {
@@ -194,6 +207,12 @@ pub fn load_workspace_into_db_with_vfs(
             .collect()
     };
 
+    tracing::info!(
+        target: "cordial::load",
+        step = "proc macros",
+        ms = u64::try_from(load_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "the proc macro dylibs are loaded"
+    );
     let project_folders = ProjectFolders::new(std::slice::from_ref(&ws), &[], None);
     loader.set_config(vfs::loader::Config {
         load: project_folders.load,
@@ -210,6 +229,13 @@ pub fn load_workspace_into_db_with_vfs(
         db,
     );
 
+    tracing::info!(
+        target: "cordial::load",
+        step = "folders",
+        ms = u64::try_from(load_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        files = vfs.iter().count() as u64,
+        "the folders of the project are read into the database"
+    );
     if load_config.prefill_caches {
         let all = ide_db::base_db::all_crates(db);
         prime_caches::parallel_prime_caches(db, &all, load_config.num_worker_threads, &|_| ());

@@ -233,9 +233,26 @@ impl Files {
         source_root: Arc<SourceRoot>,
         durability: Durability,
     ) {
+        // Said for each root and what became of it, with the revision it was said in: a root that is not written is not
+        // what staled the queries that read it, and one that is, is.
+        let said = |what: &str| {
+            tracing::info!(
+                target: "cordial::source_root",
+                root = ?source_root_id,
+                what,
+                library = source_root.is_library,
+                files = source_root.iter().count() as u64,
+                revision = ?salsa::plumbing::current_revision(db),
+                "a source root is set"
+            );
+        };
         match self.source_roots.entry(source_root_id) {
             Entry::Occupied(mut occupied) => {
+                if *occupied.get().source_root(db) == *source_root {
+                    said("equal, not written");
+                }
                 if *occupied.get().source_root(db) != *source_root {
+                    said("different, written");
                     // Said, because every query that read the root runs again: what differs says why.
                     if tracing::enabled!(target: "cordial::source_root", tracing::Level::INFO) {
                         let old = occupied.get().source_root(db);
@@ -268,6 +285,7 @@ impl Files {
                 }
             }
             Entry::Vacant(vacant) => {
+                said("new");
                 let source_root =
                     SourceRootInput::builder(source_root).durability(durability).new(db);
                 vacant.insert(source_root);

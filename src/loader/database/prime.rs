@@ -25,9 +25,11 @@ impl SourceDatabase {
         self.build_definition_maps();
         // The functions of each ordinary crate, by description, as the last run saved them. A crate
         // all of whose functions a description finds again is primed from them without asking
-        // rust-analyzer which functions it has; any other is enumerated.
+        // rust-analyzer which functions it has; one that has some it does not is enumerated, and
+        // only that crate: its functions are not a reason to ask for those of the others.
         let mut described: Vec<String> = Vec::new();
-        let complete = attach_db(&self.db, || {
+        let mut enumerated: Vec<Crate> = Vec::new();
+        attach_db(&self.db, || {
             for krate in self.ordinary_crates() {
                 let Some(scope) = item_key::crate_scope(&self.db, Crate::from(krate)) else {
                     tracing::info!(
@@ -35,7 +37,8 @@ impl SourceDatabase {
                         step = "prime",
                         "a crate has no scope of its own: its functions are enumerated through rust-analyzer"
                     );
-                    return false;
+                    enumerated.push(Crate::from(krate));
+                    continue;
                 };
                 let index = crate_functions(&self.db, scope);
                 if index.unfound > 0 {
@@ -45,9 +48,10 @@ impl SourceDatabase {
                         crate_scope = %item_key::key_text(&self.db, scope),
                         unfound = index.unfound,
                         found = index.found.len(),
-                        "functions a description cannot find again: every function is enumerated through rust-analyzer"
+                        "functions a description cannot find again: the functions of this crate are enumerated through rust-analyzer"
                     );
-                    return false;
+                    enumerated.push(Crate::from(krate));
+                    continue;
                 }
                 described.extend(index.found.iter().cloned());
                 // What the process held, and what the machine saw of it, once this crate's functions
@@ -63,18 +67,18 @@ impl SourceDatabase {
                     "a crate's functions were found"
                 );
             }
-            true
         });
-        if complete {
+        // What an earlier process of this run did is in the store, and is not done again.
+        let done = crate::result_store::current()
+            .map(|store| store.names(crate::result_store::EVIDENCE))
+            .unwrap_or_default();
+        let mut had_work = false;
+        if !described.is_empty() {
             tracing::debug!(
                 target: "cordial::semantic::priming",
                 functions = described.len(),
-                "priming from the saved descriptions of the workspace's functions"
+                "priming from the saved descriptions of the functions of the crates that have them all"
             );
-            // What an earlier process of this run did is in the store, and is not done again.
-            let done = crate::result_store::current()
-                .map(|store| store.names(crate::result_store::EVIDENCE))
-                .unwrap_or_default();
             let pending: Vec<String> = described
                 .into_iter()
                 .filter(|text| !done.contains(text))
@@ -85,8 +89,8 @@ impl SourceDatabase {
                 pending = pending.len(),
                 "functions of the workspace whose evidence is in the store, and whose is not"
             );
-            let had_work = !pending.is_empty();
-            if had_work {
+            if !pending.is_empty() {
+                had_work = true;
                 self.check_room();
             }
             self.prime_in_chunks("workspace", &pending, |db, text| {
@@ -99,12 +103,12 @@ impl SourceDatabase {
                     }
                 }
             });
+        }
+        if enumerated.is_empty() {
             return had_work;
         }
-        let mut functions = attach_db(&self.db, || local_functions(&self.db));
-        if let Some(store) = crate::result_store::current() {
-            // What an earlier process of this run did is in the store, and is not done again.
-            let done = store.names(crate::result_store::EVIDENCE);
+        let mut functions: Vec<Function> = attach_db(&self.db, || functions_of(&self.db, &enumerated));
+        if crate::result_store::current().is_some() {
             let before = functions.len();
             attach_db(&self.db, || {
                 functions.retain(|function| {
@@ -117,11 +121,11 @@ impl SourceDatabase {
                 done = done.len(),
                 pending = functions.len(),
                 enumerated = before,
-                "functions of the workspace whose evidence is in the store, and whose is not"
+                "functions of the crates that are enumerated whose evidence is in the store, and whose is not"
             );
         }
-        let had_work = !functions.is_empty();
-        if had_work {
+        if !functions.is_empty() {
+            had_work = true;
             self.check_room();
         }
         self.prime_in_chunks("workspace", &functions, |db, function| {
@@ -546,16 +550,13 @@ fn source_root_size(db: &RootDatabase, krate: Crate) -> (u64, u64) {
     (files, bytes)
 }
 
-/// The functions declared in the workspace's own crates: free functions, trait
-/// methods with their default bodies, and the methods of every impl.
-#[instrument(level = "debug", skip(db))]
+/// The functions declared in `crates`: free functions, trait methods with their default bodies, and the methods of every
+/// impl.
+#[instrument(level = "debug", skip(db, crates))]
 #[hotpath::measure]
-fn local_functions(db: &RootDatabase) -> Vec<Function> {
+fn functions_of(db: &RootDatabase, crates: &[Crate]) -> Vec<Function> {
     let mut functions = Vec::new();
-    for krate in Crate::all(db) {
-        if !krate.origin(db).is_local() {
-            continue;
-        }
+    for krate in crates.iter().copied() {
         let before = functions.len();
         functions.extend(functions_in(db, krate));
         // What the process held and what the machine saw of it once this crate's functions were

@@ -187,6 +187,17 @@ impl SourceDatabase {
         };
         // The state is saved from the ordinary build, before the cfg contexts flip it (see the handoff doc: what the flips make
         // is not in a saved state in any case). A run that fails in the contexts still leaves what it computed.
+        //
+        // What the ordinary build can say of itself before they flip it is asked first, so that it is in the saved state
+        // and is not computed again by every run: which impls, traits, enums and blocks the map declares, and the inventories
+        // of the files, which the flips do not change (they are not out of date after them, and a run that restored them
+        // does not execute them).
+        self.prime_declared_roots();
+        #[cfg(feature = "tracing")]
+        if !self.unit_is_done("tracing-inventories") {
+            let _inventories = crate::Segment::begin("inventories_before_the_save");
+            self.prime_tracing_inventories(&outline);
+        }
         let save = crate::Segment::begin("save");
         self.save_state();
         drop(save);
