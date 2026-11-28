@@ -15,6 +15,10 @@ use tracing::instrument;
 pub struct AntipatternWorkspaceFacts {
     registry: Vec<super::contract_bounds::ContractRecordDump>,
     version_by_crate: HashMap<String, Vec<AntipatternSiteRecord>>,
+    /// What the registry is indexed as, once a crate needs it.
+    #[serde(skip)]
+    #[new(default)]
+    index: super::contract_bounds::SharedContractIndex,
 }
 
 impl AntipatternWorkspaceFacts {
@@ -24,6 +28,7 @@ impl AntipatternWorkspaceFacts {
         Ok(Self {
             registry: fetch_contract_records(workspace_root, store_root),
             version_by_crate: scan_workspace_version_in_member(workspace_root)?,
+            index: Default::default(),
         })
     }
 }
@@ -34,7 +39,7 @@ impl AntipatternWorkspaceFacts {
         &self,
         clauses: &[ContractClause],
     ) -> Vec<AntipatternSiteRecord> {
-        super::contract_bounds::assess_contracts(clauses, &self.registry)
+        super::contract_bounds::assess_contracts(clauses, &self.registry, &self.index)
     }
 
     #[instrument(level = "trace", skip(self))]

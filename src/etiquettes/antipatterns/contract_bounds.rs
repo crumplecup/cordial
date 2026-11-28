@@ -65,16 +65,47 @@ pub(crate) use index::verifier_for_crate;
 pub use index::{ContractRecordDump, ContractRecordDumpBuilder};
 pub use registry::fetch_contract_records;
 
-#[instrument(level = "debug", skip(clauses, registry))]
+/// The index of the registry of a workspace, made when a crate has a clause to check and then shared by every crate:
+/// it is the same for all of them, and a crate with no clause has no use for it.
+#[derive(Default)]
+pub(super) struct SharedContractIndex(std::sync::OnceLock<index::ContractIndex>);
+
+impl Clone for SharedContractIndex {
+    /// A copy has made nothing yet: the index is what the registry makes, and the copy makes it when it is asked.
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for SharedContractIndex {
+    /// Made of the registry beside it, so equal whenever that is.
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for SharedContractIndex {}
+
+impl std::fmt::Debug for SharedContractIndex {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("SharedContractIndex").field("made", &self.0.get().is_some()).finish()
+    }
+}
+
+#[instrument(level = "debug", skip(clauses, registry, shared))]
 #[hotpath::measure]
 pub(super) fn assess_contracts(
     clauses: &[ContractClause],
     registry: &[ContractRecordDump],
+    shared: &SharedContractIndex,
 ) -> Vec<AntipatternSiteRecord> {
-    let index = index::ContractIndex::build(registry);
+    if clauses.is_empty() {
+        return Vec::new();
+    }
+    let index = shared.0.get_or_init(|| index::ContractIndex::build(registry));
     clauses
         .iter()
-        .filter_map(|clause| clause.finding(&index))
+        .filter_map(|clause| clause.finding(index))
         .collect()
 }
 
