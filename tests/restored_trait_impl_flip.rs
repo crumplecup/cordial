@@ -55,7 +55,7 @@ fn evaluated_after_a_comment(gated: Gated) -> Result<(usize, String)> {
     let text = library(gated);
     std::fs::write(root.path().join("src/lib.rs"), &text).into_diagnostic()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     run(root.path(), &saved)?;
     std::fs::write(root.path().join("src/lib.rs"), format!("{text}// only a comment\n")).into_diagnostic()?;
     let executions = Executions::default();

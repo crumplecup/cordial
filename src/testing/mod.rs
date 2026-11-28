@@ -1,6 +1,7 @@
 //! Hidden exports for in-repo parity tests and oracles.
 
 mod run_key;
+mod state;
 
 #[cfg(feature = "shadow")]
 mod shadow_oracle;
@@ -12,6 +13,7 @@ mod wrapper_oracle;
 mod load_view;
 
 pub use run_key::{module_data_decoded, run_cache_digest, run_cache_digest_of_crate};
+pub use state::state_with_base;
 
 /// Exercise the run cache's atomic publication without loading a workspace.
 ///

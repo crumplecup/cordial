@@ -6,7 +6,6 @@
 //! reads the struct, and a comment cannot change what a function does.
 
 mod support {
-    pub mod base;
     pub mod executions;
 }
 
@@ -62,7 +61,7 @@ fn made_again_after_a_comment(gated: Gated) -> Result<(usize, String)> {
     std::fs::write(root.path().join("src/lib.rs"), &text).into_diagnostic()?;
     std::fs::write(root.path().join("src/elsewhere.rs"), ELSEWHERE).into_diagnostic()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = support::base::state_with_the_shared_base(&state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     run(root.path(), &saved)?;
     std::fs::write(root.path().join("src/elsewhere.rs"), format!("{ELSEWHERE}// only a comment\n")).into_diagnostic()?;
     let executions = Executions::default();
