@@ -9,9 +9,11 @@ extern crate rustc_driver as _;
 
 pub use salsa;
 pub use cfg_atoms::{CfgAtomKey, CrateCfg, cfg_atom_enabled};
+pub use root_lookups::{RootFileKey, RootPathKey, file_in_root, path_in_root};
 use span::TextSize;
 
 mod cfg_atoms;
+mod root_lookups;
 mod change;
 mod editioned_file_id;
 mod input;

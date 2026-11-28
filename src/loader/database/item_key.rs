@@ -1034,9 +1034,10 @@ fn node_at(
 /// The path the database holds `file` at.
 #[instrument(level = "trace", skip(db))]
 fn path_of(db: &RootDatabase, file: FileId) -> Option<PathText> {
+    // Asked of the root for this file alone: what reads the path of a file does not depend on the files the root has.
     let root: SourceRootId = db.file_source_root(file).source_root_id(db);
-    let source_root = db.source_root(root).source_root(db);
-    PathText::of(source_root.path_for_file(&file)?)
+    let key = ra_ap_ide_db::base_db::RootFileKey::new(db, root.0, file);
+    PathText::of(ra_ap_ide_db::base_db::path_in_root(db, key).as_ref()?)
 }
 
 /// The path the database holds `file` at, as the virtual file system names it.
@@ -1050,11 +1051,20 @@ pub(super) fn vfs_path_of(db: &RootDatabase, file: FileId) -> Option<VfsPath> {
 #[hotpath::measure]
 fn file_at(db: &RootDatabase, path: &PathText) -> Option<FileId> {
     let wanted = path.vfs();
-    db.files()
+    // Each root is asked for this path alone, in the order of the roots: what looks a file up depends on the answers it
+    // was given, and not on the files the roots have.
+    let mut roots: Vec<_> = db
+        .files()
         .source_root_inputs()
         .into_iter()
-        .filter(|(id, _)| id.0 < ra_ap_ide_db::base_db::TOOL_SOURCE_ROOTS)
-        .find_map(|(_, root)| root.source_root(db).file_for_path(&wanted).copied())
+        .map(|(id, _)| id)
+        .filter(|id| id.0 < ra_ap_ide_db::base_db::TOOL_SOURCE_ROOTS)
+        .collect();
+    roots.sort_by_key(|id| id.0);
+    roots.into_iter().find_map(|id| {
+        let key = ra_ap_ide_db::base_db::RootPathKey::new(db, id.0, wanted.clone());
+        ra_ap_ide_db::base_db::file_in_root(db, key)
+    })
 }
 
 /// The description of `definition`: its site, or a nonce of this process.
