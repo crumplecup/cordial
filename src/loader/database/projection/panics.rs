@@ -72,10 +72,9 @@ impl SourceDatabase {
         let mut snapshots = Vec::new();
         let mut records = Vec::new();
         for key in &keys {
-            let Some(scanned) = queries::panic_scan_file(
-                &self.db,
-                queries::ScanKey::new(&self.db, *key, reachable.clone()),
-            ) else {
+            let Some(scanned) = ra_ap_hir::attach_db(&self.db, || {
+                queries::panic_scan_file(&self.db, queries::ScanKey::new(&self.db, *key, reachable.clone()))
+            }) else {
                 tracing::info!(
                     target: "cordial::semantic::fallback",
                     step = "panics",

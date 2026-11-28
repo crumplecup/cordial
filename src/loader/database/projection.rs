@@ -417,7 +417,7 @@ impl SourceDatabase {
                     String::new(),
                     false,
                 );
-                let (part, snapshot) = match scan_queries::policy_file(&self.db, key) {
+                let (part, snapshot) = match ra_ap_hir::attach_db(&self.db, || scan_queries::policy_file(&self.db, key)) {
                     Some(found) => (found.part().clone(), found.snapshot().clone()),
                     // The query declines a file that does not parse; the direct
                     // path reports why.

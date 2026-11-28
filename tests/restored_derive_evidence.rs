@@ -111,3 +111,69 @@ fn a_derive_s_method_is_looked_up_in_the_crate_that_defines_it_and_not_in_each_t
     );
     Ok(())
 }
+
+/// Whether the flip changes what the inference of a body reads.
+#[derive(Clone, Copy)]
+enum Flip {
+    /// `Shape` is a different struct when `kani` is on, and the body takes it apart: verifying what was saved of the file
+    /// runs the inference of the body again, in the flipped context.
+    SomethingToCatch,
+    /// `Shape` is the same in both, and nothing the body reads changes.
+    NothingToSee,
+}
+
+/// A restored run that flips a cfg, and how many times it ran the inference of a body.
+///
+/// Verifying a restored memo may run the inference of a body again, which needs the database attached to the thread. A run
+/// that restored a state and flipped a cfg found the inference of a body out of date while it verified a file's saved facts,
+/// and panicked with "no db is attached"; this run returns, which says that every such verification had it attached.
+fn inferences_run_verifying(flip: Flip) -> Result<(usize, String)> {
+    let root = tempfile::tempdir().into_diagnostic()?;
+    std::fs::create_dir_all(root.path().join("src")).into_diagnostic()?;
+    std::fs::write(
+        root.path().join("Cargo.toml"),
+        "[package]\nname='gated'\nversion='0.1.0'\nedition='2024'\n[workspace]\n",
+    )
+    .into_diagnostic()?;
+    let shape = match flip {
+        Flip::SomethingToCatch => "#[cfg(not(kani))]\npub struct Shape(pub u8);\n#[cfg(kani)]\npub struct Shape(pub u16);\n",
+        Flip::NothingToSee => "pub struct Shape(pub u8);\n",
+    };
+    let library = format!(
+        "{shape}\npub fn width(shape: Shape) -> u8 {{\n    let Shape(inner) = shape;\n    inner.pow(2).min(1) as u8\n}}\n\n#[cfg(kani)]\npub fn harness() {{}}\n"
+    );
+    std::fs::write(root.path().join("src/lib.rs"), &library).into_diagnostic()?;
+    let state = tempfile::tempdir().into_diagnostic()?;
+    let saved = SavedState::at(state.path().join("analysis-state"));
+    let run = |root: &Path, atom: &str| -> Result<()> {
+        let options = SemanticCargoOptions::default()
+            .with_cfg_contexts(vec![cordial::SemanticContextKey::enabling([atom])])
+            .with_cfg_planning(CfgPlanning::Explicit);
+        let mut session = SourceDatabase::load_saved(root, &options, Some(saved.clone())).into_diagnostic()?;
+        session.project(&CrateTarget::new("gated", root), &[root.join("src/lib.rs")]).into_diagnostic()?;
+        Ok(())
+    };
+    run(root.path(), "kani")?;
+    // An edit that reads nothing: what is saved of the file is verified again, with the context flipped.
+    std::fs::write(root.path().join("src/lib.rs"), format!("{library}// edited\n")).into_diagnostic()?;
+    let executions = Executions::default();
+    let subscriber = tracing_subscriber::registry().with(executions.clone()).with(cordial::tracing_fmt_layer());
+    tracing::subscriber::with_default(subscriber, || run(root.path(), "kani"))?;
+    let counts = executions.take();
+    let inferences = counts.iter().filter(|(name, _)| name.contains("for_body_")).map(|(_, count)| *count).sum();
+    Ok((inferences, format!("{counts:#?}")))
+}
+
+#[test]
+#[tracing::instrument(level = "debug", err(level = "warn"))]
+fn a_restored_run_that_flips_a_cfg_verifies_the_inference_of_a_body_with_the_database_attached() -> Result<()> {
+    cordial::init_tracing();
+    let (caught, counts) = inferences_run_verifying(Flip::SomethingToCatch)?;
+    let (quiet, _) = inferences_run_verifying(Flip::NothingToSee)?;
+    assert!(
+        caught > quiet,
+        "not vacuous: the flip changed what the body reads, and its inference ran more often ({caught}) than where it \
+         changed nothing ({quiet}): {counts}"
+    );
+    Ok(())
+}

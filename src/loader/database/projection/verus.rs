@@ -24,7 +24,7 @@ impl SourceDatabase {
                 String::new(),
                 false,
             );
-            match scan_queries::verus_file(&self.db, key) {
+            match ra_ap_hir::attach_db(&self.db, || scan_queries::verus_file(&self.db, key)) {
                 Some(found) => Ok(found.clone()),
                 None => {
                     let sema = Semantics::new(&self.db);

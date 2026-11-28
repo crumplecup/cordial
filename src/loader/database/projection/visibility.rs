@@ -24,7 +24,7 @@ impl SourceDatabase {
                 String::new(),
                 false,
             );
-            match scan_queries::visibility_file(&self.db, key) {
+            match ra_ap_hir::attach_db(&self.db, || scan_queries::visibility_file(&self.db, key)) {
                 Some(found) => Ok(found.clone()),
                 None => self.visibility_direct(path),
             }

@@ -23,7 +23,7 @@ impl SourceDatabase {
                 target.crate_name().to_owned(),
                 target.kinds().contains(&crate::CrateKind::ProcMacro),
             );
-            match scan_queries::error_compliance_file(&self.db, key) {
+            match ra_ap_hir::attach_db(&self.db, || scan_queries::error_compliance_file(&self.db, key)) {
                 Some(found) => Ok(found.clone()),
                 None => {
                     let sema = Semantics::new(&self.db);

@@ -206,7 +206,7 @@ impl SourceDatabase {
                         break;
                     }
                 }
-                let inventory = match tracing_queries::tracing_inventory_file(&self.db, key) {
+                let inventory = match ra_ap_hir::attach_db(&self.db, || tracing_queries::tracing_inventory_file(&self.db, key)) {
                     Some(found) if !context_only && !ordinary_unresolved => found.clone(),
                     // A context-only function, or a file the query declined: read
                     // it with the facts the graph holds, which reports why.

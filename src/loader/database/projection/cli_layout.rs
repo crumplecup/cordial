@@ -41,7 +41,7 @@ impl LayoutFiles for Held<'_> {
             ),
             self.name.to_owned(),
         );
-        if let Some(read) = super::super::layout_queries::cli_layout_file(db, key) {
+        if let Some(read) = ra_ap_hir::attach_db(db, || super::super::layout_queries::cli_layout_file(db, key)) {
             return Ok(read.clone());
         }
         // The query declines a file it cannot read; reading it directly says why.

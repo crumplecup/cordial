@@ -50,7 +50,7 @@ impl SourceDatabase {
                         ),
                         package.name().clone(),
                     );
-                    match queries::path_inclusion_file(&self.db, key) {
+                    match ra_ap_hir::attach_db(&self.db, || queries::path_inclusion_file(&self.db, key)) {
                         Some(found) => sources.push(found.clone()),
                         // The query declines a file that does not parse; reading
                         // it directly says why.

@@ -28,7 +28,7 @@ impl SourceDatabase {
                 String::new(),
                 false,
             );
-            match scan_queries::observability_file(&self.db, key) {
+            match ra_ap_hir::attach_db(&self.db, || scan_queries::observability_file(&self.db, key)) {
                 Some(found) => Ok(found.clone()),
                 None => self.observability_direct(file, path, tree, root),
             }

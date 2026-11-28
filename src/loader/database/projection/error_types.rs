@@ -21,7 +21,7 @@ impl SourceDatabase {
                 String::new(),
                 false,
             );
-            match scan_queries::error_types_file(&self.db, key) {
+            match ra_ap_hir::attach_db(&self.db, || scan_queries::error_types_file(&self.db, key)) {
                 Some(found) => Ok(found.clone()),
                 // The query declines a file that does not parse or that the
                 // collector refuses; the direct path reports why.

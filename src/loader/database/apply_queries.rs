@@ -61,7 +61,7 @@ pub(super) fn apply_source<'db>(
                 String::new(),
                 false,
             );
-            scan_queries::error_apply_file(db, scan).clone()
+            ra_ap_hir::attach_db(db.root_database(), || scan_queries::error_apply_file(db, scan).clone())
         })
         .collect::<Option<Vec<_>>>()?;
     Some(SourceErrorApply::from_files(key.root(db), files))

@@ -83,10 +83,9 @@ impl SourceDatabase {
         let mut snapshots = Vec::new();
         let mut sites = Vec::new();
         for key in &ordinary {
-            let Some(file) = queries::antipattern_sites_file(
-                &self.db,
-                WalkKey::new(&self.db, *key, facts.clone()),
-            ) else {
+            let Some(file) = ra_ap_hir::attach_db(&self.db, || {
+                queries::antipattern_sites_file(&self.db, WalkKey::new(&self.db, *key, facts.clone()))
+            }) else {
                 tracing::info!(
                     target: "cordial::semantic::fallback",
                     step = "antipatterns",
@@ -101,10 +100,12 @@ impl SourceDatabase {
         }
         let mut found = Vec::new();
         for key in &keys {
-            let contract = queries::antipattern_contracts_file(
-                &self.db,
-                queries::ContractKey::new(&self.db, *key, crate_name.to_owned()),
-            );
+            let contract = ra_ap_hir::attach_db(&self.db, || {
+                queries::antipattern_contracts_file(
+                    &self.db,
+                    queries::ContractKey::new(&self.db, *key, crate_name.to_owned()),
+                )
+            });
             match contract {
                 queries::Contracts::Read(file) => found.push(file.clone()),
                 queries::Contracts::NotRead => {}
