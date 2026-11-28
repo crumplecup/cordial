@@ -56,6 +56,45 @@ pub fn declared_function(
     function_in_scope(db, function).then_some(function)
 }
 
+/// The impl that `ast_id` is, written in `module`, when the module's scope declares it: what mapping a syntax node to its
+/// definition asks of the impl a method is written in, as [`declared_function`] does of a function (see there). The impl's
+/// id is made of where it is written, and whether the scope declares it is the query of the impl (`impl_in_scope`), whose
+/// answer is the same when an unrelated name is added to the module.
+pub fn declared_impl(
+    db: &dyn SourceDatabase,
+    module: ModuleId,
+    ast_id: hir_expand::AstId<syntax::ast::Impl>,
+) -> Option<ImplId> {
+    use crate::Intern as _;
+    debug_assert!(module.block(db).is_none(), "a module of a block is read through its map");
+    let implementation = crate::ItemLoc { container: module, id: ast_id }.intern(db);
+    impl_in_scope(db, implementation).then_some(implementation)
+}
+
+/// The trait that `ast_id` is, written in `module`, when the module's scope declares it (see [`declared_impl`]).
+pub fn declared_trait(
+    db: &dyn SourceDatabase,
+    module: ModuleId,
+    ast_id: hir_expand::AstId<syntax::ast::Trait>,
+) -> Option<TraitId> {
+    use crate::Intern as _;
+    debug_assert!(module.block(db).is_none(), "a module of a block is read through its map");
+    let declared_trait = crate::ItemLoc { container: module, id: ast_id }.intern(db);
+    trait_in_scope(db, declared_trait).then_some(declared_trait)
+}
+
+/// The enum that `ast_id` is, written in `module`, when the module's scope declares it (see [`declared_impl`]).
+pub fn declared_enum(
+    db: &dyn SourceDatabase,
+    module: ModuleId,
+    ast_id: hir_expand::AstId<syntax::ast::Enum>,
+) -> Option<EnumId> {
+    use crate::Intern as _;
+    debug_assert!(module.block(db).is_none(), "a module of a block is read through its map");
+    let declared_enum = crate::ItemLoc { container: module, id: ast_id }.intern(db);
+    enum_in_scope(db, declared_enum).then_some(declared_enum)
+}
+
 /// Whether `block` still exists, before anything of it is read, and the modules it is in up to the crate's.
 fn block_exists(db: &dyn SourceDatabase, block: BlockId) -> Result<(), Absence> {
     match salsa::Database::existence(db, block.as_id()) {

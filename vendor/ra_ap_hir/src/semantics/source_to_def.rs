@@ -261,20 +261,32 @@ impl<'db> SourceToDefCtx<'db, '_> {
         self.file_to_def(file_id.file_id(self.db)).first().copied()
     }
 
+    /// The module of the crate's map that an item is written directly in: what an item is found from where it is written
+    /// (which is what its id is made of) and not by the map of everything the module declares, which is a dependency on
+    /// every name in the module: a name added to it would make whatever asked about one item of it run again. A module of
+    /// a block is asked through the block's map.
+    fn module_written_in(&mut self, src: InFile<&SyntaxNode>) -> Option<ModuleId> {
+        match self.find_container(src)? {
+            ChildContainer::ModuleId(module) if module.block(self.db).is_none() => Some(module),
+            _ => None,
+        }
+    }
     pub(super) fn trait_to_def(&mut self, src: InFile<&ast::Trait>) -> Option<TraitId> {
+        if let Some(module) = self.module_written_in(src.map(|it| it.syntax())) {
+            let ast_id = src.file_id.ast_id_map(self.db).ast_id(src.value);
+            return hir_def::declaration::declared_trait(self.db, module, InFile::new(src.file_id, ast_id));
+        }
         self.to_def(src, keys::TRAIT)
     }
     pub(super) fn impl_to_def(&mut self, src: InFile<&ast::Impl>) -> Option<ImplId> {
+        if let Some(module) = self.module_written_in(src.map(|it| it.syntax())) {
+            let ast_id = src.file_id.ast_id_map(self.db).ast_id(src.value);
+            return hir_def::declaration::declared_impl(self.db, module, InFile::new(src.file_id, ast_id));
+        }
         self.to_def(src, keys::IMPL)
     }
     pub(super) fn fn_to_def(&mut self, src: InFile<&ast::Fn>) -> Option<FunctionId> {
-        // A function written directly in a module is found from where it is written, which is what its id is made of.
-        // The map of everything the module declares, which is what the other containers are asked for it, is a
-        // dependency on every name in the module: a name added to it would make whatever asked about one function of it
-        // run again.
-        if let Some(ChildContainer::ModuleId(module)) = self.find_container(src.map(|it| it.syntax()))
-            && module.block(self.db).is_none()
-        {
+        if let Some(module) = self.module_written_in(src.map(|it| it.syntax())) {
             let ast_id = src.file_id.ast_id_map(self.db).ast_id(src.value);
             return hir_def::declaration::declared_function(self.db, module, InFile::new(src.file_id, ast_id));
         }
@@ -284,6 +296,10 @@ impl<'db> SourceToDefCtx<'db, '_> {
         self.to_def(src, keys::STRUCT)
     }
     pub(super) fn enum_to_def(&mut self, src: InFile<&ast::Enum>) -> Option<EnumId> {
+        if let Some(module) = self.module_written_in(src.map(|it| it.syntax())) {
+            let ast_id = src.file_id.ast_id_map(self.db).ast_id(src.value);
+            return hir_def::declaration::declared_enum(self.db, module, InFile::new(src.file_id, ast_id));
+        }
         self.to_def(src, keys::ENUM)
     }
     pub(super) fn union_to_def(&mut self, src: InFile<&ast::Union>) -> Option<UnionId> {
