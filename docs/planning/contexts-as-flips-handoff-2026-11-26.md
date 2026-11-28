@@ -3,6 +3,41 @@
 Supersedes the status sections of `contexts-as-flips-handoff.md` (2026-11-25). Read `contexts-as-flips.md` for the plan and
 `CLAUDE.md` for the rules. This file is what a new agent needs to pick up the unfinished work without repeating this session.
 
+## Update (2026-11-28): where an incremental run on amenable spent its time, and what was fixed
+
+Measured on amenable with a comment appended to one file (restored run, canonical saved state). The fixes and the findings, with the run that showed each.
+
+**Before** (380 s wall): restore 11 s; the edit itself 7 s (4,868 functions evaluated of 20,545); the ordinary pass and its contexts about 60 s; save about 20 s;
+**140 s in which no query ran and nothing was logged**; then 141 s of nine per-crate passes (each re-flips the contexts of its crate), in which 259 of 329 s of query
+self-time was queries that ran *again*, 98 % of `for_body_` and 99.5 % of `direct_facts` reruns coming out equal (`salsa::backdate` verdict "the value is equal").
+
+**After** (220 s wall, the same edit): `source_facts` 141 s to 1.2 s; `direct_facts` reruns 77k to 33k; `for_body_` reruns 77k to 47k.
+
+1. **The 140 s was `cargo run -p amenable -- dump-registry`** (`fetch_contract_records`, the unnamed-contract-bound rule), run on every run: after any source edit it is a full
+   build of amenable with all features. Its span had no event, so a run showed nothing. A dump is now reused when it was built with the current features from sources that say
+   what they say now: none newer than it, or the newer ones have the same significant tokens (whitespace and plain comments left out, documentation kept), by a digest recorded
+   beside the dump (`6febf54d`; `tests/registry_dump_freshness.rs`, `Edit::{SomethingToCatch, DocumentationToCatch, NothingToSee}`). The build and the reuse are events on
+   `cordial::cache` (`elapsed_ms`). The dump holds names, fragments and indices, no lines, so a token digest is sound.
+2. **`impl_to_def`, `trait_to_def` and `enum_to_def` read the whole module** (`94142d85`; `tests/restored_gated_declaration.rs`, red 3 against 1, green 1 against 1). Analysing a
+   macro call in an impl method maps the impl node to its id through `dyn_map`, the map of everything the module declares: a declaration only one context has staled every
+   method of every impl in the module. `fn_to_def` already used `declared_function` (an id made of where the item is written plus the persisted `*_in_scope` query, whose
+   answer backdates); the others now use `declared_impl`, `declared_trait`, `declared_enum`. `direct_facts` stale on a module's `data`: 55k to 424. **Not done:** struct, union,
+   const, static, type alias have no `*_in_scope` query; add them (the same shape) if `cordial::whole_module` shows `source_to_def.rs` `ModuleId` reads again.
+3. **Names for ids**: a stale event's `changed_key` was a bare id. `cordial::keyed` (debug) says what every touched key and every module cell is (`2fbcf5f7`), to be joined by id
+   (`key=` and `cell=`), which named the top `keyed` cause on amenable: the scope key of the name `Evidence` in `amenable_core` (it resolves differently in a context, so what
+   uses it is inferred again there, which is the context's own work and not waste).
+
+**What is left, in order** (am16, the run after the fixes): the per-crate passes are 124 s of 220, and 164 of their 231 s of query time is still reruns. The causes now are the
+crate-wide impl tables: `for_body_` stale on `keyed` 18k, `ImplItems::of_` 10.9k, `TraitImpls::for_crate_and_deps_` 9.6k, `inherent_impls_for_crate` 4k; `direct_facts` on
+`TraitImpls::for_crate_and_deps_` 7.9k, `ImplItems::of_` 7.8k, `trait_impls_for_crate` 3.1k. `ImplItems::of_` is "not backdated: the value is different" 13k times (impls whose
+items a cfg gates), so some of it is real. A finer read of the impl tables (by trait, by self type) is the lever; it is a change to the vendored method resolution.
+
+**How the log was read** (so the next run needs no new probe): `RUST_LOG='warn,cordial=info,cordial::cache=debug,salsa::stale=debug,salsa::persistence=info,salsa::execution=info'`
+gives, per query, executions, `again`, and self time (`salsa::execution`), the cause of every stale memo (`salsa::stale`) and the run's stages (`cordial::cache`). Add
+`salsa::backdate=debug` (460k events) for equal-or-different and `cordial::whole_module=debug` for who reads a module whole, **but aggregate `whole_module` while it is written:
+it was 970 MB of a 1.2 GB log, and the temporary volume's quota (about 1.5 GB, not the 16 GB `df` shows) ended one run with exit 101**. An `info` baseline (`RUST_LOG=info`)
+prints rust-analyzer's syntax spans by the million; use `warn,cordial=info`. The first run after installing a new binary is a cold analysis (the cache inputs name `cordial`).
+
 ## Update (2026-11-27): why an incremental run cost as much as a cold one, and what was fixed
 
 Measured first (baselines marked with `cordial perf baseline`, cordial on itself, cold 396 to 409 s, warm 9 s, incremental 451 s). A one-line edit cost **more**
