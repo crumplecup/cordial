@@ -159,7 +159,12 @@ pub fn ensure(sysroot: &SysrootCache) -> Option<PathBuf> {
     }
     crate::host::event("base state: none yet for this build; making it".to_owned());
     let started = std::time::Instant::now();
-    match build_in_a_process(sysroot) {
+    let made = if running_as_the_tool() {
+        build_in_a_process(sysroot)
+    } else {
+        build_in_this_process(sysroot)
+    };
+    match made {
         Ok(()) if is_ready(&directory) => {
             crate::host::event(format!("base state: made in {:?}", started.elapsed()));
             Some(directory)
@@ -173,6 +178,22 @@ pub fn ensure(sysroot: &SysrootCache) -> Option<PathBuf> {
             None
         }
     }
+}
+
+/// Whether this process is the tool (`cordial`), which can be run again to build the base: any other executable that
+/// links the library (a test, a program of someone else's) is not, and running it with `base build` runs nothing.
+fn running_as_the_tool() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.file_stem().map(|stem| stem == "cordial"))
+        .unwrap_or(false)
+}
+
+/// Make the base in this process, for an executable that cannot be run to make it. What building it says is not this
+/// run's to hear: the events of this thread go nowhere while it is built, so that a caller that counts what runs does not
+/// count the base's workload.
+fn build_in_this_process(sysroot: &SysrootCache) -> CordialResult<()> {
+    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || build(sysroot)).map(|_| ())
 }
 
 /// Run `cordial base build` as a process of its own and wait for it.

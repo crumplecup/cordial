@@ -3,6 +3,10 @@
 //! A saved state holds every module of every crate the database knew, and the sysroot alone has thousands. An edit that
 //! is a comment makes the map of the one crate that has the file again; what it does not read stays as it was saved.
 
+mod support {
+    pub mod base;
+}
+
 use cordial::testing::module_data_decoded;
 use cordial::{CfgPlanning, CrateTarget, SavedState, SemanticCargoOptions, SourceDatabase};
 use miette::{IntoDiagnostic, Result};
@@ -37,7 +41,7 @@ fn decoded_by_a_restored_run(what: Restored) -> Result<u64> {
     std::fs::write(root.path().join("src/lib.rs"), text).into_diagnostic()?;
     std::fs::write(root.path().join("src/inner.rs"), "pub fn b() -> u8 { 1 }\n").into_diagnostic()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = support::base::state_with_the_shared_base(&state.path().join("analysis-state"));
     run(root.path(), &saved)?;
     let before = module_data_decoded();
     match what {
