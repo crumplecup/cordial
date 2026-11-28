@@ -69,7 +69,9 @@ pub use crate::framework_std::{
 };
 
 #[cfg(any(feature = "amenable_std", feature = "antipatterns"))]
-pub use crate::amenable_dump_registry::{AMENABLE_DUMP_REGISTRY_FEATURES, registry_dump_is_fresh};
+pub use crate::amenable_dump_registry::{
+    AMENABLE_DUMP_REGISTRY_FEATURES, registry_dump_is_fresh, source_digest,
+};
 
 #[cfg(feature = "amenable_std")]
 pub use crate::framework_std::{
