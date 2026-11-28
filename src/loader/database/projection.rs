@@ -185,14 +185,14 @@ impl SourceDatabase {
             drop(ordinary_after);
             (graph, outline)
         };
-        // Gated code is analysed by changing the database's cfg input, which
-        // needs the exclusive borrow the ordinary pass does not have.
-        let rest = self.project_after_ordinary(paths, &outline, &mut graph);
-        // A run that fails in the contexts still leaves what it computed.
+        // The state is saved from the ordinary build, before the cfg contexts flip it (see the handoff doc: what the flips make
+        // is not in a saved state in any case). A run that fails in the contexts still leaves what it computed.
         let save = crate::Segment::begin("save");
         self.save_state();
         drop(save);
-        rest?;
+        // Gated code is analysed by changing the database's cfg input, which
+        // needs the exclusive borrow the ordinary pass does not have.
+        self.project_after_ordinary(paths, &outline, &mut graph)?;
         // The whole projection is done: a run with the same inputs has the graph from the store.
         self.stage_complete(&graph);
         // What the database now holds, for a profile; it needs the database

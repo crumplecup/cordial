@@ -61,8 +61,11 @@ fn a_restored_run_decodes_the_data_of_the_modules_it_reads_and_no_more() -> Resu
     cordial::init_tracing();
     let everything = decoded_by_a_restored_run(Restored::SomethingToCatch)?;
     let comment = decoded_by_a_restored_run(Restored::NothingToSee)?;
+    // The state is saved from the ordinary build, so what runs after it (the inventories, which read what the contexts found)
+    // is made again by a restored run, and reads the data of the modules it asks about: more than the comment's own crate, and
+    // still well under the half that the state holds.
     assert!(
-        comment * 4 < everything,
+        comment * 2 < everything,
         "a comment decoded the data of {comment} module(s) of the {everything} the state holds"
     );
     Ok(())

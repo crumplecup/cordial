@@ -202,6 +202,10 @@ where
     /// Store freed ids
     free_list: SegQueue<Id>,
 
+    /// Entities whose deletion was asked for in a revision that read them, and the revision it was asked in: they are
+    /// deleted in a later one (see [`Self::delete_entity`]).
+    deferred_deletions: std::sync::Mutex<Vec<(Id, Revision)>>,
+
     touched: crate::generation::Touched,
 
     /// The ids that tracked structs had in the process that saved the database, by the identity
@@ -523,6 +527,7 @@ where
             ingredient_index: index,
             phantom: PhantomData,
             free_list: Default::default(),
+            deferred_deletions: Default::default(),
             touched: Default::default(),
             #[cfg(feature = "persistence")]
             restored: Default::default(),
@@ -879,6 +884,23 @@ where
         unsafe { std::mem::transmute::<&C::Fields<'static>, &C::Fields<'_>>(&(*data).fields) }
     }
 
+    /// Delete what was left for a later revision, now that one has begun.
+    fn delete_what_was_deferred(&self, zalsa: &Zalsa) {
+        let current = zalsa.current_revision();
+        let ready: Vec<Id> = match self.deferred_deletions.lock() {
+            Ok(mut deferred) if deferred.iter().any(|(_, asked)| *asked < current) => {
+                let (ready, waiting): (Vec<_>, Vec<_>) =
+                    std::mem::take(&mut *deferred).into_iter().partition(|(_, asked)| *asked < current);
+                *deferred = waiting;
+                ready.into_iter().map(|(id, _)| id).collect()
+            }
+            _ => return,
+        };
+        for id in ready {
+            self.delete_entity(zalsa, id);
+        }
+    }
+
     /// Deletes the given entities. This is used after a query `Q` executes and we can compare
     /// the entities `E_now` that it produced in this revision vs the entities
     /// `E_prev` it produced in the last revision. Any missing entities `E_prev - E_new` can be
@@ -890,6 +912,7 @@ where
     /// unspecified results (but not UB). See [`InternedIngredient::delete_index`] for more
     /// discussion and important considerations.
     pub(crate) fn delete_entity(&self, zalsa: &Zalsa, id: Id) {
+        self.delete_what_was_deferred(zalsa);
         zalsa.event(&|| {
             Event::new(crate::EventKind::DidDiscard {
                 key: self.database_key_index(id),
@@ -905,9 +928,24 @@ where
             None => {
                 panic!("cannot delete write-locked id `{id:?}`; value leaked across threads");
             }
-            Some(r) if r == zalsa.current_revision() => panic!(
-                "cannot delete read-locked id `{id:?}`; value leaked across threads or user functions not deterministic"
-            ),
+            Some(r) if r == zalsa.current_revision() => {
+                // Read in this revision, so something may still hold what it read of it: it is deleted in a later one,
+                // when nothing can. Until then it is what it was, a struct no query makes any longer. Two maps that
+                // read each other's modules (crates that depend on each other, by a dev-dependency or a proc macro)
+                // read what the other is about to delete, whichever is made second.
+                // SAFETY: the read stamp it had is put back, as if it had not been taken.
+                unsafe { (*data).updated_at.swap(Some(r)) };
+                if let Ok(mut deferred) = self.deferred_deletions.lock() {
+                    deferred.push((id, r));
+                }
+                ::tracing::info!(
+                    target: "salsa::deferred",
+                    id = ?id,
+                    revision = ?r,
+                    "the deletion of a tracked struct that was read in this revision is left for a later one"
+                );
+                return;
+            }
             Some(_) => (),
         }
 
