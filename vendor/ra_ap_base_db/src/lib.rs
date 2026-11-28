@@ -236,6 +236,30 @@ impl Files {
         match self.source_roots.entry(source_root_id) {
             Entry::Occupied(mut occupied) => {
                 if *occupied.get().source_root(db) != *source_root {
+                    // Said, because every query that read the root runs again: what differs says why.
+                    if tracing::enabled!(target: "cordial::source_root", tracing::Level::INFO) {
+                        let old = occupied.get().source_root(db);
+                        let describe = |root: &SourceRoot| -> std::collections::BTreeMap<String, u32> {
+                            root.iter()
+                                .filter_map(|file| root.path_for_file(&file).map(|path| (path.to_string(), file.index())))
+                                .collect()
+                        };
+                        let (before, after) = (describe(&old), describe(&source_root));
+                        let added: Vec<&String> = after.keys().filter(|path| !before.contains_key(*path)).take(4).collect();
+                        let removed: Vec<&String> = before.keys().filter(|path| !after.contains_key(*path)).take(4).collect();
+                        let renumbered = before.iter().filter(|(path, id)| after.get(*path).is_some_and(|other| other != *id)).count();
+                        tracing::info!(
+                            target: "cordial::source_root",
+                            root = ?source_root_id,
+                            library = source_root.is_library,
+                            before = before.len() as u64,
+                            after = after.len() as u64,
+                            renumbered = renumbered as u64,
+                            added = ?added,
+                            removed = ?removed,
+                            "a source root is not what it was, so what read it is made again"
+                        );
+                    }
                     occupied
                         .get_mut()
                         .set_source_root(db)

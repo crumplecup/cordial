@@ -1177,6 +1177,7 @@ mod persistence {
                     distinct.push(set);
                 }
             }
+            let after_restored_sets = started.elapsed();
             let mut by_kind: std::collections::BTreeMap<&'static str, u64> = Default::default();
             let mut own_edges: u64 = 0;
             let mut count = 0_usize;
@@ -1255,7 +1256,9 @@ mod persistence {
                     }
                 }
             }
+            let after_memos = started.elapsed();
             let (universe, table) = flattener.localize(&distinct);
+            let after_localize = started.elapsed();
             let set_edges: u64 = table
                 .iter()
                 .flatten()
@@ -1362,6 +1365,9 @@ mod persistence {
                     breadth = flattener.breadth(8),
                     reads_themselves = flattener.direct(8),
                     kinds = ?by_kind,
+                    micros_restored_sets = u64::try_from(after_restored_sets.as_micros()).unwrap_or(u64::MAX),
+                    micros_flattening_memos = u64::try_from((after_memos - after_restored_sets).as_micros()).unwrap_or(u64::MAX),
+                    micros_localizing = u64::try_from((after_localize - after_memos).as_micros()).unwrap_or(u64::MAX),
                     micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
                     "flattened the dependencies of the persisted memos"
                 );

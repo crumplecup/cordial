@@ -625,6 +625,7 @@ pub(super) fn crate_functions<'db>(
             index.unfound = 1;
             return index;
         };
+        let mut unfound_examples: Vec<String> = Vec::new();
         for function in functions_in(root, krate) {
             let definition = ModuleDef::Function(function);
             let key = item_key::key_of(root, definition);
@@ -632,7 +633,20 @@ pub(super) fn crate_functions<'db>(
                 index.found.push(item_key::key_text(root, key));
             } else {
                 index.unfound += 1;
+                if unfound_examples.len() < 6 {
+                    unfound_examples.push(item_key::key_text(root, key));
+                }
             }
+        }
+        if index.unfound > 0 {
+            // Said where it is found out: one such function makes the run enumerate every function of the workspace.
+            tracing::info!(
+                target: "cordial::semantic::fallback",
+                unfound = index.unfound as u64,
+                found = index.found.len() as u64,
+                examples = ?unfound_examples,
+                "functions of a crate that a description does not find again"
+            );
         }
         index
     })
