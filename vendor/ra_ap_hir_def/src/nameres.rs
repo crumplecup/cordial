@@ -551,7 +551,20 @@ impl DefMap {
         for (id, data) in modules.inner {
             let data = Arc::new(data);
             held.insert(id, Arc::clone(&data));
-            let cell = ModuleCellLt::new(db, id, data.origin, data);
+            let origin = data.origin;
+            let cell = ModuleCellLt::new(db, id, origin, data);
+            // The table the stale events join to: a cell's `data` and `origin` are the fields a changed key names.
+            if self.block.is_none() && tracing::enabled!(target: "cordial::keyed", tracing::Level::DEBUG) {
+                use salsa::plumbing::AsId;
+                tracing::debug!(
+                    target: "cordial::keyed",
+                    cell = cell.as_id().as_bits(),
+                    krate = %crate_label(self.krate()),
+                    module = ?id,
+                    origin = ?origin,
+                    "a module's cell: what a changed `data` or `origin` key names"
+                );
+            }
             cells.insert(id, unsafe { cell.to_static() });
         }
         // Only a crate's map is frozen in this sense: a block's keeps its cells.
@@ -760,6 +773,21 @@ fn impls_facet() -> Name {
     Name::new_symbol_root(Symbol::intern("#impls"))
 }
 
+/// Say, for the `cordial::keyed` target, what a key that is touched stands for: the table a stale event's `changed_key`
+/// is joined to, since a bare id of a key names nothing to a person reading the log.
+fn say_the_key_is_touched(krate: Crate, bits: u64, module: Option<ModuleId>, what: &str) {
+    if tracing::enabled!(target: "cordial::keyed", tracing::Level::DEBUG) {
+        tracing::debug!(
+            target: "cordial::keyed",
+            key = bits,
+            krate = %crate_label(krate),
+            module = ?module,
+            what,
+            "a key is touched: what a changed `keyed` key names"
+        );
+    }
+}
+
 /// What a lookup of `name` finds in `scope`, if there is one.
 fn found_in<'a>(scope: Option<&'a ItemScope>, name: &Name) -> Option<(PerNs, Option<&'a [MacroId]>)> {
     scope.map(|scope| scope.found(name))
@@ -775,6 +803,7 @@ fn touch_changed_names(
     now: &FxHashMap<ModuleId, Arc<ModuleData>>,
 ) {
     let Some(before) = before else {
+        say_the_key_is_touched(krate, krate.as_id().as_bits(), None, "every key of the crate: no map before it to say what changed");
         salsa::keyed::touch_all(db, krate.as_id());
         return;
     };
@@ -785,6 +814,7 @@ fn touch_changed_names(
         for name in names {
             if found_in(old, name) != found_in(new, name) {
                 let key = ScopeKeyLt::new(db, unsafe { module.to_db(db) }, name.clone());
+                say_the_key_is_touched(krate, key.as_id().as_bits(), Some(module), name.as_str());
                 salsa::keyed::touch(db, key.as_id());
                 touched += 1;
             }
@@ -792,6 +822,7 @@ fn touch_changed_names(
         let traits = |scope: Option<&ItemScope>| scope.map(|scope| scope.traits().collect::<rustc_hash::FxHashSet<_>>());
         if traits(old).unwrap_or_default() != traits(new).unwrap_or_default() {
             let key = ScopeKeyLt::new(db, unsafe { module.to_db(db) }, traits_facet());
+            say_the_key_is_touched(krate, key.as_id().as_bits(), Some(module), "#traits");
             salsa::keyed::touch(db, key.as_id());
             touched += 1;
         }
@@ -807,6 +838,7 @@ fn touch_changed_names(
         };
         if impls(old).unwrap_or_default() != impls(new).unwrap_or_default() {
             let key = ScopeKeyLt::new(db, unsafe { module.to_db(db) }, impls_facet());
+            say_the_key_is_touched(krate, key.as_id().as_bits(), Some(module), "#impls");
             salsa::keyed::touch(db, key.as_id());
             touched += 1;
         }
@@ -827,7 +859,9 @@ fn touch_changed_names(
     let mut files_touched = 0u64;
     let mut touch_file = |file: Option<FileId>| {
         if let Some(file) = file {
-            salsa::keyed::touch(db, FileInCrateLt::new(db, krate, file).as_id());
+            let key = FileInCrateLt::new(db, krate, file);
+            say_the_key_is_touched(krate, key.as_id().as_bits(), None, &format!("the modules of file {file:?}"));
+            salsa::keyed::touch(db, key.as_id());
             files_touched += 1;
         }
     };
