@@ -75,7 +75,7 @@ fn a_function_no_flipped_atom_reaches_is_evaluated_once_by_a_run_that_flips_and_
     let _subscriber = tracing::subscriber::set_default(subscriber);
     let root = fixture()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     let (_, graph) = run(root.path(), &saved)?;
     assert_eq!(functions(&graph), ["harness", "ordinary", "unless_kani"], "not vacuous: the run flipped `kani` and found the gated functions");
     let counts = metrics.snapshot();
@@ -109,7 +109,7 @@ fn a_function_that_makes_a_call_is_evaluated_once_by_a_run_that_flips_a_gate_in_
     )
     .into_diagnostic()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     run(root.path(), &saved)?;
     let counts = metrics.snapshot();
     let evaluated = |name: &str| counts.get(&format!("direct:{name}")).copied().unwrap_or(0);
@@ -134,10 +134,10 @@ fn a_restored_run_does_not_evaluate_again_a_function_the_context_does_not_reach(
     let _subscriber = tracing::subscriber::set_default(subscriber);
     let root = fixture()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
 
-    let (restored, cold) = run(root.path(), &saved)?;
-    assert!(!restored);
+    assert!(!state.path().join("analysis-state").exists(), "the first run has no state of the project's own");
+    let (_, cold) = run(root.path(), &saved)?;
     let cold_counts = metrics.snapshot();
     assert!(!cold_counts.is_empty());
 
@@ -167,7 +167,7 @@ fn an_edit_between_runs_reaches_the_taken_up_contexts() -> Result<()> {
     cordial::init_tracing();
     let root = fixture()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     let (_, cold) = run(root.path(), &saved)?;
     assert!(functions(&cold).contains(&"harness".to_owned()));
 
@@ -211,7 +211,7 @@ fn a_restored_contexts_facts_name_the_ordinary_functions_they_call() -> Result<(
     cordial::init_tracing();
     let root = fixture()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     run(root.path(), &saved)?;
     // The edit makes the restored run harvest the context again.
     std::fs::write(
@@ -306,9 +306,10 @@ fn a_restored_run_does_not_evaluate_again_what_no_context_reaches_in_either_of_t
     let _subscriber = tracing::subscriber::set_default(subscriber);
     let root = two_crates()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
 
-    assert!(!run_many(root.path(), &saved)?);
+    assert!(!state.path().join("analysis-state").exists(), "the first run has no state of the project's own");
+    run_many(root.path(), &saved)?;
     let cold_counts = metrics.snapshot();
     assert!(!cold_counts.is_empty());
 
@@ -346,10 +347,11 @@ fn a_restored_run_evaluates_no_ordinary_function_though_contexts_copy_the_crates
     cordial::init_tracing();
     let root = two_crates()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     let _ = workspace_evidence();
 
-    assert!(!run_many(root.path(), &saved)?);
+    assert!(!state.path().join("analysis-state").exists(), "the first run has no state of the project's own");
+    run_many(root.path(), &saved)?;
     let (cold, functions) =
         workspace_evidence().ok_or_else(|| miette::miette!("the cold run logs its evidence"))?;
     assert_eq!(cold, functions);
@@ -418,10 +420,11 @@ fn a_restored_run_evaluates_no_function_of_crates_that_use_each_others_types() -
     cordial::init_tracing();
     let root = chain_of_crates()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     let _ = workspace_evidence();
 
-    assert!(!run_many(root.path(), &saved)?);
+    assert!(!state.path().join("analysis-state").exists(), "the first run has no state of the project's own");
+    run_many(root.path(), &saved)?;
     let (cold, functions) =
         workspace_evidence().ok_or_else(|| miette::miette!("the cold run logs its evidence"))?;
     assert_eq!(cold, functions);
@@ -509,7 +512,7 @@ fn a_comment_above_a_function_does_not_change_what_describes_it() -> Result<()> 
     let library = root.path().join("src/lib.rs");
     let state = tempfile::tempdir().into_diagnostic()?;
     let before = described_functions(|| {
-        run(root.path(), &SavedState::at(state.path().join("one"))).map(|_| ())
+        run(root.path(), &cordial::testing::state_with_base(&state.path().join("one")).into_diagnostic()?).map(|_| ())
     })?;
     assert!(
         !before.is_empty(),
@@ -519,7 +522,7 @@ fn a_comment_above_a_function_does_not_change_what_describes_it() -> Result<()> 
     let text = std::fs::read_to_string(&library).into_diagnostic()?;
     std::fs::write(&library, format!("// a comment above everything\n{text}")).into_diagnostic()?;
     let after = described_functions(|| {
-        run(root.path(), &SavedState::at(state.path().join("two"))).map(|_| ())
+        run(root.path(), &cordial::testing::state_with_base(&state.path().join("two")).into_diagnostic()?).map(|_| ())
     })?;
     assert_eq!(
         before, after,
@@ -551,7 +554,7 @@ fn functions_that_look_alike_are_told_apart_and_found_again() -> Result<()> {
     let library = root.path().join("src/lib.rs");
     std::fs::write(&library, LOOK_ALIKES).into_diagnostic()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
 
     let described = described_functions(|| run(root.path(), &saved).map(|_| ()))?;
     let (cold, total) =
@@ -638,14 +641,14 @@ fn a_comment_above_a_function_changes_nothing_in_the_evidence_but_positions() ->
     let text = "pub fn ordinary() {}\npub fn caller() { ordinary(); ordinary(); }\n";
     std::fs::write(&library, text).into_diagnostic()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let (_, before) = run(root.path(), &SavedState::at(state.path().join("one")))?;
+    let (_, before) = run(root.path(), &cordial::testing::state_with_base(&state.path().join("one")).into_diagnostic()?)?;
     let (before_all, before) = (
         evidence_by_label(&before, false)?,
         evidence_by_label(&before, true)?,
     );
 
     std::fs::write(&library, format!("// a comment above everything\n{text}")).into_diagnostic()?;
-    let (_, after) = run(root.path(), &SavedState::at(state.path().join("two")))?;
+    let (_, after) = run(root.path(), &cordial::testing::state_with_base(&state.path().join("two")).into_diagnostic()?)?;
     let (after_all, after) = (
         evidence_by_label(&after, false)?,
         evidence_by_label(&after, true)?,
@@ -817,7 +820,7 @@ fn a_file_two_crates_include_is_found_again_for_each_of_them() -> Result<()> {
     cordial::init_tracing();
     let root = shared_support_file()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     run(root.path(), &saved)?;
     let (cold, total) =
         workspace_evidence().ok_or_else(|| miette::miette!("the cold run logs its evidence"))?;
@@ -906,7 +909,7 @@ fn the_ordinary_builds_declarations_are_listed_once_for_all_the_contexts() -> Re
     let _subscriber = tracing::subscriber::set_default(subscriber);
     let root = chain_of_crates()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     run_many(root.path(), &saved)?;
     let listed = count.0.load(std::sync::atomic::Ordering::Relaxed);
     let (crates, contexts, others) = (3, 3, 2);
@@ -928,7 +931,7 @@ fn a_files_places_are_indexed_once_for_all_the_items_that_ask() -> Result<()> {
     let _subscriber = tracing::subscriber::set_default(subscriber);
     let root = chain_of_crates()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     run_many(root.path(), &saved)?;
     let built: usize = executions
         .take()
@@ -1148,7 +1151,7 @@ fn package_sources_executions(
     let library = root.path().join("src/lib.rs");
     std::fs::write(&library, "pub struct S;\nimpl S { pub fn m(&self) {} }\n").into_diagnostic()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     let options = SemanticCargoOptions::default()
         .with_cfg_contexts(vec![SemanticContextKey::enabling(["kani"])])
         .with_cfg_planning(CfgPlanning::Explicit);
@@ -1222,7 +1225,7 @@ fn a_restored_run_does_not_enumerate_the_functions_of_a_workspace_nothing_change
     let _subscriber = tracing::subscriber::set_default(subscriber);
     let root = chain_of_crates()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     run_many(root.path(), &saved)?;
     let cold = executions.take();
     assert!(
