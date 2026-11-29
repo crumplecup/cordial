@@ -48,8 +48,11 @@ not done.
 - *Tests on the shared base.* `cordial::testing::state_with_base` is used by 12 `saved_contexts` tests (50 to 110 s down to 11 to 32 s), `restored_derive_evidence`, `saved_generated`, `saved_proc_macros`,
   `macro_expansions`, `one_parse`, `context_parses`, `module_discovery`, `memory_pressure` and the `context_flips` tests that save and restore. A test that asserted `!restored` on its
   first run asserts that the state directory does not exist instead (a run restored from the base is restored). Left cold on purpose: the slow-tier measurements of cold behaviour
-  (`cfg(not(feature = "quick"))` in `saved_contexts`), `saved_state`, `base_state`, `segments`, `saved_state_allocation` (they are about the cold run or the saved state itself). Not yet
-  routed: `edit_reuse`, `verify_before_save`, and the slow-tier `context_flips` tests, whose first-run assertions have not been read.
+  (`cfg(not(feature = "quick"))` in `saved_contexts`), `saved_state`, `base_state`, `segments`, `saved_state_allocation` (they are about the cold run or the saved state itself). `edit_reuse`'s four quick tests are routed (the two that compare
+  a run restored after an edit with a run from nothing are cold on purpose). `verify_before_save` stays cold: a run that starts from the base verifies 135 persisted memos before its
+  first save (`file_in_root` 9, `path_in_root` 1 and others) that the base holds about its own tiny build project, whose source roots the workspace replaces, and a test of "nothing to run
+  again" cannot start from them. That is also a cost of every first run from the base, small; the base's project could be left out of what it saves. Not yet routed: the slow-tier
+  `context_flips` tests, whose first-run assertions have not been read.
 - A failing `saved_generated` count now says which queries ran and what made them run again (`tests/support/stale_causes.rs`).
 
 **Log filter for the next look**: `RUST_LOG='warn,cordial=info,cordial::cache=debug,cordial::proc_macro=debug,salsa::stale=debug,salsa::persistence=debug,salsa::execution=info'`. Add

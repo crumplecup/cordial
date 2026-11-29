@@ -600,7 +600,7 @@ fn the_specimens_definition_maps_mean_the_same_in_every_process() -> Result<()> 
     let root = tempfile::tempdir().into_diagnostic()?;
     write(root.path(), &original())?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     run(root.path(), &saved, Reuse::On)?;
     let found = volatile.0.lock().map(|all| all.clone()).unwrap_or_default();
     assert!(
@@ -639,7 +639,7 @@ fn computed_after_a_body_edit_with_impls() -> Result<(usize, u64, u64)> {
     cordial::init_tracing();
     let root = independent_files_with_impls()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     run(root.path(), &saved, Reuse::On)?;
     let edited = root.path().join("src/file2.rs");
     let text = std::fs::read_to_string(&edited).into_diagnostic()?;
@@ -705,7 +705,7 @@ fn after_a_body_edit_with_a_context() -> Result<((usize, usize), (usize, usize))
     cordial::init_tracing();
     let root = independent_files_with_a_gated_function()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     let (_, cold_computed, cold_executed) =
         run_with(root.path(), &saved, Reuse::On, CfgPlanning::Automatic)?;
     let edited = root.path().join("src/file2.rs");
@@ -761,7 +761,7 @@ fn computed_after_a_body_edit_with_derives() -> Result<(usize, u64, u64)> {
     cordial::init_tracing();
     let root = independent_files_with_derives()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     run(root.path(), &saved, Reuse::On)?;
     let edited = root.path().join("src/file2.rs");
     let text = std::fs::read_to_string(&edited).into_diagnostic()?;
