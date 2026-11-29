@@ -3,6 +3,42 @@
 Supersedes the status sections of `contexts-as-flips-handoff.md` (2026-11-25). Read `contexts-as-flips.md` for the plan and
 `CLAUDE.md` for the rules. This file is what a new agent needs to pick up the unfinished work without repeating this session.
 
+## Update (2026-11-29, night): a flip no longer re-verifies the whole world (certification)
+
+**The problem, in one number.** After a flip, verification walked every memo that read any cfg, which is the function layer of the whole workspace:
+`tests/flip_scaling.rs` measures a workspace of N files that hold nothing a flipped atom reaches, and a flip verified **57 memos more for each file**
+(28 per function). In the incremental run that was 0.4 to 0.6 M memos per flip. It is **0 more for each file now**.
+
+**What was done, in two parts.**
+
+1. `salsa::Database::certify_unchanged_memos` (`vendor/salsa/src/certify.rs`, additive, off unless called). It applies the rule of verification to every memo at
+   once, from the bottom, and runs no query: a memo is shown valid when every input it read last changed no later than it was verified and every query it read is shown
+   valid in turn. It marks the memo verified as a shallow verification does (outputs validated). It reads the same records verification reads
+   (`field_changed_at`, a query's `changed_at`, the watermark, an interned value's own `maybe_changed_after`); a dependency of another kind is left to verification, so it
+   can only do what verification would have done. Restored sets are checked once each. It is a no-op with the `accumulator` feature on.
+2. `FlipSession::flip_context` makes the definition maps of the flipped crates (the harvest's first reads would) and then certifies; `finish_flips` certifies again once
+   the ordinary cfg is back and the maps are settled. `cordial::certify_flips(false)` turns it off. The order matters: certified before the maps, the pass leaves everything
+   downstream of `module_declares`, `external_def_map` and `crate_module_cells` (the report's `left_for` says so); after them it leaves only what the gated code really changes.
+
+**Why it is sound, and how that is shown.** `tests/salsa_certify.rs` is a differential test: a subject certified at random points and an oracle that never is get the same random
+program (inputs, queries, tracked fields made by a query, keyed entries touched and read, interned values that expire, persisted and transient queries, a durable input, save and
+restore with verification before the save) and the same random operations. At every read: same answer, the same queries run, and the subject verifies no more. A failure
+prints its seed and the shrunk replay. It was checked by mutation: the harness fails for each unsound variant tried (field changes ignored, a query's change ignored, an interned
+slot's reuse ignored, sets ignored, the watermark ignored, everything certified). Not covered: validating a certified memo's outputs, which is copied from
+`update_shallow` and cannot be seen in the harness. `tests/flip_certification.rs` does the same on cordial itself (gated items, a macro, a derive; cold, restored, restored after an
+edit; certified or not): the same analysis, and it also fails for the unsound variant.
+
+**What to know.**
+
+- The pass costs about 1.2 µs a memo (`a_pass_over_many_memos_costs_little_for_each`, which bounds it at 2 µs): about 1.2 s for a million memos, twice a flip. It was 1.6 µs
+  before the interned scan took no locks (a scan with exclusive access does not mark values interned: `certify::scanning_exclusively`). Most of the rest is looking for memos across
+  struct types that several queries share; a slot-major scan would cut it.
+- The definition maps are now made at the flip and not at the first read. They would be made anyway, but the region is `certify/maps` in the record.
+- Memos nested deeper than 4,000 queries are left to verification (`too_deep` in the report).
+- A saved state saved out of date, restored, loses what backdating a transient query gave it: verify before the save, as cordial does (the harness does).
+- Not measured on cordial itself: the effect on the contexts, inventories and leaves. The record will say (`segment.*certify*`, `semantic.contexts.certified_memos`,
+  `certify_left_for`, and `segment_verified.*` per kind).
+
 ## Update (2026-11-29, evening): where the time goes on cordial itself, what was found, and what is left
 
 The recipe (`cordial perf workflow cordial`, records `1795941254-fa64e972-workflow-cordial-*`) gave cold 460.6 s, warm 38.7 s and
