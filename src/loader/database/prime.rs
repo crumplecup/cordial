@@ -22,13 +22,17 @@ impl SourceDatabase {
     #[instrument(level = "debug", skip(self))]
     #[hotpath::measure(impl_type = "SourceDatabase")]
     pub(super) fn prime_function_evidence(&mut self) -> bool {
-        self.build_definition_maps();
+        {
+            let _maps = crate::Segment::begin("definition_maps");
+            self.build_definition_maps();
+        }
         // The functions of each ordinary crate, by description, as the last run saved them. A crate
         // all of whose functions a description finds again is primed from them without asking
         // rust-analyzer which functions it has; one that has some it does not is enumerated, and
         // only that crate: its functions are not a reason to ask for those of the others.
         let mut described: Vec<String> = Vec::new();
         let mut enumerated: Vec<Crate> = Vec::new();
+        let finding = crate::Segment::begin("find_functions");
         attach_db(&self.db, || {
             for krate in self.ordinary_crates() {
                 let Some(scope) = item_key::crate_scope(&self.db, Crate::from(krate)) else {
@@ -68,6 +72,7 @@ impl SourceDatabase {
                 );
             }
         });
+        drop(finding);
         // What an earlier process of this run did is in the store, and is not done again.
         let done = crate::result_store::current()
             .map(|store| store.names(crate::result_store::EVIDENCE))
@@ -93,6 +98,7 @@ impl SourceDatabase {
                 had_work = true;
                 self.check_room();
             }
+            let _described = crate::Segment::begin("prime_described");
             self.prime_in_chunks("workspace", &pending, |db, text| {
                 match queries::Present::of_key(db, ItemKey::new(db, text.clone())) {
                     Ok(present) => {
@@ -107,6 +113,7 @@ impl SourceDatabase {
         if enumerated.is_empty() {
             return had_work;
         }
+        let _enumerated = crate::Segment::begin("prime_enumerated");
         let mut functions: Vec<Function> = attach_db(&self.db, || functions_of(&self.db, &enumerated));
         if crate::result_store::current().is_some() {
             let before = functions.len();
