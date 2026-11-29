@@ -67,13 +67,18 @@ pub(in crate::loader::database) struct FlipSession {
     pub(super) run: Option<FlipRun>,
 }
 
-/// Whether a flip shows the memos it could not have reached valid without running a query (see `certify_unchanged`).
-static CERTIFY_FLIPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// When a flip shows the memos it could not have reached valid without running a query (see `certify_unchanged`): `RESTORED` (the default)
+/// for a run that restored a saved state, `ALWAYS`, or `NEVER`. A run that restored nothing has no saved verification to spare, and a
+/// pass over it cost 31 s of cordial's own cold run and saved none.
+static CERTIFY_FLIPS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(RESTORED);
+const RESTORED: u8 = 0;
+const ALWAYS: u8 = 1;
+const NEVER: u8 = 2;
 
-/// Turn the certification of flips on or off: on unless this says otherwise. A test of what it changes runs a project both ways, and a
-/// measurement of what it saves does.
+/// Make the certification of flips happen in every run (`true`) or in none (`false`), instead of in a run that restored a state. A test of
+/// what it changes runs a project both ways, and a measurement of what it saves does.
 pub fn certify_flips(on: bool) {
-    CERTIFY_FLIPS.store(on, std::sync::atomic::Ordering::Relaxed);
+    CERTIFY_FLIPS.store(if on { ALWAYS } else { NEVER }, std::sync::atomic::Ordering::Relaxed);
 }
 
 impl SourceDatabase {
@@ -344,7 +349,12 @@ impl SourceDatabase {
     /// What the writes cannot have reached is shown valid, without running a query, so that verification walks only what they could have:
     /// a flip wrote the cfg of every crate, and verification walked every memo that read any of it, to find that nearly none changed.
     pub(in crate::loader::database) fn certify_unchanged(&mut self, step: &'static str, context: &str) {
-        if !CERTIFY_FLIPS.load(std::sync::atomic::Ordering::Relaxed) {
+        let wanted = match CERTIFY_FLIPS.load(std::sync::atomic::Ordering::Relaxed) {
+            ALWAYS => true,
+            NEVER => false,
+            _ => self.restored,
+        };
+        if !wanted {
             return;
         }
         let _certify = crate::Segment::begin("certify");
