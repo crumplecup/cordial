@@ -329,10 +329,10 @@ fn a_module_only_a_flipped_context_has_does_not_stop_the_state_from_being_saved(
     cordial::init_tracing();
     let root = fixture_with(A_GATED_MODULE)?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = cordial::SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
 
-    let (restored, cold) = run_saving(root.path(), &saved)?;
-    assert!(!restored);
+    assert!(!state.path().join("analysis-state").exists(), "the first run has no state of the project's own");
+    let (_, cold) = run_saving(root.path(), &saved)?;
     assert_eq!(active(&cold, only(&cold, "harness")?)?, vec![kani()]);
 
     // The next run starts from what the first saved, and finds the same.
@@ -360,10 +360,10 @@ fn a_derive_only_a_flipped_context_has_does_not_stop_the_state_from_being_saved(
     cordial::init_tracing();
     let root = fixture_with(A_GATED_DERIVE)?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = cordial::SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
 
-    let (restored, cold) = run_saving(root.path(), &saved)?;
-    assert!(!restored);
+    assert!(!state.path().join("analysis-state").exists(), "the first run has no state of the project's own");
+    let (_, cold) = run_saving(root.path(), &saved)?;
     assert_eq!(active(&cold, only(&cold, "harness")?)?, vec![kani()]);
     let (restored, warm) = run_saving(root.path(), &saved)?;
     assert!(restored, "the second run starts from the first's state");
@@ -388,10 +388,10 @@ fn an_attribute_macro_only_a_flipped_context_applies_does_not_stop_the_state_fro
     cordial::init_tracing();
     let root = fixture_with(A_GATED_ATTRIBUTE)?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = cordial::SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
 
-    let (restored, cold) = run_saving(root.path(), &saved)?;
-    assert!(!restored);
+    assert!(!state.path().join("analysis-state").exists(), "the first run has no state of the project's own");
+    let (_, cold) = run_saving(root.path(), &saved)?;
     assert_eq!(active(&cold, only(&cold, "harness")?)?, vec![kani()]);
     let (restored, warm) = run_saving(root.path(), &saved)?;
     assert!(restored, "the second run starts from the first's state");
@@ -683,7 +683,7 @@ fn no_shape_of_what_only_a_flipped_context_has_is_read_after_it_is_gone() -> Res
     cordial::init_tracing();
     let root = fixture_with(&all_the_shapes_in_one_crate())?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = cordial::SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     let reads = DeadReads::default();
     let subscriber = tracing_subscriber::registry().with(reads.clone());
     let mut failures = Vec::new();
@@ -724,7 +724,7 @@ fn what_two_contexts_add_in_turn_is_not_read_after_it_is_gone() -> Result<()> {
     cordial::init_tracing();
     let root = fixture_with(TWO_CONTEXTS_EACH_WITH_A_MODULE)?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = cordial::SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     let reads = DeadReads::default();
     let subscriber = tracing_subscriber::registry().with(reads.clone());
     let options = SemanticCargoOptions::default()
@@ -788,7 +788,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Slots {
 fn slots_of_a_run(library: &str) -> Result<Vec<Reported>> {
     let root = fixture_with(library)?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = cordial::SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     let slots = Slots::default();
     let subscriber = tracing_subscriber::registry().with(slots.clone());
     tracing::subscriber::with_default(subscriber, || run_saving(root.path(), &saved))?;
@@ -848,7 +848,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Blocks {
 fn blocks_of_a_run(library: &str) -> Result<(u64, u64)> {
     let root = fixture_with(library)?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = cordial::SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     let blocks = Blocks::default();
     let subscriber = tracing_subscriber::registry().with(blocks.clone());
     tracing::subscriber::with_default(subscriber, || run_saving(root.path(), &saved))?;
@@ -955,7 +955,7 @@ type KeptOfARun = (KeptTotals, Vec<(String, String)>);
 fn kept_of_a_run(library: &str) -> Result<KeptOfARun> {
     let root = fixture_with(library)?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = cordial::SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     let report = KeptReport::default();
     let subscriber = tracing_subscriber::registry().with(report.clone());
     tracing::subscriber::with_default(subscriber, || run_saving(root.path(), &saved))?;

@@ -4,12 +4,14 @@
 
 mod support {
     pub mod executions;
+    pub mod stale_causes;
 }
 
 use cordial::{CrateTarget, SavedState, SemanticCargoOptions, SourceDatabase};
 use miette::{IntoDiagnostic, Result};
 use std::path::Path;
 use support::executions::Executions;
+use support::stale_causes::StaleCauses;
 use tracing_subscriber::prelude::*;
 
 const MACROS: &str = r#"
@@ -126,10 +128,11 @@ fn a_restored_run_does_not_evaluate_the_functions_macros_generated() -> Result<(
     cordial::init_tracing();
     let root = specimen()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     let _ = evaluated();
 
-    assert!(!run(root.path(), &saved)?);
+    assert!(!state.path().join("analysis-state").exists(), "the first run has no state of the project's own");
+    run(root.path(), &saved)?;
     let (cold, functions) =
         evaluated().ok_or_else(|| miette::miette!("the cold run logs its evaluation"))?;
     assert_eq!(cold, functions, "a cold run evaluates every function");
@@ -176,7 +179,7 @@ fn restored_queries_over(count: usize) -> Result<std::collections::BTreeMap<Stri
     let root = specimen()?;
     std::fs::write(root.path().join("src/lib.rs"), user_of(count)).into_diagnostic()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     run(root.path(), &saved)?;
     executions.take();
     run(root.path(), &saved)?;
@@ -246,7 +249,7 @@ fn restored_total_over(count: usize, stack: usize, calls: usize) -> Result<usize
     )
     .into_diagnostic()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     run(root.path(), &saved)?;
     executions.take();
     run(root.path(), &saved)?;
@@ -297,8 +300,9 @@ fn two_types_deriving_the_same_macro_in_one_file_are_each_found_again() -> Resul
     )
     .into_diagnostic()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
-    assert!(!run(root.path(), &saved)?);
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
+    assert!(!state.path().join("analysis-state").exists(), "the first run has no state of the project's own");
+    run(root.path(), &saved)?;
     let (cold, total) =
         evaluated().ok_or_else(|| miette::miette!("the cold run logs its evidence"))?;
     assert_eq!(cold, total);
@@ -322,24 +326,34 @@ enum Between {
     SomethingToCatch,
 }
 
-/// The queries a restored run over a proc-macro workspace executed, after `between`.
-fn restored_over_a_proc_macro_workspace(between: Between) -> Result<usize> {
+/// The queries a restored run over a proc-macro workspace executed, after `between`, and which they were.
+fn restored_over_a_proc_macro_workspace(between: Between) -> Result<(usize, String)> {
     let executions = Executions::default();
-    let subscriber = tracing_subscriber::registry().with(executions.clone());
+    let causes = StaleCauses::default();
+    let subscriber = tracing_subscriber::registry().with(executions.clone()).with(causes.clone());
     let _subscriber = tracing::subscriber::set_default(subscriber);
     let root = specimen()?;
     let library = root.path().join("src/lib.rs");
     let text = bodies_of(20, 2, 3);
     std::fs::write(&library, &text).into_diagnostic()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     run(root.path(), &saved)?;
     if let Between::SomethingToCatch = between {
         std::fs::write(&library, format!("{text}\npub fn added() {{}}\n")).into_diagnostic()?;
     }
+    let first_run = causes.take();
     executions.take();
     run(root.path(), &saved)?;
-    Ok(executions.take().values().sum())
+    let stale = causes.take();
+    let executed = executions.take();
+    let mut by_count: Vec<_> = executed.iter().collect();
+    by_count.sort_by_key(|(name, count)| (std::cmp::Reverse(**count), (*name).clone()));
+    let which = by_count.iter().take(12).map(|(name, count)| format!("{name}: {count}")).collect::<Vec<_>>().join(", ");
+    let because = stale.iter().take(12).map(|(name, count)| format!("{name}: {count}")).collect::<Vec<_>>().join(", ");
+    let first = first_run.iter().filter(|(name, _)| name.starts_with("a source root")).map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(" | ");
+    let which = format!("{which}; because {because}; the first run: {first}");
+    Ok((executed.values().sum(), which))
 }
 
 /// A restored run over a workspace with a procedural macro crate, whose functions carry attribute
@@ -351,15 +365,15 @@ fn restored_over_a_proc_macro_workspace(between: Between) -> Result<usize> {
 #[tracing::instrument(level = "debug", err(level = "warn"))]
 fn a_restored_run_over_a_proc_macro_workspace_builds_no_definition_map() -> Result<()> {
     cordial::init_tracing();
-    let unchanged = restored_over_a_proc_macro_workspace(Between::NothingToSee)?;
-    let edited = restored_over_a_proc_macro_workspace(Between::SomethingToCatch)?;
+    let (unchanged, which) = restored_over_a_proc_macro_workspace(Between::NothingToSee)?;
+    let (edited, _) = restored_over_a_proc_macro_workspace(Between::SomethingToCatch)?;
     assert!(
         edited > 1000,
         "an edit makes a restored run build maps, and {edited} queries show it"
     );
     assert!(
         unchanged < 40,
-        "{unchanged} queries executed in a restored run nothing changed in, against {edited} after an edit"
+        "{unchanged} queries executed in a restored run nothing changed in, against {edited} after an edit: {which}"
     );
     Ok(())
 }

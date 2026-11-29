@@ -78,7 +78,7 @@ fn the_files_of_a_crate_are_the_ones_its_declarations_lead_to_and_a_new_file_is_
 {
     let root = crate_with_every_declaration()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
 
     let first = found(root.path(), &saved)?;
     assert_eq!(

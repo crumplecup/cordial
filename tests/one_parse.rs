@@ -12,7 +12,7 @@ mod support {
 }
 
 use cordial::{
-    CfgPlanning, CrateTarget, MetricsLayer, SavedState, SemanticCargoOptions, SourceDatabase,
+    CfgPlanning, CrateTarget, MetricsLayer, SemanticCargoOptions, SourceDatabase,
     StoreLayout,
 };
 use miette::{IntoDiagnostic, Result};
@@ -56,7 +56,7 @@ fn parses_of(skip_priming: bool, with_entry: bool) -> Result<Parses> {
         std::fs::write(root.path().join("src/main.rs"), "fn main() {}\n").into_diagnostic()?;
     }
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     let subscriber = tracing_subscriber::registry()
         .with(MetricsLayer.with_filter(cordial::metrics_filter_with(true)));
     let _subscriber = tracing::subscriber::set_default(subscriber);

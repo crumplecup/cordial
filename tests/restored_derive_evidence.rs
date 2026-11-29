@@ -52,7 +52,7 @@ fn a_restored_run_does_not_compute_again_the_evidence_of_a_method_a_derive_made(
     std::fs::write(root.path().join("src/lib.rs"), LIBRARY).into_diagnostic()?;
     std::fs::write(root.path().join("src/shapes.rs"), SHAPES).into_diagnostic()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     run(root.path(), &saved)?;
 
     // The edit is to the one function that is written: what the derive made is what it was.
@@ -103,7 +103,7 @@ fn a_derive_s_method_is_looked_up_in_the_crate_that_defines_it_and_not_in_each_t
         .into_diagnostic()?;
     }
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     let executions = Executions::default();
     let subscriber = tracing_subscriber::registry().with(executions.clone()).with(cordial::tracing_fmt_layer());
     tracing::subscriber::with_default(subscriber, || run(root.path(), &saved))?;
@@ -151,7 +151,7 @@ fn inferences_run_verifying(flip: Flip) -> Result<(usize, String)> {
     );
     std::fs::write(root.path().join("src/lib.rs"), &library).into_diagnostic()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     let run = |root: &Path, atom: &str| -> Result<()> {
         let options = SemanticCargoOptions::default()
             .with_cfg_contexts(vec![cordial::SemanticContextKey::enabling([atom])])

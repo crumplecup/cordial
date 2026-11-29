@@ -11,7 +11,7 @@
 //! counters from reaching the other.
 
 use cordial::{
-    CfgPlanning, CrateTarget, MetricsLayer, SavedState, SemanticCargoOptions, SemanticContextKey,
+    CfgPlanning, CrateTarget, MetricsLayer, SemanticCargoOptions, SemanticContextKey,
     SourceDatabase, StoreLayout, feel_pressure, read_run_metrics, write_run_metrics,
 };
 use miette::{IntoDiagnostic, Result};
@@ -194,7 +194,7 @@ fn run_under(
     options: &SemanticCargoOptions,
 ) -> Result<(String, u64, u64)> {
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     cordial::feel_pressure_at(match pressure {
         Pressure::Absent => cordial::Pressure::None,
         Pressure::Felt => cordial::Pressure::Soft,

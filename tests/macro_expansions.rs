@@ -3,7 +3,7 @@
 //! is also what lets them go to the cold store when memory is short.
 
 use cordial::{
-    CrateTarget, MetricsLayer, SavedState, SemanticCargoOptions, SourceDatabase, StoreLayout,
+    CrateTarget, MetricsLayer, SemanticCargoOptions, SourceDatabase, StoreLayout,
     read_run_metrics, write_run_metrics,
 };
 use miette::{IntoDiagnostic, Result};
@@ -49,7 +49,7 @@ fn a_restored_run_expands_none_of_the_macros_a_cold_run_expanded() -> Result<()>
         .with(MetricsLayer.with_filter(cordial::metrics_filter_with(true)));
     let _subscriber = tracing::subscriber::set_default(subscriber);
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     let options = SemanticCargoOptions::default();
 
     let run = || -> Result<()> {

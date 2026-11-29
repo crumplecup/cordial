@@ -9,7 +9,7 @@ mod support {
 }
 
 use cordial::{
-    CfgPlanning, CrateIr, CrateTarget, IrView, MetricsLayer, SavedState, SemanticCargoOptions,
+    CfgPlanning, CrateIr, CrateTarget, IrView, MetricsLayer, SemanticCargoOptions,
     SemanticContextKey, SourceDatabase, StoreLayout,
 };
 use miette::{IntoDiagnostic, Result};
@@ -76,7 +76,7 @@ fn run_with_options(
         std::fs::write(root.path().join("tests/t.rs"), TESTS).into_diagnostic()?;
     }
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     let mut sources = vec![root.path().join("src/lib.rs")];
     if with_tests {
         sources.push(root.path().join("tests/t.rs"));

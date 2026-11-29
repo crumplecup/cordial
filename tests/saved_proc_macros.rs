@@ -85,9 +85,10 @@ fn a_restored_run_reuses_what_it_computed_for_a_crate_that_uses_a_derive() -> Re
     let _subscriber = tracing::subscriber::set_default(subscriber);
     let root = specimen()?;
     let state = tempfile::tempdir().into_diagnostic()?;
-    let saved = SavedState::at(state.path().join("analysis-state"));
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
 
-    assert!(!run(root.path(), &saved)?);
+    assert!(!state.path().join("analysis-state").exists(), "the first run has no state of the project's own");
+    run(root.path(), &saved)?;
     let executed = |family: &str| -> usize {
         metrics
             .snapshot()
