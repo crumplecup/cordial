@@ -36,6 +36,8 @@ pub struct Segment {
     executed: u64,
     verified: (u64, u64),
     before: HashMap<String, u64>,
+    /// What the run had executed, by query, when the region began: the counts that are not emptied by the end of a phase.
+    ran_before: HashMap<String, u64>,
     verified_before: HashMap<&'static str, (u64, u64)>,
     durability_before: [u64; 4],
     keyed_before: (u64, u64),
@@ -63,6 +65,7 @@ impl Segment {
             executed: live.executed(),
             verified: salsa::deep_verifications(),
             before: live.counts(),
+            ran_before: live.run_counts(),
             verified_before: salsa::deep_verifications_by_ingredient(),
             durability_before: salsa::deep_verifications_by_durability(),
             keyed_before: salsa::keyed::counts(),
@@ -81,6 +84,9 @@ impl Segment {
         ScopeGuard { before }
     }
 }
+
+/// How many queries a region says it ran, the most first.
+const RAN_QUERIES: usize = 10;
 
 /// How many kinds of query a region says it verified, by the edges that walked: the numbers are kept by the run, so the regions that
 /// have them are the outer ones, and each says its kinds that cost the most.
@@ -202,6 +208,17 @@ impl Drop for Segment {
                     memos,
                     edges,
                     "what a region verified, of one kind of query"
+                );
+            }
+        }
+        // What the region of the first two levels ran, by query, as numbers: how often a kind of query ran again is what says what a change saved.
+        if self.path.matches('/').count() <= 1 {
+            for (query, executions) in live.ran_since(&self.ran_before, RAN_QUERIES) {
+                tracing::info!(
+                    target: "cordial::segment_executed",
+                    label = %format!("{} {query}", self.path),
+                    executions,
+                    "what a region ran, of one query"
                 );
             }
         }

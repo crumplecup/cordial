@@ -170,6 +170,28 @@ impl LiveStatus {
             .unwrap_or_default()
     }
 
+    /// How many times each query has been executed since the run began: not emptied by the end of a phase, as [`Self::counts`] is.
+    #[instrument(level = "trace", skip(self))]
+    pub fn run_counts(&self) -> std::collections::HashMap<String, u64> {
+        self.in_run.lock().map(|names| names.clone()).unwrap_or_default()
+    }
+
+    /// The queries executed since `before` (from [`Self::run_counts`]) was read, most first, at most `limit` of them, with how many times.
+    #[instrument(level = "trace", skip(self, before))]
+    pub fn ran_since(&self, before: &std::collections::HashMap<String, u64>, limit: usize) -> Vec<(String, u64)> {
+        let mut ran: Vec<(String, u64)> = self
+            .run_counts()
+            .into_iter()
+            .filter_map(|(name, count)| {
+                let more = count.saturating_sub(before.get(&name).copied().unwrap_or(0));
+                (more > 0).then_some((name, more))
+            })
+            .collect();
+        ran.sort_by_key(|(name, count)| (std::cmp::Reverse(*count), name.clone()));
+        ran.truncate(limit);
+        ran
+    }
+
     /// The queries executed since `before` was read, most first, at most `limit` of them, as
     /// `name=count` text: what a step that should have run nothing, or little, actually ran.
     #[instrument(level = "trace", skip(self, before))]

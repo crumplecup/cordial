@@ -59,6 +59,15 @@ fn verified_by_a_flip(files: usize) -> Result<(u64, std::collections::BTreeMap<&
         .map(|(name, value)| (name.clone(), *value))
         .collect();
     CERTIFY.with(|seen| *seen.borrow_mut() = format!("{certify:?}"));
+    // Each call of the pass says what it did on its own, and what it left, by query and what kept it.
+    let value = |name: &str| metrics.values().get(name).copied().unwrap_or(0);
+    assert!(value("semantic.contexts.flip.certified_memos") > 0, "the pass after the flip says what it certified: {certify:?}");
+    assert!(value("semantic.contexts.ordinary_back.certified_memos") > 0, "and so does the pass when the ordinary cfg is back: {certify:?}");
+    assert!(
+        metrics.values().keys().any(|name| name.starts_with("certify_left.flip_") && name.ends_with(".memos")),
+        "and what the first left, and why: {:?}",
+        metrics.values().keys().filter(|name| name.contains("certif")).collect::<Vec<_>>()
+    );
     let by_kind = salsa::deep_verifications_by_ingredient()
         .into_iter()
         .map(|(name, (memos, _))| (name, memos.saturating_sub(before.1.get(name).map_or(0, |(memos, _)| *memos))))

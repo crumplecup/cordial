@@ -46,6 +46,9 @@ const FILE: &str = "metrics.json";
 /// the regions of the run, which say where its time went, are said after them.
 const LIMIT: usize = 20_000;
 
+/// How many queries the record says the whole run executed.
+const RAN_TOTALS: usize = 60;
+
 /// The fields that say what an event is about, in the order they are looked for.
 const QUALIFIERS: &[&str] = &[
     "ingredient",
@@ -148,6 +151,10 @@ fn snapshot() -> RunMetrics {
             metrics.values.insert(format!("steps.{name}"), *count);
         }
     }
+    // What the run executed, by query, the most first: the totals the regions' own counts add up to.
+    for (query, executions) in crate::LiveStatus::global().ran_since(&std::collections::HashMap::new(), RAN_TOTALS) {
+        metrics.values.insert(format!("executed.{}.executions", slug(&query)), executions);
+    }
     if let Some(memory) = crate::process_memory::sample() {
         metrics.values.insert(
             "run.peak_memory.bytes".to_owned(),
@@ -182,6 +189,8 @@ pub fn metrics_filter_with(steps: bool) -> Targets {
         .with_target("cordial::cache", tracing::Level::DEBUG)
         .with_target("cordial::target_region", tracing::Level::INFO)
         .with_target("cordial::segment_verified", tracing::Level::INFO)
+        .with_target("cordial::segment_executed", tracing::Level::INFO)
+        .with_target("cordial::certify_left", tracing::Level::INFO)
         .with_target("salsa::persistence", tracing::Level::DEBUG)
         .with_target("salsa::database", tracing::Level::DEBUG)
         .with_target("salsa::state_size", tracing::Level::DEBUG)

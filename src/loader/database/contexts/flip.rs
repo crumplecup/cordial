@@ -130,7 +130,7 @@ impl SourceDatabase {
                 }
             });
         }
-        self.certify_unchanged(&format!("{context}"));
+        self.certify_unchanged("flip", &format!("{context}"));
         ContextCrates::in_place(context.clone(), crates)
     }
 
@@ -343,22 +343,32 @@ impl SourceDatabase {
 
     /// What the writes cannot have reached is shown valid, without running a query, so that verification walks only what they could have:
     /// a flip wrote the cfg of every crate, and verification walked every memo that read any of it, to find that nearly none changed.
-    pub(in crate::loader::database) fn certify_unchanged(&mut self, after: &str) {
+    pub(in crate::loader::database) fn certify_unchanged(&mut self, step: &'static str, context: &str) {
         if !CERTIFY_FLIPS.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
         let _certify = crate::Segment::begin("certify");
         let certified = salsa::Database::certify_unchanged_memos(&mut self.db);
+        // Said by the step, so that the pass after a flip, the pass when the ordinary cfg is back and the pass after a restore are each their own
+        // numbers, and what each left by the query and what kept it.
         tracing::info!(
             target: "cordial::semantic::contexts",
-            after,
+            step,
+            %context,
             certified_memos = certified.certified,
             certify_left_memos = certified.left,
             certify_edges = certified.edges,
             certify_micros = certified.micros,
-            certify_left_for = ?certified.left_for,
             "the memos a flip could not have reached were shown valid without running a query"
         );
+        for (left, memos) in &certified.left_for {
+            tracing::info!(
+                target: "cordial::certify_left",
+                label = %format!("{step} {left}"),
+                memos = *memos,
+                "memos of a query a pass could not show valid, and what kept them"
+            );
+        }
     }
 
     /// The contexts are all done: the ordinary cfg is written back, what the flips changed and what only they had
@@ -371,7 +381,7 @@ impl SourceDatabase {
         self.forget_flipped(&only);
         self.forget_changed_since(run.start);
         self.settle_flipped_crates(cfgs);
-        self.certify_unchanged("the ordinary cfg is back");
+        self.certify_unchanged("ordinary_back", "");
         self.say_the_crates("restored", None);
         self.report_slots("flips finished");
     }

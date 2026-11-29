@@ -376,3 +376,32 @@ fn an_outermost_region_is_kept_for_each_target_it_was_for_and_an_inner_one_is_no
     assert!(names.iter().any(|name| name.starts_with("target_region.cordial_projection.")), "{names:?}");
     assert!(!names.iter().any(|name| name.contains("evidence")), "a region inside another is not kept for the target: {names:?}");
 }
+
+/// The incremental run rebuilt about 492,000 values of three kinds of query in three stages, and the record could not say how many in which: what a region
+/// ran was text, the last event's, six queries long, and counted from a map that is emptied when a phase of the display ends.
+#[test]
+fn what_a_region_ran_is_kept_by_query_and_survives_the_end_of_a_phase() {
+    use cordial::{LiveLayer, LiveStatus, Segment, live_filter};
+    let subscriber = tracing_subscriber::registry()
+        .with(LiveLayer.with_filter(live_filter()))
+        .with(MetricsLayer.with_filter(metrics_filter()));
+    tracing::subscriber::with_default(subscriber, || {
+        let _region = Segment::begin("rebuilding");
+        for _ in 0..3 {
+            tracing::info!(target: "salsa::function::execute", "reparse_expansion_(Id(1))");
+        }
+        // A phase of the display ends in the middle of the region.
+        LiveStatus::global().set_phase("one");
+        LiveStatus::global().set_phase("two");
+        tracing::info!(target: "salsa::function::execute", "reparse_expansion_(Id(2))");
+        tracing::info!(target: "salsa::function::execute", "another_query(Id(3))");
+    });
+    let root = tempfile::tempdir().expect("a directory");
+    let store = StoreLayout::from_root(root.path().to_path_buf(), "specimen".to_owned());
+    cordial::write_run_metrics(&store).expect("the metrics are written");
+    let metrics = cordial::read_run_metrics(&store);
+    let value = |name: &str| metrics.values().get(name).copied();
+    assert_eq!(value("segment_executed.rebuilding_reparse_expansion.executions"), Some(4), "{:?}", metrics.values().keys().collect::<Vec<_>>());
+    assert_eq!(value("segment_executed.rebuilding_another_query.executions"), Some(1));
+    assert_eq!(value("executed.reparse_expansion.executions"), Some(4), "the run's own totals, by query");
+}

@@ -30,7 +30,7 @@ impl SourceDatabase {
         // to find that nearly none read them: with the maps made, which is when it is known what changed, what they could not have reached
         // is shown valid.
         if self.restored {
-            self.certify_unchanged("the restore");
+            self.certify_unchanged("restore", "");
         }
         // The functions of each ordinary crate, by description, as the last run saved them. A crate
         // all of whose functions a description finds again is primed from them without asking
