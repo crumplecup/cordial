@@ -536,7 +536,9 @@ impl<'db> Present<'db> {
     #[instrument(level = "trace", skip(db, key))]
     pub(super) fn of_key(db: &'db dyn SemanticDatabase, key: super::item_key::ItemKey<'db>) -> Result<Self, Absent> {
         let function = super::item_key::function_of(db, key).ok_or(Absent::Unfound)?;
-        Self::declared(db, key, function)
+        // The description found this function in the files as they are now (what finds it runs again when they change), so it
+        // is written: asking the file would parse the expansion of every macro that made a function, in every process.
+        Self::declared(db, key, function, false)
     }
 
     /// `function`, when its description finds it again and the state in force declares it.
@@ -548,16 +550,19 @@ impl<'db> Present<'db> {
         if !super::item_key::finds(db, key, definition) {
             return Err(Absent::Unfound);
         }
-        Self::declared(db, key, function)
+        Self::declared(db, key, function, true)
     }
 
+    /// `function`, when the state in force declares it, and when it is written in its file if `look` is set: a function that
+    /// was held by its id may be one an edit removed, and one that a description just found is not.
     fn declared(
         db: &'db dyn SemanticDatabase,
         key: super::item_key::ItemKey<'db>,
         function: Function,
+        look: bool,
     ) -> Result<Self, Absent> {
         let root = db.root_database();
-        if !function.is_written(root) {
+        if look && !function.is_written(root) {
             return Err(Absent::Removed);
         }
         if !function.declaration(root).is_declared() {
