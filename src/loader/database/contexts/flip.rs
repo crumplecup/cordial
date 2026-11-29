@@ -343,7 +343,7 @@ impl SourceDatabase {
 
     /// What the writes cannot have reached is shown valid, without running a query, so that verification walks only what they could have:
     /// a flip wrote the cfg of every crate, and verification walked every memo that read any of it, to find that nearly none changed.
-    pub(super) fn certify_unchanged(&mut self, after: &str) {
+    pub(in crate::loader::database) fn certify_unchanged(&mut self, after: &str) {
         if !CERTIFY_FLIPS.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }

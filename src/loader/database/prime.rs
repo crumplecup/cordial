@@ -26,6 +26,12 @@ impl SourceDatabase {
             let _maps = crate::Segment::begin("definition_maps");
             self.build_definition_maps();
         }
+        // What a restored state holds is out of date by the writes the load made (the files that changed), and verification would walk all of it
+        // to find that nearly none read them: with the maps made, which is when it is known what changed, what they could not have reached
+        // is shown valid.
+        if self.restored {
+            self.certify_unchanged("the restore");
+        }
         // The functions of each ordinary crate, by description, as the last run saved them. A crate
         // all of whose functions a description finds again is primed from them without asking
         // rust-analyzer which functions it has; one that has some it does not is enumerated, and
