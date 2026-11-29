@@ -180,6 +180,7 @@ pub fn metrics_filter_with(steps: bool) -> Targets {
         .with_target("salsa::eviction", tracing::Level::DEBUG)
         .with_target("cordial::semantic::fallback", tracing::Level::INFO)
         .with_target("cordial::cache", tracing::Level::DEBUG)
+        .with_target("cordial::target_region", tracing::Level::INFO)
         .with_target("salsa::persistence", tracing::Level::DEBUG)
         .with_target("salsa::database", tracing::Level::DEBUG)
         .with_target("salsa::state_size", tracing::Level::DEBUG)

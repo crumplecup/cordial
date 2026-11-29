@@ -171,6 +171,19 @@ impl Drop for Segment {
             unchanged_top = %self.unchanged_top(),
             "a region of the run"
         );
+        // An outermost region, kept for the target it was for as well: the regions of a run are named by their label, and the projections
+        // of two targets are two numbers that the label alone adds up.
+        if !self.path.contains('/') {
+            tracing::info!(
+                target: "cordial::target_region",
+                label = %format!("{scope} {}", self.path),
+                micros = u64::try_from(self.started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                queries = live.executed().saturating_sub(self.executed),
+                verified_memos = verified.0.saturating_sub(self.verified.0),
+                verified_edges = verified.1.saturating_sub(self.verified.1),
+                "an outermost region of the run, for a target"
+            );
+        }
     }
 }
 

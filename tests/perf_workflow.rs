@@ -272,7 +272,7 @@ fn program_that_says(dir: &Path, error: Option<&str>) -> Result<std::path::PathB
         "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in --project) p=\"$2\"; shift 2;; --store-home) h=\"$2\"; shift 2;; *) shift;; esac; done\n\
          d=\"$h/$(basename \"$p\")\"; mkdir -p \"$d\"; sleep 0.1\n\
          echo '{\"last_run_timings\":[{\"stage\":\"phase\",\"id\":\"load_and_probe\",\"elapsed_nanos\":9000,\"invocations\":1}]}' > \"$d/ledger.json\"\n\
-         echo '{\"values\":{\"phase_time.loading.elapsed_ms\":1,\"phase_time.saving.elapsed_ms\":2,\"segment.projection_save.micros\":45000}}' > \"$d/metrics.json\"\n",
+         echo '{\"values\":{\"phase_time.loading.elapsed_ms\":1,\"phase_time.saving.elapsed_ms\":2,\"segment.projection_save.micros\":45000,\"target_region.ra_ap_hir_def_projection.micros\":26000}}' > \"$d/metrics.json\"\n",
     );
     if let Some(error) = error {
         script.push_str(&format!("echo '2026-11-29T00:00:00Z \u{1b}[31m ERROR\u{1b}[0m cordial::panic: {error}' >&2\n"));
@@ -307,6 +307,7 @@ fn the_phases_and_regions_a_run_says_are_stages_and_what_they_leave_is_named() -
     assert_eq!(stage("progress/loading"), Some(1_000_000));
     assert_eq!(stage("progress/saving"), Some(2_000_000));
     assert_eq!(stage("segment/projection_save"), Some(45_000_000));
+    assert_eq!(stage("target/ra_ap_hir_def_projection"), Some(26_000_000), "an outermost region is a stage for each target");
     let process = stage("process").expect("the process is a stage");
     let left = stage("accounting/unattributed").expect("what the phases leave is a stage");
     assert_eq!(left + 3_000_000, process, "the phases and what is left are the run");

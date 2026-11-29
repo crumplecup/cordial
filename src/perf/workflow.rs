@@ -94,7 +94,8 @@ impl StageSample {
 
 /// The stages a run's own events say, which the hook ledger does not: how long each phase of the progress display took
 /// (`progress/<phase>`, from `cordial::phase_time`, the phases one after the other), and each region of the run
-/// (`segment/<label>`, from `cordial::segment`, nested in one another, so they do not add up). What the phases do not
+/// (`segment/<label>`, from `cordial::segment`, nested in one another, so they do not add up; `target/<target>_<label>` for the outermost
+/// ones of each target, from `cordial::target_region`). What the phases do not
 /// account for is a stage of its own, `accounting/unattributed`, so that a record whose time cannot be explained says so
 /// and does not leave it to be read as a gap in a table.
 fn stages_of_metrics(metrics: &crate::RunMetrics, process_nanos: u64) -> BTreeMap<String, u64> {
@@ -113,6 +114,11 @@ fn stages_of_metrics(metrics: &crate::RunMetrics, process_nanos: u64) -> BTreeMa
             .and_then(|rest| rest.strip_suffix(".micros"))
         {
             stages.insert(format!("segment/{label}"), value.saturating_mul(1_000));
+        } else if let Some(label) = name
+            .strip_prefix("target_region.")
+            .and_then(|rest| rest.strip_suffix(".micros"))
+        {
+            stages.insert(format!("target/{label}"), value.saturating_mul(1_000));
         }
     }
     if in_phases > 0 {
