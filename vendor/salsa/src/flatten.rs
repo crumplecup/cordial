@@ -894,6 +894,24 @@ pub(crate) struct RestoredSet {
 }
 
 impl RestoredSet {
+    /// The edges of the set, each with its position in the list of edges its ingredient saved, which is shared by every set of the
+    /// ingredient: what a verdict on an edge can be kept under.
+    fn positioned(&self) -> impl Iterator<Item = (usize, QueryEdge)> + '_ {
+        self.runs.iter().flat_map(|(first, length)| {
+            let first = *first as usize;
+            self.universe[first..first + *length as usize]
+                .iter()
+                .copied()
+                .enumerate()
+                .map(move |(offset, edge)| (first + offset, edge))
+        })
+    }
+
+    /// Which list of edges the set is positions in, and how long it is.
+    fn universe(&self) -> (usize, usize) {
+        (Arc::as_ptr(&self.universe).cast::<()>() as usize, self.universe.len())
+    }
+
     /// The edges of the set.
     pub(crate) fn edges(&self) -> impl Iterator<Item = QueryEdge> + '_ {
         self.runs.iter().flat_map(|(first, length)| {
@@ -964,6 +982,10 @@ struct SetAnswers {
     revision: Option<crate::Revision>,
     /// For each set and revision a memo was verified at: the edge that changed after it, if one did.
     answers: FxHashMap<(u32, crate::Revision), Option<QueryEdge>>,
+    /// For each list of edges a set is positions in, and the revision a memo was verified at: which of its edges have been found
+    /// not to have changed after it. A set is a handful of runs of its ingredient's list, and its neighbours are runs of the same
+    /// list that mostly overlap it, so what one found of an edge is what the next is told of it.
+    known: FxHashMap<(usize, crate::Revision), Arc<[std::sync::atomic::AtomicU8]>>,
 }
 
 static SET_ANSWERS: std::sync::Mutex<Option<SetAnswers>> = std::sync::Mutex::new(None);
@@ -1055,19 +1077,45 @@ pub(crate) fn set_changed_after(
                 database,
                 revision: Some(revision),
                 answers: FxHashMap::default(),
+                known: FxHashMap::default(),
             };
         } else if let Some(answer) = answers.answers.get(&(number, since)) {
             return *answer;
         }
     }
     SET_COMPUTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let set = shared_set(number);
+    // What has been found of the edges of this set's list already, in this revision, for memos verified at `since`: held outside the
+    // lock, since verifying an edge can run a query that checks a set of its own.
+    let (list, length) = set.universe();
+    let known = {
+        let mut kept = SET_ANSWERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        kept.as_mut()
+            .filter(|answers| answers.database == database && answers.revision == Some(revision))
+            .map(|answers| {
+                Arc::clone(answers.known.entry((list, since)).or_insert_with(|| {
+                    (0..length).map(|_| std::sync::atomic::AtomicU8::new(0)).collect::<Vec<_>>().into()
+                }))
+            })
+    };
+    let unchanged_before = |position: usize| {
+        known.as_ref().is_some_and(|known| known[position].load(std::sync::atomic::Ordering::Relaxed) == 1)
+    };
+    let found_unchanged = |position: usize| {
+        if let Some(known) = known.as_ref() {
+            known[position].store(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    };
     let mut changed = None;
     // The queries first, then the rest: a tracked field is set when the query that made its struct
     // has run, and that query is among the edges. A set holds its edges in the order they were first
     // seen, which can put a field before the query that makes it, and a field read first says it
     // has not changed because its query has not yet run again.
     'passes: for queries in [true, false] {
-        for edge in shared_set(number).edges() {
+        for (position, edge) in set.positioned() {
+            if unchanged_before(position) {
+                continue;
+            }
             SET_MEMBERS_CHECKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if edge.is_watermark() {
                 if !queries && zalsa.last_changed_revision(WATERMARK_DURABILITY) > since {
@@ -1089,6 +1137,8 @@ pub(crate) fn set_changed_after(
                 changed = Some(edge);
                 break 'passes;
             }
+            // Looked at in the pass that is for it, and not found to have changed: the next set that has it is not asked again.
+            found_unchanged(position);
         }
     }
     let mut kept = SET_ANSWERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
