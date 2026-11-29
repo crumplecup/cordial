@@ -20,8 +20,10 @@ use sha2::{Digest, Sha256};
 use tracing::instrument;
 
 /// One entry in this many, by its key, ends a chunk: the chunks of an ingredient are this many
-/// entries on average.
-const KEY_MODULUS: u64 = 64;
+/// entries on average. Each chunk is a file that is hashed, probed for in two directories and made or linked, which cost about
+/// 1.6 ms a chunk on a cold save: at 64 an ingredient of entries of 50 bytes was chunks of 3 KB, 8,000 files and 21 s for 27 MB.
+/// At this many the same entries are chunks of about 50 KB, and a change moves one of those.
+const KEY_MODULUS: u64 = 1024;
 
 /// A chunk that has grown to this many bytes ends after the entry that grew it, however its keys
 /// hash: a few large entries are not one chunk with the rest.
@@ -132,6 +134,28 @@ pub struct ChunkDir {
     pub bytes_linked: u64,
     /// How many chunks an ingredient left to the last state, entry by entry, without encoding their entries.
     pub taken: u64,
+    /// Where the time of putting chunks in the state went, in microseconds: hashing a chunk, asking whether the state has it,
+    /// linking it from the state before, writing it, and linking the chunks of an ingredient left to the state before.
+    pub micros: ChunkMicros,
+}
+
+/// The time the chunks of a state took, by what was done with them.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ChunkMicros {
+    /// Hashing the bytes of chunks.
+    pub hashing: u64,
+    /// Asking whether this state, then the state before, has a chunk.
+    pub probing: u64,
+    /// Linking or copying a chunk from the state before.
+    pub linking: u64,
+    /// Writing a chunk that no state had.
+    pub writing: u64,
+    /// Linking the chunks of an ingredient that was left to the state before.
+    pub reusing: u64,
+}
+
+fn micros_since(started: std::time::Instant) -> u64 {
+    u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX)
 }
 
 impl ChunkDir {
@@ -149,6 +173,7 @@ impl ChunkDir {
             bytes_written: 0,
             bytes_linked: 0,
             taken: 0,
+            micros: ChunkMicros::default(),
         })
     }
 
@@ -175,6 +200,13 @@ impl ChunkDir {
     /// the state they were restored from has since been replaced by one without them.
     #[instrument(level = "trace", skip_all)]
     pub fn reuse(&mut self, chunks: &[ChunkEntry]) -> bool {
+        let started = std::time::Instant::now();
+        let all = self.reuse_chunks(chunks);
+        self.micros.reusing += micros_since(started);
+        all
+    }
+
+    fn reuse_chunks(&mut self, chunks: &[ChunkEntry]) -> bool {
         for chunk in chunks {
             let target = self.current.join(&chunk.hash);
             if target.exists() {
@@ -202,7 +234,9 @@ impl ChunkDir {
     fn store(&mut self, hash: &str, bytes: &[u8]) -> std::io::Result<()> {
         let target = self.current.join(hash);
         let length = bytes.len() as u64;
+        let probing = std::time::Instant::now();
         if target.exists() {
+            self.micros.probing += micros_since(probing);
             self.repeated += 1;
             return Ok(());
         }
@@ -211,16 +245,21 @@ impl ChunkDir {
             .into_iter()
             .flatten()
             .map(|directory| directory.join(hash))
-            .find(|before| {
-                before.is_file()
-                    && (std::fs::hard_link(before, &target).is_ok() || copy(before, &target))
-            });
-        if have.is_some() {
-            self.linked += 1;
-            self.bytes_linked += length;
-            return Ok(());
+            .find(|before| before.is_file());
+        self.micros.probing += micros_since(probing);
+        if let Some(before) = have {
+            let linking = std::time::Instant::now();
+            let linked = std::fs::hard_link(&before, &target).is_ok() || copy(&before, &target);
+            self.micros.linking += micros_since(linking);
+            if linked {
+                self.linked += 1;
+                self.bytes_linked += length;
+                return Ok(());
+            }
         }
+        let writing = std::time::Instant::now();
         std::fs::write(&target, bytes)?;
+        self.micros.writing += micros_since(writing);
         self.written += 1;
         self.bytes_written += length;
         Ok(())
@@ -443,7 +482,9 @@ impl MapChunks<'_> {
         if self.chunk.is_empty() {
             return Ok(());
         }
+        let hashing = std::time::Instant::now();
         let hash = hex(&Sha256::digest(&self.chunk));
+        self.store.micros.hashing += micros_since(hashing);
         self.store
             .store(&hash, &self.chunk)
             .map_err(|source| ChunkError::Store {

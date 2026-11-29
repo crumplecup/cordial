@@ -370,6 +370,11 @@ impl SavedState {
             chunk_bytes_written = chunks.bytes_written,
             chunk_bytes_linked = chunks.bytes_linked,
             chunks_taken = chunks.taken,
+            micros_hashing = chunks.micros.hashing,
+            micros_probing = chunks.micros.probing,
+            micros_linking = chunks.micros.linking,
+            micros_writing = chunks.micros.writing,
+            micros_reusing = chunks.micros.reusing,
             "the chunks of the saved state"
         );
         crate::host::event(format!(

@@ -62,10 +62,10 @@ fn what_the_last_state_had_is_linked_and_not_written() {
 fn a_change_moves_only_the_chunks_it_is_in() {
     let before = tempfile::tempdir().expect("a directory");
     let after = tempfile::tempdir().expect("a directory");
-    let mut changing = table(20_000);
+    let mut changing = table(100_000);
     let (first, written) = save(&changing, &before.path().join("none"), before.path());
     let chunks = written.written;
-    assert!(chunks >= 100, "{chunks} chunks to tell apart");
+    assert!(chunks >= 50, "{chunks} chunks to tell apart");
 
     // One value grows a great deal: where the chunks after it end does not depend on its size.
     changing.insert(12_345, "x".repeat(50_000));
@@ -78,6 +78,38 @@ fn a_change_moves_only_the_chunks_it_is_in() {
     assert!(differing <= 3, "{differing} chunks of {chunks} differ");
     assert_eq!(again.written as usize, differing);
     assert_eq!(read(after.path(), &second), changing);
+}
+
+/// What a cold save of `crate_modules_in_file` looked like: 511,506 entries of about 50 bytes, which cost 21 s. Each chunk is a file that is
+/// hashed, probed for in two directories and created, so what a save costs follows how many chunks it makes, and chunks of 3 KB made
+/// 8,000 of them for 27 MB. A chunk is at least this many bytes on average, whatever the entries in it are.
+const MEAN_CHUNK_BYTES_AT_LEAST: u64 = 32 * 1024;
+
+#[test]
+fn entries_of_a_few_bytes_are_not_a_file_for_every_few_of_them() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let small: BTreeMap<u64, Vec<u8>> = (0..200_000).map(|key| (key, vec![7; 36])).collect();
+    let mut chunks = ChunkDir::new(dir.path().join("none").join(CHUNKS), dir.path().join(CHUNKS))
+        .expect("a directory");
+    let saved = write_chunked(&small, &mut chunks, &[]).expect("a map is chunked");
+    let bytes: u64 = saved.chunks.iter().map(|chunk| chunk.bytes).sum();
+    let mean = bytes / saved.chunks.len() as u64;
+    assert!(
+        mean >= MEAN_CHUNK_BYTES_AT_LEAST,
+        "{} chunks of {bytes} bytes are {mean} bytes each, and each is a file made",
+        saved.chunks.len()
+    );
+}
+
+#[test]
+fn where_the_time_of_a_chunk_went_is_counted() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (_, chunks) = save(&table(5_000), &dir.path().join("none"), dir.path());
+    assert!(chunks.written > 0);
+    // A chunk that is written was hashed, probed for and written, and none of that is nothing to count.
+    let counted = chunks.micros;
+    assert!(counted.hashing + counted.probing + counted.writing > 0, "{counted:?}");
+    assert_eq!(counted.linking, 0, "nothing was linked");
 }
 
 #[test]
