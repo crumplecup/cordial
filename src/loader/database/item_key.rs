@@ -1060,7 +1060,9 @@ fn file_at(db: &RootDatabase, path: &PathText) -> Option<FileId> {
         .map(|(id, _)| id)
         .filter(|id| id.0 < ra_ap_ide_db::base_db::TOOL_SOURCE_ROOTS)
         .collect();
-    roots.sort_by_key(|id| id.0);
+    // The workspace's own roots first: a path in the workspace is found without a key for each library root.
+    let local = ra_ap_ide_db::base_db::LocalRoots::get(db).roots(db).clone();
+    roots.sort_by_key(|id| (!local.contains(id), id.0));
     roots.into_iter().find_map(|id| {
         let key = ra_ap_ide_db::base_db::RootPathKey::new(db, id.0, wanted.clone());
         ra_ap_ide_db::base_db::file_in_root(db, key)
