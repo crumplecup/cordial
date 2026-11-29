@@ -3,6 +3,60 @@
 Supersedes the status sections of `contexts-as-flips-handoff.md` (2026-11-25). Read `contexts-as-flips.md` for the plan and
 `CLAUDE.md` for the rules. This file is what a new agent needs to pick up the unfinished work without repeating this session.
 
+## Update (2026-11-29): 220 s to 60 s, what was fixed since, and what the logs say is left
+
+Same measurement (amenable, a comment appended to one file, restored run). Wall **60 s**; the phases of the run: setup 0.4 s, restore 10 s (decode 5.4 to 5.9 s), load and first maps 3.5 s,
+projection 41 s, the per-crate tail 4 to 7 s.
+
+| projection phase | s | notes |
+| --- | --- | --- |
+| evidence | 2.2 | 127 derive-generated functions of `amenable_time` do not round-trip through their description, so that one crate is enumerated |
+| ordinary + inventories | 2 | the ordinary build's own work is asked before the save, and a restored run does not execute it |
+| save | 5.3 | verify 1.1, write 4.2: encode 2.6 s of which `direct_facts` 1.8 s, flatten 2.1 s of which `direct_facts` 1.76 s |
+| contexts | 18.8 | flipped definition maps and the macro expansion under them |
+| leaves | 7.8 | |
+| finish flips | 3.5 | |
+
+**Fixed this session, with the run that showed each** (all committed, targeted tests green):
+
+1. *Source roots read as a whole* (9950de54, ffedb708). A dependency's generated `private.rs` changing build directory (`serde-bbbf…/out` to `serde-045d…/out`) rewrote one library root, and
+   every description lookup that had read any root (20.5k `resolved` memos) ran again. `file_in_root` and `path_in_root` (`ra_ap_base_db/src/root_lookups.rs`) ask a root one path or one file
+   at a time, so a lookup depends on its own answer. 20,505 stale `resolved` became 60; evidence 5.2 s to 2.3 s. `file_at` asks the workspace's own roots first, so a library root is not
+   given a key for each path (the first version interned 60,962 keys, 13 MB, and cost 0.7 s of restore).
+2. *Proc macro expansions kept in the saved state* (9dd77a03, `ra_ap_hir_expand/src/expansions.rs`). The cache was per process and empty at the start of every run. It is now a part of the saved
+   state (`expansions`), written at the save and again when the projection ends (the flips come after the save), and an entry is taken only for an input that is equal in the expander's
+   identity (dylib path, stamp, kind, name: the build of the dylib), the calling crate's environment and working directory, the tokens and the three site spans. Entries nothing asked for in
+   a run are dropped at its save. Server expansions in an edit run: 9,524 (8.05 s) to 4,598 (3.74 s). Lookups cost nothing (13.7k in 0.03 s); only misses do (0.85 ms each).
+   `tests/proc_macro_expansions.rs` proves each guard can fail (dylib, environment, directory, tokens, spans).
+3. *`Present::of_key` looked in the file to see the function is written* (ea4611d1). A description that has just found a function has found it in the files as they are, so the check was
+   parsing the expansion of every macro that made a function, in every process (41 queries a run in `saved_generated`'s unchanged restored run, limit 40).
+
+**What the remaining 4,598 proc macro misses are** (`cordial::proc_macro::miss=debug` says it, per miss): 2,880 have the same tokens and other site spans, 1,053 the same site spans and
+other tokens, 665 both seen separately, none a new input. The spans carry syntax contexts made from `MacroCallId`s that the flips create after the save; they are not saved, so an edit that
+interns any new id shifts their numbers. Taking those entries needs the cached output's site spans rewritten to the new ones, which is sound only if every span of the output with an old
+site's context is exactly one of the three site spans (a joined span keeps the context and not the range) and no input token equals a site span; otherwise it is a miss. About 2 to 3 s;
+not done.
+
+**The other categories of reuse** (the list from the 2026-11-28 discussion):
+
+- *Per-memo lazy decode.* Not started. The restore is 116 segments (357 MB, 7 M edges) with no large term: `MacroCallId` 0.9 s, `direct_facts` 1.25 s, `resolved` 1.1 s, `SyntaxContextImpl` 0.5 to 1.0 s, `expand_pure_macro_of` 0.4 s. It wants a profile inside the decode before a design.
+- *Flatten at save.* `direct_facts`: 20,552 memos, 20,534 clean, 19,932 reused from linked chunks, yet 137k sets are restored (0.47 s) and localized (0.48 s) to keep the set ids the linked chunks name. Skipping
+  them means keeping the universe's ids across saves without decoding it. About 1 s; a change to the vendored salsa.
+- *A base for registry dependencies.* Not started. It helps a first run, and the tests have no dependencies; amenable has 128 library crates.
+- *The results store key.* Does not apply: `results_digest` is for a run in processes, where any source edit should change it. The incremental path is the saved state and the per-crate IR key.
+- *Cached first state of a fixture.* Not done: a first run is part of what most of those tests assert, and a state cached by fixture text would stop them proving the cold run.
+- *Tests on the shared base.* `cordial::testing::state_with_base` is used by 12 `saved_contexts` tests (50 to 110 s down to 11 to 32 s), `restored_derive_evidence`, `saved_generated`, `saved_proc_macros`,
+  `macro_expansions`, `one_parse`, `context_parses`, `module_discovery`, `memory_pressure` and the `context_flips` tests that save and restore. A test that asserted `!restored` on its
+  first run asserts that the state directory does not exist instead (a run restored from the base is restored). Left cold on purpose: the slow-tier measurements of cold behaviour
+  (`cfg(not(feature = "quick"))` in `saved_contexts`), `saved_state`, `base_state`, `segments`, `saved_state_allocation` (they are about the cold run or the saved state itself). Not yet
+  routed: `edit_reuse`, `verify_before_save`, and the slow-tier `context_flips` tests, whose first-run assertions have not been read.
+- A failing `saved_generated` count now says which queries ran and what made them run again (`tests/support/stale_causes.rs`).
+
+**Log filter for the next look**: `RUST_LOG='warn,cordial=info,cordial::cache=debug,cordial::proc_macro=debug,salsa::stale=debug,salsa::persistence=debug,salsa::execution=info'`. Add
+`cordial::proc_macro::miss=debug` for why a lookup missed (it compares each miss with every entry: slow). `salsa::persistence=debug` gives one flatten event per ingredient
+(`micros_restored_sets`, `micros_flattening_memos`, `micros_localizing`) and `salsa::state_size=debug` the encode time of each ingredient. Keep the log of a run you compare against: the
+comparisons in this section that could not be made were of runs whose logs had been deleted.
+
 ## Update (2026-11-28): where an incremental run on amenable spent its time, and what was fixed
 
 Measured on amenable with a comment appended to one file (restored run, canonical saved state). The fixes and the findings, with the run that showed each.

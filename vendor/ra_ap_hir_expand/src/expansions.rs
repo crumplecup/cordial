@@ -133,6 +133,9 @@ impl ProcMacroExpansions {
                     known.expansion.clone()
                 })
         });
+        if found.is_none() && tracing::enabled!(target: "cordial::proc_macro::miss", tracing::Level::DEBUG) {
+            self.say_why_it_missed(input);
+        }
         tracing::debug!(
             target: "cordial::proc_macro",
             hit = found.is_some(),
@@ -141,6 +144,36 @@ impl ProcMacroExpansions {
             "a proc macro call is looked up"
         );
         found
+    }
+
+    /// Why no expansion was found for `input`: which part of it no entry of the same macro and crate has. Looks at every
+    /// entry, so it is asked only when it is turned on.
+    fn say_why_it_missed(&self, input: &ProcMacroInput<'_>) {
+        let Ok(held) = self.held.lock() else {
+            return;
+        };
+        let (mut same_tokens, mut same_sites, mut same_context, mut same_both) = (false, false, false, false);
+        for known in held.by_hash.values().flatten() {
+            let context = known.context.identity == input.identity
+                && known.context.cwd == input.cwd
+                && known.context.env == *input.env;
+            let tokens = known.arg == *input.arg && known.attr.as_ref() == input.attr;
+            let sites = known.sites == input.sites;
+            same_context |= context;
+            same_tokens |= context && tokens;
+            same_sites |= context && sites;
+            same_both |= context && tokens && sites;
+        }
+        tracing::debug!(
+            target: "cordial::proc_macro::miss",
+            same_context,
+            same_tokens_other_spans = same_tokens && !same_both,
+            same_spans_other_tokens = same_sites && !same_both,
+            other_in_both = !same_tokens && !same_sites,
+            site_ctx = ?input.sites.map(|site| site.ctx),
+            range = ?input.sites[0].range,
+            "a proc macro call found nothing, and why"
+        );
     }
 
     pub fn remember(&self, input: &ProcMacroInput<'_>, expansion: &ExpandResult<tt::TopSubtree>) {
