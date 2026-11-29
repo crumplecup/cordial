@@ -67,6 +67,15 @@ pub(in crate::loader::database) struct FlipSession {
     pub(super) run: Option<FlipRun>,
 }
 
+/// Whether a flip shows the memos it could not have reached valid without running a query (see `certify_unchanged`).
+static CERTIFY_FLIPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Turn the certification of flips on or off: on unless this says otherwise. A test of what it changes runs a project both ways, and a
+/// measurement of what it saves does.
+pub fn certify_flips(on: bool) {
+    CERTIFY_FLIPS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 impl SourceDatabase {
     /// Begin a flipped session over the crates the files in `paths` reach (and every crate cfg contexts are about, when
     /// contexts are copied and not flipped).
@@ -109,6 +118,19 @@ impl SourceDatabase {
             flipped = flipped as u64,
             "a context's cfg is written into the ordinary crates"
         );
+        drop(_write);
+        // First the definition maps of the crates written, which what is read of a flip is read through and which the pass reads by (the
+        // harvest would make them as its first reads do): the memos that read a map are shown unchanged only once it is known whether the
+        // map changed.
+        {
+            let _maps = crate::Segment::begin("maps");
+            ra_ap_hir::attach_db(&self.db, || {
+                for krate in &crates {
+                    let _ = ra_ap_hir_def::nameres::crate_def_map(&self.db, *krate);
+                }
+            });
+        }
+        self.certify_unchanged(&format!("{context}"));
         ContextCrates::in_place(context.clone(), crates)
     }
 
@@ -319,6 +341,26 @@ impl SourceDatabase {
         );
     }
 
+    /// What the writes cannot have reached is shown valid, without running a query, so that verification walks only what they could have:
+    /// a flip wrote the cfg of every crate, and verification walked every memo that read any of it, to find that nearly none changed.
+    pub(super) fn certify_unchanged(&mut self, after: &str) {
+        if !CERTIFY_FLIPS.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let _certify = crate::Segment::begin("certify");
+        let certified = salsa::Database::certify_unchanged_memos(&mut self.db);
+        tracing::info!(
+            target: "cordial::semantic::contexts",
+            after,
+            certified_memos = certified.certified,
+            certify_left_memos = certified.left,
+            certify_edges = certified.edges,
+            certify_micros = certified.micros,
+            certify_left_for = ?certified.left_for,
+            "the memos a flip could not have reached were shown valid without running a query"
+        );
+    }
+
     /// The contexts are all done: the ordinary cfg is written back, what the flips changed and what only they had
     /// is forgotten, and the maps are made again for what is verified next.
     #[instrument(level = "debug", skip(self, cfgs, run))]
@@ -329,6 +371,7 @@ impl SourceDatabase {
         self.forget_flipped(&only);
         self.forget_changed_since(run.start);
         self.settle_flipped_crates(cfgs);
+        self.certify_unchanged("the ordinary cfg is back");
         self.say_the_crates("restored", None);
         self.report_slots("flips finished");
     }

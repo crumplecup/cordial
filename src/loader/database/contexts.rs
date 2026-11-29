@@ -17,6 +17,7 @@
 //! accumulate.
 
 mod flip;
+pub use flip::certify_flips;
 mod flips;
 mod gates;
 #[cfg(feature = "tracing")]

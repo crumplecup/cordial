@@ -89,6 +89,7 @@ pub use options::{CfgPlanning, SemanticCargoOptions};
     feature = "antipatterns"
 ))]
 pub(super) use queries::SemanticDatabase;
+pub use contexts::certify_flips;
 pub use saved::SavedState;
 pub use session::SyncOutcome;
 pub use state_chunks::{
