@@ -715,6 +715,22 @@ where
         self.touched.touch();
         let data_raw = Self::data_raw(zalsa.table(), id);
 
+        // An id of an earlier generation of the slot (one a memo lists, or the saved state gave this identity) names a
+        // struct that is gone, and the slot holds another one now: what is made is a new struct, and the one in the slot is
+        // not touched. Without this, making again what a restored memo lists took over a live struct of another query.
+        // SAFETY: `generation` is atomic.
+        let slot_generation = unsafe { (*data_raw).generation.load(std::sync::atomic::Ordering::Acquire) };
+        if slot_generation != id.generation() {
+            ::tracing::debug!(
+                target: "salsa::create",
+                struct_kind = C::DEBUG_NAME,
+                id = id.as_bits(),
+                slot_generation,
+                "a tracked struct a memo lists is of an earlier generation of its slot, and is made again as a new one"
+            );
+            return Err(fields);
+        }
+
         // The protocol is:
         //
         // * When we begin updating, we store `None` in the `updated_at` field
@@ -921,6 +937,21 @@ where
 
         self.touched.touch();
         let data = Self::data_raw(zalsa.table(), id);
+
+        // An id of an earlier generation of the slot names a struct that is already gone, and the slot holds another one: it
+        // is not what is deleted.
+        // SAFETY: `generation` is atomic.
+        let slot_generation = unsafe { (*data).generation.load(std::sync::atomic::Ordering::Acquire) };
+        if slot_generation != id.generation() {
+            ::tracing::debug!(
+                target: "salsa::discard",
+                struct_kind = C::DEBUG_NAME,
+                id = id.as_bits(),
+                slot_generation,
+                "a tracked struct of an earlier generation of its slot is not deleted: the slot is another struct's"
+            );
+            return;
+        }
 
         // We want to set `updated_at` to `None`, signalling that other field values
         // cannot be read. The current value should be `Some(R0)` for some older revision.

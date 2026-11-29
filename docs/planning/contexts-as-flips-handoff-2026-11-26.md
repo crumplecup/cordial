@@ -3,6 +3,35 @@
 Supersedes the status sections of `contexts-as-flips-handoff.md` (2026-11-25). Read `contexts-as-flips.md` for the plan and
 `CLAUDE.md` for the rules. This file is what a new agent needs to pick up the unfinished work without repeating this session.
 
+## Update (2026-11-29, later): a restored run on cordial itself crashed in the leaves stage, and why
+
+`cordial open` on this repository, restored from the state a **completed** run saved and given an edit that changes tokens
+(a comment changes none, so the stored results are served and nothing is analysed), panicked in a `cordial-prime` worker:
+`salsa::dead_read`, `ModuleCellLt`, state `Deleted`, query `trait_impls_for_crate`. It happened on every such run (four times), and
+not on a run restored from the early save (which is why a run that crashed made the next one pass). The workflow record showed
+it only as an incremental state with 0 stages.
+
+**Cause** (read from `salsa::discard`, `salsa::slot` and `cordial::keyed` events, with a diagnostic that said whose map held the
+cell: `ra_ap_hir_def`'s, for a block module, deleted by `cordial`'s map). Two places in `tracked_struct.rs` took an id from a memo
+or from the saved state and used the **slot**, not the id's generation:
+
+- `update` (a query making a struct again) updated whatever was in the slot if it was not deleted, so an id a restored memo
+  listed (generation 0) took over a live struct of another query that had been made in the slot after it was freed
+  (generation 1). 766 such takeovers in one run, all `ModuleCellLt`: the flips free `cordial`'s cells, and the block maps of
+  `hir_def` made in the leaves stage take the slots.
+- `delete_entity` (a query no longer making a struct) deleted the slot's occupant for an id of an earlier generation, which is how
+  the struct the block map held ended up deleted by `cordial`'s map.
+
+Both now treat an id whose generation is not the slot's as a struct that is gone: a new one is made, and nothing is deleted. Test:
+`salsa_stale_ids` (the slot reused by another query's struct against a slot nobody took). With the change, a run restored from the
+state that crashed completes (exit 0), with 766 takeovers refused and no dead read. The deferral of `757f6134` (a struct read in
+the revision is deleted in a later one) is a different guard and stays.
+
+**What the workflow recipe lacked** (it was removed from `cordial.toml`): the log filter, a record that fails on a non-zero exit or
+an `ERROR` event instead of saving an incremental state with 0 stages, a correctness check against a cold run, and phase timings
+that add up to the wall time. A cold run on cordial was 539 s, 510 s of it `source_ir`, and the record cannot split that; read
+the phases from the log (`cordial::phase_queries`, `cordial::segment`, `cordial::hook_timing`) until the recipe does.
+
 ## Update (2026-11-29): 220 s to 60 s, what was fixed since, and what the logs say is left
 
 Same measurement (amenable, a comment appended to one file, restored run). Wall **60 s**; the phases of the run: setup 0.4 s, restore 10 s (decode 5.4 to 5.9 s), load and first maps 3.5 s,
