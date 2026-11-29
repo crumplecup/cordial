@@ -30,7 +30,7 @@ const KEY_MODULUS: u64 = 1024;
 const MAX_CHUNK_BYTES: usize = 1 << 20;
 
 /// How much of a chunk is buffered while it is read.
-const READ_BUFFER_BYTES: usize = 64 * 1024;
+const READ_BUFFER_BYTES: usize = 256 * 1024;
 
 /// The directory of the state that holds the chunks.
 pub const CHUNKS: &str = "chunks";
@@ -611,7 +611,7 @@ pub fn chunked_reader(
     dir: &Path,
     entries: u64,
     chunks: &[ChunkEntry],
-) -> Result<ChunkedReader, ChunkReadError> {
+) -> Result<std::io::BufReader<ChunkedReader>, ChunkReadError> {
     for chunk in chunks {
         let found = std::fs::metadata(dir.join(&chunk.hash))
             .map_err(|source| ChunkReadError::Unreadable {
@@ -627,15 +627,20 @@ pub fn chunked_reader(
             });
         }
     }
-    Ok(ChunkedReader {
-        header: std::io::Cursor::new(map_header(entries)),
-        remaining: chunks
-            .iter()
-            .rev()
-            .map(|chunk| dir.join(&chunk.hash))
-            .collect(),
-        open: None,
-    })
+    // A decoder asks for a few bytes at a time, hundreds of millions of times over a state: the reader behind it is asked for a buffer's
+    // worth, so what it does per call (the header, the open chunk, the next one) is done once per buffer and not once per field.
+    Ok(std::io::BufReader::with_capacity(
+        READ_BUFFER_BYTES,
+        ChunkedReader {
+            header: std::io::Cursor::new(map_header(entries)),
+            remaining: chunks
+                .iter()
+                .rev()
+                .map(|chunk| dir.join(&chunk.hash))
+                .collect(),
+            open: None,
+        },
+    ))
 }
 
 /// The bytes of an ingredient as one map, read from its chunks.
@@ -643,7 +648,7 @@ pub struct ChunkedReader {
     header: std::io::Cursor<Vec<u8>>,
     /// The chunks not yet opened, the next last.
     remaining: Vec<PathBuf>,
-    open: Option<std::io::BufReader<std::fs::File>>,
+    open: Option<std::fs::File>,
 }
 
 impl Read for ChunkedReader {
@@ -663,10 +668,7 @@ impl Read for ChunkedReader {
             let Some(next) = self.remaining.pop() else {
                 return Ok(0);
             };
-            self.open = Some(std::io::BufReader::with_capacity(
-                READ_BUFFER_BYTES,
-                std::fs::File::open(next)?,
-            ));
+            self.open = Some(std::fs::File::open(next)?);
         }
     }
 }
