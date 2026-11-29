@@ -210,6 +210,7 @@ impl SourceDatabase {
             let locator = super::super::external::Locator::new(&self.db, roots);
             // Each context is a new cfg, so none of the results are computed yet:
             // evaluate the leaf functions together, then read them below.
+            let finding = std::time::Instant::now();
             let mut definitions = Vec::new();
             for path in files {
                 let Some(file) = context.file_for(self.file_id(path)?) else {
@@ -226,7 +227,11 @@ impl SourceDatabase {
                         }),
                 );
             }
+            let finding = finding.elapsed();
+            let priming = std::time::Instant::now();
             self.prime_functions("leaf files", &definitions);
+            let priming = priming.elapsed();
+            let reading = std::time::Instant::now();
             for path in files {
                 let Some(file) = context.file_for(self.file_id(path)?) else {
                     continue;
@@ -269,6 +274,14 @@ impl SourceDatabase {
                     ));
                 }
             }
+            let micros = |time: std::time::Duration| u64::try_from(time.as_micros()).unwrap_or(u64::MAX);
+            tracing::info!(
+                target: "cordial::semantic::leaves",
+                definitions_micros = micros(finding),
+                prime_micros = micros(priming),
+                facts_micros = micros(reading.elapsed()),
+                "what reading the functions of a leaf context took: finding the definitions, asking for their evidence together, and reading it"
+            );
             Ok(())
         })
     }

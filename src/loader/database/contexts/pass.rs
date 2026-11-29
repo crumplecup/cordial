@@ -580,6 +580,8 @@ impl SourceDatabase {
             // How many functions each file has in this context, said once the file is done, so that two runs of a
             // crate can be told apart by file when their totals are not the same.
             let mut file_started: Option<(&std::path::Path, usize)> = None;
+            // Where the time of the files went, by what was done: the loop below does them for every function in turn.
+            let mut time = HarvestTime::default();
             let say_file = |started: Option<(&std::path::Path, usize)>, functions: usize| {
                 if let Some((path, at)) = started {
                     tracing::debug!(
@@ -600,15 +602,15 @@ impl SourceDatabase {
                 if files.unresolved.contains(path) {
                     self.record_context_attributes(path, file, context, files.nodes, graph)?;
                 }
-                let tree = sema.parse(sema.attach_first_edition(file));
+                let tree = time.of(Reading::Parse, || sema.parse(sema.attach_first_edition(file)));
                 for function in tree.syntax().descendants().filter_map(ast::Fn::cast) {
                     let range = function.syntax().text_range();
                     let Some(node) = files.nodes.get(path, range) else {
                         continue;
                     };
-                    let (definition, via_to_def) = match sema.to_def(&function) {
+                    let (definition, via_to_def) = match time.of(Reading::ToDef, || sema.to_def(&function)) {
                         Some(definition) => (definition, true),
-                        None => match expanded_definition(&sema, &function) {
+                        None => match time.of(Reading::ToDef, || expanded_definition(&sema, &function)) {
                             Some(definition) => (definition, false),
                             None => continue,
                         },
@@ -618,19 +620,21 @@ impl SourceDatabase {
                         types::identity(&self.db, definition.into()),
                         node,
                     );
-                    push_activity(graph, node, index)?;
+                    time.of(Reading::Graph, || push_activity(graph, node, index))?;
                     functions += 1;
-                    let ordinary = crate::IrView::semantic_function(graph, node)?;
+                    let ordinary = time.of(Reading::Compare, || crate::IrView::semantic_function(graph, node))?;
                     let new = ordinary.is_none();
                     if new {
                         new_here += 1;
-                        locator.record_trait_implementation(
-                            graph,
-                            types::identity(&self.db, definition.into()),
-                            node,
-                        )?;
+                        time.of(Reading::Graph, || {
+                            locator.record_trait_implementation(
+                                graph,
+                                types::identity(&self.db, definition.into()),
+                                node,
+                            )
+                        })?;
                     }
-                    let facts = evidence_of(&self.db, definition).as_ref();
+                    let facts = time.of(Reading::Evidence, || evidence_of(&self.db, definition).as_ref());
                     // The crates are the ordinary ones, so what is asked of them is the ordinary build's
                     // own answer when the cfg changed nothing it read: the facts are kept when they are
                     // not the ordinary ones.
@@ -642,8 +646,11 @@ impl SourceDatabase {
                         }
                         continue;
                     };
+                    let compared = std::time::Instant::now();
                     let here = super::super::queries::in_file(&self.db, definition, facts);
-                    if ordinary.as_ref() == Some(&here) {
+                    let same = ordinary.as_ref() == Some(&here);
+                    time.compare += compared.elapsed();
+                    if same {
                         continue;
                     }
                     if let Some(ordinary) = ordinary.as_ref() {
@@ -686,14 +693,17 @@ impl SourceDatabase {
                             calls.push((node, *target));
                         }
                     }
-                    push_facts(
-                        graph,
-                        node,
-                        SemanticContextFunction::new(context.clone(), facts),
-                    )?;
+                    time.of(Reading::Graph, || {
+                        push_facts(
+                            graph,
+                            node,
+                            SemanticContextFunction::new(context.clone(), facts),
+                        )
+                    })?;
                 }
             }
             say_file(file_started, functions);
+            let calling = std::time::Instant::now();
             tracing::info!(
                 target: "cordial::semantic::contexts",
                 %context,
@@ -703,6 +713,11 @@ impl SourceDatabase {
                 differing = ?differing,
                 differing_together = ?differing_together,
                 identity_changes = ?identity_changes,
+                parse_micros = micros(time.parse),
+                to_def_micros = micros(time.to_def),
+                evidence_micros = micros(time.evidence),
+                compare_micros = micros(time.compare),
+                graph_micros = micros(time.graph),
                 "the files of a flipped context"
             );
             let mut edges: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
@@ -729,9 +744,62 @@ impl SourceDatabase {
             for (caller, locations) in external {
                 push_external_calls(graph, caller, locations, context)?;
             }
+            tracing::info!(
+                target: "cordial::semantic::contexts",
+                %context,
+                calls_micros = micros(calling.elapsed()),
+                "the calls a flipped context's functions make were resolved and written"
+            );
             Ok(())
         })
     }
+}
+
+/// Where the time of reading the files of a context went, by what was done.
+#[derive(Default)]
+struct HarvestTime {
+    /// Parsing the files.
+    parse: std::time::Duration,
+    /// Finding the definition each function is.
+    to_def: std::time::Duration,
+    /// Asking for the evidence of each function.
+    evidence: std::time::Duration,
+    /// Comparing what a function says here with what the ordinary build said.
+    compare: std::time::Duration,
+    /// Writing the graph.
+    graph: std::time::Duration,
+}
+
+/// What the files of a context are being read for.
+#[derive(Clone, Copy)]
+enum Reading {
+    Parse,
+    ToDef,
+    Evidence,
+    Compare,
+    Graph,
+}
+
+impl HarvestTime {
+    /// Run `work`, adding what it took to the part it was for.
+    fn of<T>(&mut self, part: Reading, work: impl FnOnce() -> T) -> T {
+        let started = std::time::Instant::now();
+        let done = work();
+        let spent = started.elapsed();
+        match part {
+            Reading::Parse => self.parse += spent,
+            Reading::ToDef => self.to_def += spent,
+            Reading::Evidence => self.evidence += spent,
+            Reading::Compare => self.compare += spent,
+            Reading::Graph => self.graph += spent,
+        }
+        done
+    }
+}
+
+/// Microseconds, as an event field.
+fn micros(time: std::time::Duration) -> u64 {
+    u64::try_from(time.as_micros()).unwrap_or(u64::MAX)
 }
 
 /// The files of one projection, the graph node of each function in them, and the
