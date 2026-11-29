@@ -35,6 +35,8 @@ pub struct LiveStatus {
     phase_began: Mutex<Instant>,
     /// The queries executed since the phase began, by name.
     in_phase: Mutex<std::collections::HashMap<String, u64>>,
+    /// The queries executed since the run began, by name: what a run that let go of values asks for again is told by.
+    in_run: Mutex<std::collections::HashMap<String, u64>>,
     /// The memos deep-verified and the dependencies checked, as of the last phase's end.
     verified: Mutex<(u64, u64)>,
     /// The restored sets verified, checked and walked, as of the last phase's end.
@@ -54,6 +56,7 @@ impl LiveStatus {
             phase: Mutex::new(String::new()),
             phase_began: Mutex::new(Instant::now()),
             in_phase: Mutex::new(std::collections::HashMap::new()),
+            in_run: Mutex::new(std::collections::HashMap::new()),
             verified: Mutex::new((0, 0)),
             sets: Mutex::new((0, 0, 0)),
         })
@@ -208,6 +211,16 @@ impl LiveStatus {
             .unwrap_or(0)
     }
 
+    /// How many times the query `name` has been executed since the run began.
+    #[instrument(level = "trace", skip(self))]
+    pub fn executed_in_run(&self, name: &str) -> u64 {
+        self.in_run
+            .lock()
+            .ok()
+            .and_then(|names| names.get(name).copied())
+            .unwrap_or(0)
+    }
+
     /// What the run was last said to be doing.
     #[instrument(level = "trace", skip(self))]
     pub fn phase(&self) -> String {
@@ -253,6 +266,11 @@ impl LiveStatus {
         let before = self.executed.fetch_add(1, Ordering::Relaxed);
         if let Some(name) = message.split('(').next()
             && let Ok(mut names) = self.in_phase.lock()
+        {
+            *names.entry(name.to_owned()).or_default() += 1;
+        }
+        if let Some(name) = message.split('(').next()
+            && let Ok(mut names) = self.in_run.lock()
         {
             *names.entry(name.to_owned()).or_default() += 1;
         }

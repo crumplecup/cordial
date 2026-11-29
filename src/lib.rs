@@ -35,6 +35,7 @@ mod hooks;
 pub mod host;
 mod ir;
 mod isolation;
+mod eviction_demand;
 mod live_status;
 mod loader;
 mod memory_limit;
@@ -288,6 +289,7 @@ pub use etiquettes::framework_std::{AMENABLE_STD_ETIQUETTE, AmenableStdReporter}
 pub use etiquettes::quality_etiquettes;
 #[cfg(feature = "amenable_ext")]
 pub use etiquettes::{AMENABLE_EXT_JIFF_ETIQUETTE, ExtReporter};
+pub use eviction_demand::{EvictionDemand, let_go_in_order};
 pub use live_status::{LiveLayer, LiveStatus, live_filter};
 pub use segment::{ScopeGuard, Segment};
 pub use memory_limit::{
