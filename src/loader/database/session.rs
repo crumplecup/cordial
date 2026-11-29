@@ -68,7 +68,9 @@ impl SourceDatabase {
             .vfs
             .file_id(&vfs_path)
             .ok_or_else(|| CordialError::not_found(path))?;
-        self.db.set_file_text(file, text);
+        // At the durability of the file's root, as every write of a text is: what was made from it assumed no less.
+        let durability = ra_ap_ide_db::base_db::file_text_durability_of(&self.db, file);
+        self.db.set_file_text_with_durability(file, text, durability);
         Ok(self.db.file_text(file).text(&self.db).to_string())
     }
 

@@ -28,7 +28,7 @@ use std::{
 };
 
 pub use crate::{
-    change::FileChange,
+    change::{FileChange, file_text_durability_of},
     editioned_file_id::EditionedFileId,
     input::{
         BuiltCrateData, BuiltDependency, Crate, CrateBuilder, CrateBuilderId, CrateDataBuilder,

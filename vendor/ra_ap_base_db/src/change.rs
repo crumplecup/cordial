@@ -97,10 +97,24 @@ impl FileChange {
     }
 }
 
-fn source_root_durability(source_root: &SourceRoot) -> Durability {
-    if source_root.is_library { Durability::MEDIUM } else { Durability::LOW }
+/// The durability of a source root, and of which root a file is in.
+///
+/// Neither is the lowest. The lowest is the cfg of the crates of the project, which a cfg context writes for every flip, and what
+/// salsa verifies after a write is the memos that read an input of that durability or lower: with the text of the project's files
+/// at the lowest too, a flip made every memo of every local file out of date, the trees, id maps and macro arguments among them,
+/// none of which read a cfg. A file of the project is edited between runs, and written at its root's durability, as every write of
+/// a file's text must be (see [`file_text_durability_of`]): a write below what a memo was made at is not seen by it.
+fn source_root_durability(_source_root: &SourceRoot) -> Durability {
+    Durability::MEDIUM
 }
 
 fn file_text_durability(source_root: &SourceRoot) -> Durability {
-    if source_root.is_library { Durability::HIGH } else { Durability::LOW }
+    if source_root.is_library { Durability::HIGH } else { Durability::MEDIUM }
+}
+
+/// The durability the text of `file_id` has to be written at: its source root's. Every write of a file's text uses this one, or
+/// a higher durability, and never a lower one.
+pub fn file_text_durability_of(db: &dyn crate::SourceDatabase, file_id: vfs::FileId) -> Durability {
+    let root = db.source_root(db.file_source_root(file_id).source_root_id(db));
+    file_text_durability(&root.source_root(db))
 }
