@@ -3,6 +3,19 @@
 Supersedes the status sections of `contexts-as-flips-handoff.md` (2026-11-25). Read `contexts-as-flips.md` for the plan and
 `CLAUDE.md` for the rules. This file is what a new agent needs to pick up the unfinished work without repeating this session.
 
+## What to read in the next record, by change
+
+| Change | Read | Compare with |
+|---|---|---|
+| Chunk size (1024) | `cache.chunks.{chunks_written,chunks_linked,chunks_taken,chunk_bytes_*,micros_*}`, `segment.projection_save_write` | cold 57,435 files and 90.7 s; incremental 14.4 s |
+| Scaffolding only under pressure, least needed first | `segment_executed.<region> <query>.executions` for `parse_macro_expansion`, `ast_id_map`, `macro_arg`; `executed.*.executions`; `eviction.dropped_scaffolding`; peaks in `phase_queries.*.peak_kib` (memory is the price) | 474k dropped, about 492k rebuilt; contexts 61k/61k/25k, inventories 110k/110k/44k |
+| Restored sets checked by verdict | `phase_queries.*.set_members` and `set_checks` | 97.5 M members, 653k checks in the load |
+| Local file text `MEDIUM` | `segment.*.verified_{low,medium,high}`, `segment_verified.<region> <query>.{memos,edges}` | 141 M edges verified, leaves 76.7 M |
+| Certification | `semantic.contexts.<flip|ordinary_back|restore>.{certified_memos,certify_left_memos,certify_edges,certify_micros}`, `certify_left.<step> <query: blocker>.memos`, `segment.*certify*`, and the verified numbers above | the leaves and harvest verified 73.7 M and 6.4 M edges, 614k memos a flip |
+| Doc toolchain | `cache.units_fresh`, `cache.units_built`, `cache.cargo_doc_micros`, `cache.waited_ms` | warm 29.2 s |
+| Save loss | `persistence.*.{clean_memos,not_clean_in_memory,not_clean_other,planned_chunks,reused_chunks}` | 9,423 of 59,900 chunks taken |
+| Where the rest is | `semantic.contexts.{parse,to_def,evidence,compare,graph,calls}_micros`, `semantic.leaves.{definitions,prime,facts}_micros`, `load/*`, `setup/*`, `evidence/*`, `target/*` | unsplit regions |
+
 ## Update (2026-11-29, night): a flip no longer re-verifies the whole world (certification)
 
 **The problem, in one number.** After a flip, verification walked every memo that read any cfg, which is the function layer of the whole workspace:
