@@ -24,7 +24,7 @@ pub struct WorkflowRequest {
     /// Runs per state; the median is reported.
     #[getter(copy)]
     repeat: u32,
-    /// A file the incremental state edits (one comment line, restored after).
+    /// A file the incremental state edits (one public constant added, restored after).
     #[builder(default)]
     edit: Option<PathBuf>,
     /// Measure only the cold state, without warm runs or source edits.
@@ -83,12 +83,72 @@ impl StageSample {
                 .or_default() += 1;
             *counters.entry("invocations".to_owned()).or_default() += timing.invocations();
         }
+        stages.extend(stages_of_metrics(&metrics, process_nanos));
         Self {
             stages,
             counters,
             metrics,
         }
     }
+}
+
+/// The stages a run's own events say, which the hook ledger does not: how long each phase of the progress display took
+/// (`progress/<phase>`, from `cordial::phase_time`, the phases one after the other), and each region of the run
+/// (`segment/<label>`, from `cordial::segment`, nested in one another, so they do not add up). What the phases do not
+/// account for is a stage of its own, `accounting/unattributed`, so that a record whose time cannot be explained says so
+/// and does not leave it to be read as a gap in a table.
+fn stages_of_metrics(metrics: &crate::RunMetrics, process_nanos: u64) -> BTreeMap<String, u64> {
+    let mut stages = BTreeMap::new();
+    let mut in_phases = 0_u64;
+    for (name, value) in metrics.values() {
+        if let Some(phase) = name
+            .strip_prefix("phase_time.")
+            .and_then(|rest| rest.strip_suffix(".elapsed_ms"))
+        {
+            let nanos = value.saturating_mul(1_000_000);
+            in_phases = in_phases.saturating_add(nanos);
+            stages.insert(format!("progress/{phase}"), nanos);
+        } else if let Some(label) = name
+            .strip_prefix("segment.")
+            .and_then(|rest| rest.strip_suffix(".micros"))
+        {
+            stages.insert(format!("segment/{label}"), value.saturating_mul(1_000));
+        }
+    }
+    if in_phases > 0 {
+        stages.insert(
+            "accounting/unattributed".to_owned(),
+            process_nanos.saturating_sub(in_phases),
+        );
+    }
+    stages
+}
+
+/// The `ERROR` events a child's log holds, as the lines that say them: a run that logs one has not gone as it should
+/// whatever its exit status says, and a measurement of it is a measurement of something else.
+fn error_events(log: &str) -> Vec<String> {
+    log.lines()
+        .map(strip_escapes)
+        .filter(|line| line.split_whitespace().any(|word| word == "ERROR"))
+        .collect()
+}
+
+/// `line` without the colour escapes a log written to a file still has.
+fn strip_escapes(line: &str) -> String {
+    let mut plain = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            for skipped in chars.by_ref() {
+                if skipped.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            plain.push(c);
+        }
+    }
+    plain
 }
 
 /// Fold repeated samples into one timing per stage, and take the counters of
@@ -177,6 +237,13 @@ fn run_once(
             ..crate::profiling::Identity::default()
         },
     )?;
+    // What the child says at `ERROR` is kept, run by run, beside the profiles: a run that logs an error is not measured as if it
+    // had gone well, and the log says why.
+    let log_path = captures.root.join("logs").join(format!("{state}-{repeat}.log"));
+    if let Some(parent) = log_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let log = std::fs::File::create(&log_path)?;
     let mut command = Command::new(request.program());
     command
         .arg("--project")
@@ -186,7 +253,9 @@ fn run_once(
         .args(step.arguments())
         .env("CORDIAL_NO_PROGRESS", "1")
         .stdin(Stdio::null())
-        .stdout(Stdio::null());
+        .env("RUST_LOG", "error")
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(log));
     if let Some(limit) = request.memory_limit() {
         command.arg("--memory-limit").arg(limit.to_string());
     }
@@ -216,13 +285,28 @@ fn run_once(
     )?);
     let status = observed?;
     let process = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    let errors = error_events(&String::from_utf8_lossy(&std::fs::read(&log_path).unwrap_or_default()));
+    let said: String = errors.iter().take(3).map(|line| format!("\n  {}", line.trim())).collect();
     if !status.success() {
         return Err(CordialError::perf(
             root.to_path_buf(),
             format!(
-                "`cordial {}` exited with {:?}",
+                "`cordial {}` exited with {:?}; {} ERROR event(s) in {}{said}",
                 step.arguments().join(" "),
-                status.code()
+                status.code(),
+                errors.len(),
+                log_path.display()
+            ),
+        ));
+    }
+    if !errors.is_empty() {
+        return Err(CordialError::perf(
+            root.to_path_buf(),
+            format!(
+                "`cordial {}` exited cleanly but logged {} ERROR event(s), in {}{said}",
+                step.arguments().join(" "),
+                errors.len(),
+                log_path.display()
             ),
         ));
     }
@@ -265,13 +349,15 @@ fn edited_run(
     sample
 }
 
-/// Append one comment line to `file` and return the original bytes to restore.
+/// Append a public constant to `file` and return the original bytes to restore. A comment would change no token of the
+/// file, and a run that finds none changed serves what it stored and analyses nothing; a constant nothing reads changes the
+/// file's item tree and what is read of the crate, and needs nothing else to change.
 #[instrument(level = "debug", skip(file), err(level = "warn"))]
 #[hotpath::measure]
 fn edit_file(file: &Path, round: u32) -> CordialResult<Vec<u8>> {
     let original = std::fs::read(file)?;
     let mut edited = original.clone();
-    edited.extend_from_slice(format!("\n// cordial perf edit {round}\n").as_bytes());
+    edited.extend_from_slice(format!("\npub const CORDIAL_PERF_EDIT: u32 = {round};\n").as_bytes());
     std::fs::write(file, edited)?;
     Ok(original)
 }

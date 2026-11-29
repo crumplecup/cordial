@@ -31,6 +31,8 @@ pub struct LiveStatus {
     executed: AtomicU64,
     latest: Mutex<String>,
     phase: Mutex<String>,
+    /// When the current phase began.
+    phase_began: Mutex<Instant>,
     /// The queries executed since the phase began, by name.
     in_phase: Mutex<std::collections::HashMap<String, u64>>,
     /// The memos deep-verified and the dependencies checked, as of the last phase's end.
@@ -50,6 +52,7 @@ impl LiveStatus {
             executed: AtomicU64::new(0),
             latest: Mutex::new(String::new()),
             phase: Mutex::new(String::new()),
+            phase_began: Mutex::new(Instant::now()),
             in_phase: Mutex::new(std::collections::HashMap::new()),
             verified: Mutex::new((0, 0)),
             sets: Mutex::new((0, 0, 0)),
@@ -67,7 +70,28 @@ impl LiveStatus {
         }
         let ended = std::mem::replace(&mut *current, phase.to_owned());
         drop(current);
+        let began = self
+            .phase_began
+            .lock()
+            .map_or_else(|_| Instant::now(), |mut began| std::mem::replace(&mut *began, Instant::now()));
+        Self::report_time(&ended, began.elapsed());
         self.report_phase(&ended);
+    }
+
+    /// Say how long the phase that ended took, as an event whose number a run's metrics add up by the phase's name. The
+    /// progress display words a phase with what it is working on ("Analysing cfg context 3 (0 queued): +feature=..."), so
+    /// the name is what comes before the first `(` or `:`, and the contexts of a run are one phase. What came before the
+    /// first phase is named, so that the phases and what is left add up to the run.
+    #[instrument(level = "trace")]
+    fn report_time(ended: &str, elapsed: std::time::Duration) {
+        let name = ended.split(['(', ':']).next().unwrap_or_default().trim();
+        let name = if name.is_empty() { "Before the first phase" } else { name };
+        tracing::info!(
+            target: "cordial::phase_time",
+            phase = name,
+            elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            "a phase of the run ended"
+        );
     }
 
     /// Say which queries the phase that ended executed, most first: where a run's time went,

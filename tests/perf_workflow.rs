@@ -17,7 +17,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 dir="$home/$(basename "$project")"
-if grep -q "perf edit" "$project/edited.rs"; then load=3000
+if grep -q CORDIAL_PERF_EDIT "$project/edited.rs"; then load=3000
 elif [ -f "$dir/ledger.json" ]; then load=1000
 else load=9000; fi
 mkdir -p "$dir"
@@ -208,7 +208,7 @@ fn a_failing_command_is_an_error_and_still_restores_the_edit() -> Result<()> {
     let program = scratch.path().join("fail");
     // Succeeds until the edit is in place, then fails: the error comes mid-edit.
     let script = "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in --project) p=\"$2\"; shift 2;; *) shift;; esac; done\n\
-                  if grep -q \"perf edit\" \"$p/edited.rs\"; then exit 3; fi\n";
+                  if grep -q CORDIAL_PERF_EDIT \"$p/edited.rs\"; then exit 3; fi\n";
     fs::write(&program, script).into_diagnostic()?;
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).into_diagnostic()?;
     let request = WorkflowRequestBuilder::default()
@@ -261,5 +261,75 @@ fn a_run_that_did_not_rewrite_the_ledger_does_not_borrow_the_last_runs_stages() 
     );
     assert!(has(1, "process"));
     assert_eq!(records[1].counters().get("pipeline_ran"), Some(&0));
+    Ok(())
+}
+
+/// A program that says what a run says of itself, in the store the run wrote: a ledger and the metrics file, with the phases
+/// and the region the progress display and the segments say, and optionally something at `ERROR` on its standard error.
+fn program_that_says(dir: &Path, error: Option<&str>) -> Result<std::path::PathBuf> {
+    let program = dir.join("says");
+    let mut script = String::from(
+        "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in --project) p=\"$2\"; shift 2;; --store-home) h=\"$2\"; shift 2;; *) shift;; esac; done\n\
+         d=\"$h/$(basename \"$p\")\"; mkdir -p \"$d\"; sleep 0.1\n\
+         echo '{\"last_run_timings\":[{\"stage\":\"phase\",\"id\":\"load_and_probe\",\"elapsed_nanos\":9000,\"invocations\":1}]}' > \"$d/ledger.json\"\n\
+         echo '{\"values\":{\"phase_time.loading.elapsed_ms\":1,\"phase_time.saving.elapsed_ms\":2,\"segment.projection_save.micros\":45000}}' > \"$d/metrics.json\"\n",
+    );
+    if let Some(error) = error {
+        script.push_str(&format!("echo '2026-11-29T00:00:00Z \u{1b}[31m ERROR\u{1b}[0m cordial::panic: {error}' >&2\n"));
+    }
+    fs::write(&program, script).into_diagnostic()?;
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).into_diagnostic()?;
+    Ok(program)
+}
+
+#[test]
+fn the_phases_and_regions_a_run_says_are_stages_and_what_they_leave_is_named() -> Result<()> {
+    cordial::init_tracing();
+    let scratch = tempfile::tempdir().into_diagnostic()?;
+    let project = scratch.path().join("example");
+    fs::create_dir_all(&project).into_diagnostic()?;
+    let request = WorkflowRequestBuilder::default()
+        .name("example")
+        .program(program_that_says(scratch.path(), None)?)
+        .repeat(1u32)
+        .cold_only(true)
+        .build()
+        .into_diagnostic()?;
+    let records =
+        measure_workflow(&project, &scratch.path().join("work"), &request).into_diagnostic()?;
+    let stage = |name: &str| {
+        records[0]
+            .stages()
+            .iter()
+            .find(|stage| stage.name() == name)
+            .map(|stage| stage.time().median())
+    };
+    assert_eq!(stage("progress/loading"), Some(1_000_000));
+    assert_eq!(stage("progress/saving"), Some(2_000_000));
+    assert_eq!(stage("segment/projection_save"), Some(45_000_000));
+    let process = stage("process").expect("the process is a stage");
+    let left = stage("accounting/unattributed").expect("what the phases leave is a stage");
+    assert_eq!(left + 3_000_000, process, "the phases and what is left are the run");
+    Ok(())
+}
+
+#[test]
+fn a_run_that_logs_an_error_is_not_measured_even_when_it_exits_cleanly() -> Result<()> {
+    cordial::init_tracing();
+    let scratch = tempfile::tempdir().into_diagnostic()?;
+    let project = scratch.path().join("example");
+    fs::create_dir_all(&project).into_diagnostic()?;
+    let request = WorkflowRequestBuilder::default()
+        .name("example")
+        .program(program_that_says(scratch.path(), Some("a worker panicked"))?)
+        .repeat(1u32)
+        .cold_only(true)
+        .build()
+        .into_diagnostic()?;
+    let failure = measure_workflow(&project, &scratch.path().join("work"), &request)
+        .expect_err("a run that logged an error failed");
+    let said = failure.to_string();
+    assert!(said.contains("logged 1 ERROR event"), "{said}");
+    assert!(said.contains("a worker panicked"), "the error is in the message: {said}");
     Ok(())
 }

@@ -170,8 +170,8 @@ here should replace the ad hoc numbers used there.
   whole pipeline against the project with an isolated work store under
   `{store}/perf/work`: **cold** (`open` on an empty store), **warm** (`submit
   --tier build` straight after) and, when `[perf.workflows.<name>] edit = "<file>"` is set, **incremental** (one
-  comment line appended to that file, then `submit --tier build`; the file is
-  restored afterwards even on failure). `open` reuses a list while the tree
+  public constant, `CORDIAL_PERF_EDIT`, appended to that file, then `submit --tier build`; a comment would change no token
+  and the run would serve what it stored; the file is restored afterwards even on failure). `open` reuses a list while the tree
   looks unchanged, so only `submit` is guaranteed to run the pipeline. A run
   that did not rewrite the ledger keeps only its process time and records
   `pipeline_ran = 0`, never the previous run's stages.

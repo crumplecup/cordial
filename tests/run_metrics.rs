@@ -297,3 +297,34 @@ mod execution_time {
         );
     }
 }
+
+#[test]
+fn how_long_each_phase_of_the_progress_display_took_is_a_number_the_record_can_add_up() {
+    let subscriber =
+        tracing_subscriber::registry().with(MetricsLayer.with_filter(metrics_filter()));
+    tracing::subscriber::with_default(subscriber, || {
+        let status = cordial::LiveStatus::global();
+        status.set_phase("Loading the workspace into rust-analyzer");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        // The display says what a phase is working on after its name: the contexts of a run are one phase.
+        status.set_phase("Analysing cfg context 3 (0 queued): +feature=\"a\"");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        status.set_phase("Analysing cfg context 4 (1 queued): +feature=\"b\"");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        // What ends the run ends the phase it is in.
+        status.set_phase("");
+    });
+    let root = tempfile::tempdir().expect("a directory");
+    let store = StoreLayout::from_root(root.path().to_path_buf(), "specimen".to_owned());
+    cordial::write_run_metrics(&store).expect("the metrics are written");
+    let metrics = cordial::read_run_metrics(&store);
+    let value = |name: &str| metrics.values().get(name).copied();
+    assert!(
+        value("phase_time.loading_the_workspace_into_rust_analyzer.elapsed_ms").is_some_and(|ms| ms >= 30),
+        "{:?}",
+        metrics.values().keys().collect::<Vec<_>>()
+    );
+    assert_eq!(value("phase_time.analysing_cfg_context.events"), Some(2));
+    assert!(value("phase_time.analysing_cfg_context.elapsed_ms").is_some_and(|ms| ms >= 20));
+    assert_eq!(value("phase_time.before_the_first_phase.events"), Some(1), "what came before the first phase is named");
+}

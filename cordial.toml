@@ -30,6 +30,12 @@ filter = "binary(context_flips)"
 [perf.tests.all]
 filter = "all()"
 
+# Cordial on cordial: `cordial perf workflow cordial` runs the pipeline cold, warm, and after one public constant is added
+# to the file below (then removed). A comment would change no token, and a run that finds none changed serves what it
+# stored and analyses nothing. The run fails when its log holds an ERROR event, and says where each phase and region went.
+[perf.workflows.cordial]
+edit = "src/perf/spread.rs"
+
 [perf.tests.verus]
 filter = "binary(verus_ir) | binary(panics_verus) | binary(verus_identity) | binary(proof_patterns_etiquette) | binary(verus_warnings_etiquette)"
 

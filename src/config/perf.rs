@@ -15,7 +15,7 @@ pub struct PerfTestSet {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, derive_getters::Getters)]
 pub struct PerfWorkflow {
     /// A file, relative to the project, that the incremental state edits with
-    /// one comment line and restores. Without it only cold and warm are measured.
+    /// one public constant and restores. Without it only cold and warm are measured.
     #[serde(default)]
     edit: Option<std::path::PathBuf>,
 }

@@ -296,6 +296,8 @@ pub(super) fn run_session(
         ledger.record_last_run_timings(timings.clone().into_vec(), run_started.elapsed());
         ledger.write(&store)?;
         crate::storage::record_store(&store);
+        // The phase the run is in ends here, so that the phases add up to the run and what it spent after them is the rest.
+        crate::LiveStatus::global().set_phase("");
         crate::run_metrics::write(&store)?;
         crate::perf::runlog::record(
             &store,
