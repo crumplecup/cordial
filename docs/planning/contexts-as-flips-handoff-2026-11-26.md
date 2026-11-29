@@ -28,6 +28,16 @@ slot's reuse ignored, sets ignored, the watermark ignored, everything certified)
 `update_shallow` and cannot be seen in the harness. `tests/flip_certification.rs` does the same on cordial itself (gated items, a macro, a derive; cold, restored, restored after an
 edit; certified or not): the same analysis, and it also fails for the unsound variant.
 
+**Also certified: the restore.** `prime_function_evidence` certifies once the definition maps are made in a restored run (`tests/restore_scaling.rs`: after one file is edited a
+restored run verified 43 memos more for each unrelated file, and none now). It is behind the same switch, so `flip_certification` covers it.
+
+**Settled on the way, with no change to make.** (a) `salsa_stale_ids`: the takeover test fails without the generation guard (the free-slot test passes either way, as it should).
+(b) Output validation by a certified memo is `specify` only (neither cordial nor the vendored rust-analyzer uses it, and tracked structs are not validated outputs in this
+salsa), copied from the shallow path. (c) The save: `tests/restore_save.rs` shows a chunk is lost only for a memo in it that changed, so the 84% re-encoded in the real run is
+volume, changed memos times chunk size (about 1,000 entries now, 64 before): read `persistence.*.not_clean_in_memory` in the record, and if it is large, make the chunks of
+volatile ingredients smaller. (d) `direct_facts` flattens 6 s at 90% of its chunks reused because every save rebuilds the set table (restore 1.4 s, localize 1.5 s) that the
+reused chunks' set numbers refer to: keeping the old table and appending new sets would spare it, and is a change of numbering, not started.
+
 **What to know.**
 
 - The pass costs about 1.2 µs a memo (`a_pass_over_many_memos_costs_little_for_each`, which bounds it at 2 µs): about 1.2 s for a million memos, twice a flip. It was 1.6 µs
