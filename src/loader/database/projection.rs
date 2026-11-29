@@ -248,6 +248,7 @@ impl SourceDatabase {
         if !self.unit_is_done("contexts") {
             let _contexts = crate::Segment::begin("contexts");
             self.project_contexts(paths, outline.functions(), graph, session.as_mut())?;
+            let _store = crate::Segment::begin("store");
             self.stage_done(graph, None, "contexts");
         }
         crate::process_memory::log("cfg contexts done");
@@ -259,6 +260,7 @@ impl SourceDatabase {
                 {
                     let _leaves = crate::Segment::begin("leaves");
                     self.project_leaves(graph, session.as_mut())?;
+                    let _store = crate::Segment::begin("store");
                     self.stage_done(graph, None, "leaves");
                 }
                 leaves_read = true;
@@ -269,14 +271,22 @@ impl SourceDatabase {
             }
             if !self.unit_is_done("tracing-inventories") {
                 let _inventories = crate::Segment::begin("inventories");
-                self.prime_tracing_inventories(outline);
-                self.project_tracing_inventories(outline, graph)?;
+                {
+                    let _prime = crate::Segment::begin("prime");
+                    self.prime_tracing_inventories(outline);
+                }
+                {
+                    let _project = crate::Segment::begin("project");
+                    self.project_tracing_inventories(outline, graph)?;
+                }
+                let _store = crate::Segment::begin("store");
                 self.stage_done(graph, None, "tracing-inventories");
             }
             crate::process_memory::log("tracing inventories done");
             if !leaves_read && !self.unit_is_done("leaves") {
                 let _leaves = crate::Segment::begin("leaves");
                 self.project_leaves(graph, None)?;
+                let _store = crate::Segment::begin("store");
                 self.stage_done(graph, None, "leaves");
             }
             crate::process_memory::log("leaf functions done");
