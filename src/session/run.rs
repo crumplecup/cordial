@@ -113,6 +113,8 @@ pub(super) fn run_session(
     let setup = session
         .progress()
         .spinner("Preparing cordial run".to_string());
+    let setup_region = crate::Segment::begin("setup");
+    let selecting = crate::Segment::begin("etiquettes");
     let available = resolved_etiquettes(
         session.registered_plugins(),
         session.registered_etiquettes(),
@@ -121,6 +123,7 @@ pub(super) fn run_session(
     );
     let config = crate::load_session_config(session);
     let selection = TierSelection::resolve(&available, &config, filter.tiers())?;
+    drop(selecting);
     let skipped_tiers: Vec<String> = available
         .iter()
         .filter(|etiquette| config.etiquette_may_run(etiquette.configuration_key()))
@@ -146,12 +149,14 @@ pub(super) fn run_session(
         return Ok(empty_outcome());
     }
 
+    let discovering = crate::Segment::begin("crate_targets");
     let targets = crate::targets::discover_run_crate_targets(
         session.registered_plugins(),
         session.project_root(),
         session,
         filter,
     )?;
+    drop(discovering);
     if targets.is_empty() {
         setup.finish("No matching crates".to_string());
         return Ok(empty_outcome());
@@ -163,6 +168,7 @@ pub(super) fn run_session(
     let assessors = dedupe_assessors(&etiquettes);
     let workspace_assessors = dedupe_workspace_assessors(&etiquettes);
     let reporters = dedupe_reporters(&etiquettes);
+    drop(setup_region);
     setup.finish(format!(
         "Running {} etiquette(s) on {} crate(s)",
         etiquettes.len(),
