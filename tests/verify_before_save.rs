@@ -1,7 +1,7 @@
-//! What verifying the persisted memos before a save has to run again. A memo is saved as valid
-//! now, so the memos the cfg contexts left behind are walked once more. Nothing they read has
-//! changed, so nothing should run again: before the keys the per-file queries are made with were
-//! immortal, every context's input writes aged them out and the save ran the queries again.
+//! What verifying the persisted memos before a save has to run again. A memo is saved as valid now, so the ones that are out of date
+//! are walked once more; nothing they read has changed, so nothing should run again. The state is saved from the ordinary build,
+//! before the cfg contexts flip it, so every memo is current and there is nothing to walk: before the keys the per-file queries are
+//! made with were immortal, and when a save came after the flips, every context's input writes aged them out and it ran them again.
 
 use cordial::{
     CfgPlanning, CrateTarget, LiveLayer, MetricsLayer, SavedState, SemanticCargoOptions,
@@ -223,6 +223,8 @@ fn fixture(contexts: usize, setup: Setup) -> Result<tempfile::TempDir> {
 /// What the verification before the save did, and what there was to verify.
 struct Verified {
     memos: u64,
+    /// What verifying said of the persisted memos, in words.
+    outcome: String,
     queries: u64,
     top: String,
     analysed: u64,
@@ -282,6 +284,21 @@ fn verification_seen(contexts: usize, setup: Setup, writes: &Writes) -> Result<V
                 .map(str::to_owned)
         })
         .collect();
+    let summed = |field: &str| -> u64 {
+        metrics
+            .values()
+            .iter()
+            .filter(|(name, _)| name.starts_with("persistence.") && name.ends_with(field))
+            .map(|(_, count)| *count)
+            .sum()
+    };
+    let outcome = format!(
+        "{} memos persisted, {} already current, {} unchanged after walking, {} run again",
+        summed(".memos"),
+        summed(".already_current"),
+        summed(".unchanged_after_walking"),
+        summed(".changed_and_run_again")
+    );
     let top = metrics
         .notes()
         .get("cache.verified.top")
@@ -291,6 +308,7 @@ fn verification_seen(contexts: usize, setup: Setup, writes: &Writes) -> Result<V
         memos: value("cache.verified.memos"),
         queries: value("cache.verified.queries"),
         top,
+        outcome,
         analysed: value("milestones.cfg_context_entered.events"),
         kinds,
     })
@@ -353,7 +371,18 @@ fn verifying_a_workspace_with_everything_makes_no_functions_evidence_again() -> 
             .any(|name| name.starts_with("exec expand_proc_macro")),
         "a procedural macro was expanded, or this audits nothing"
     );
-    assert!(verified.memos > 0, "something was there to verify");
+    // The state is saved from the ordinary build, before the contexts flip it (see `project_selection`), so every persisted memo is
+    // current when the save verifies them, and verifying runs nothing: where a save that came after the flips found the file and
+    // crate lists they changed and put back to make again. That the contexts were analysed (after the save) and that the memos
+    // are there keeps this from being a run that did nothing.
+    assert_eq!(verified.analysed, CONTEXTS as u64, "every context was analysed, or this audits a run that did not flip");
+    assert_eq!(
+        verified.queries, 0,
+        "verifying the persisted memos before the save ran queries again: [{}]; {}; written and out of date: {:?}",
+        verified.top,
+        verified.outcome,
+        writes.0.lock().expect("a lock")
+    );
     for kind in AUDITED {
         assert!(
             verified.kinds.contains(*kind),
