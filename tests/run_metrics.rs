@@ -328,3 +328,25 @@ fn how_long_each_phase_of_the_progress_display_took_is_a_number_the_record_can_a
     assert!(value("phase_time.analysing_cfg_context.elapsed_ms").is_some_and(|ms| ms >= 20));
     assert_eq!(value("phase_time.before_the_first_phase.events"), Some(1), "what came before the first phase is named");
 }
+
+/// What a run needed again of the scaffolding it let go of is kept in the store with its metrics, and the next run, which keeps its
+/// metrics in the same place, starts from it: its first pressure has something to choose by.
+#[test]
+fn what_a_run_needed_again_of_what_it_let_go_of_is_kept_for_the_next_run() {
+    let root = tempfile::tempdir().expect("a directory");
+    let store = StoreLayout::from_root(root.path().to_path_buf(), "specimen".to_owned());
+    std::fs::create_dir_all(store.root()).expect("a store");
+    std::fs::write(store.root().join("eviction_demand.json"), r#"{"HirFileId::ast_id_map_": 97}"#).expect("a file");
+
+    cordial::keep_run_metrics_at(&store);
+    {
+        let mut demand = cordial::EvictionDemand::global().lock().expect("the ledger");
+        assert_eq!(demand.needed_again("HirFileId::ast_id_map_", 0), Some(97), "the last run's figure stands before this run lets go");
+        demand.let_go("EditionedFileId::parse_", 10, 0);
+    }
+    cordial::write_run_metrics(&store).expect("the metrics are written");
+    let kept: std::collections::HashMap<String, u64> =
+        serde_json::from_slice(&std::fs::read(store.root().join("eviction_demand.json")).expect("the file")).expect("json");
+    assert_eq!(kept.get("HirFileId::ast_id_map_"), Some(&97), "what this run did not let go of keeps what was known");
+    assert_eq!(kept.get("EditionedFileId::parse_"), Some(&0), "and what it did, and did not need again, is said");
+}

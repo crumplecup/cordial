@@ -83,3 +83,37 @@ fn values_are_let_go_of_in_order_only_until_the_pressure_is_relieved() {
     assert_eq!(*dropped.borrow(), ["tree", "spans"], "the two that bring it under the line, and no more");
     assert_eq!(total, 20);
 }
+
+#[test]
+fn what_the_last_run_needed_again_stands_for_a_kind_this_run_has_not_yet_let_go_of() {
+    let mut demand = EvictionDemand::default();
+    let counts: HashMap<&'static str, u64> = HashMap::new();
+    demand.remember(HashMap::from([("expansion".to_owned(), 100), ("tree".to_owned(), 5)]));
+    assert_eq!(demand.needed_again("tree", 0), Some(5), "the last run's figure");
+    assert_eq!(demand.needed_again("spans", 0), None, "the last run knew nothing of it");
+    assert_eq!(
+        demand.order(&KINDS, executed(&counts)),
+        ["tree", "expansion", "ids", "spans"],
+        "the tree was little needed, and the expansions were all needed, like what is not known"
+    );
+    // This run lets go of the trees and needs 80% of them again: what it saw is what stands.
+    demand.let_go("tree", 100, 0);
+    assert_eq!(demand.needed_again("tree", 80), Some(80));
+}
+
+#[test]
+fn the_need_a_run_saw_is_kept_for_the_next_and_a_missing_or_damaged_file_is_no_history() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("eviction_demand.json");
+    assert!(EvictionDemand::read_history(&path).is_empty(), "no file, no history");
+    std::fs::write(&path, "not json").expect("a file");
+    assert!(EvictionDemand::read_history(&path).is_empty(), "a damaged file is no history");
+
+    let mut demand = EvictionDemand::default();
+    demand.let_go("tree", 100, 0);
+    demand.let_go("ids", 50, 0);
+    let counts: HashMap<&'static str, u64> = HashMap::from([("tree", 30), ("ids", 50)]);
+    demand.write_history(&path, executed(&counts)).expect("the file is written");
+    let read = EvictionDemand::read_history(&path);
+    assert_eq!(read, HashMap::from([("tree".to_owned(), 30), ("ids".to_owned(), 100)]));
+}

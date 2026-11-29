@@ -93,6 +93,22 @@ static KEPT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new(
 #[instrument(level = "debug", skip(store))]
 pub fn keep_at(store: &StoreLayout) {
     let _ = KEPT.set(store.root().join(FILE));
+    // What the run before needed again of what it let go of stands for what this run has not yet let go of.
+    if let Ok(mut demand) = crate::EvictionDemand::global().lock() {
+        demand.remember(crate::EvictionDemand::read_history(&store.root().join(DEMAND_FILE)));
+    }
+}
+
+/// Where what a run needed again of what it let go of is kept, beside the run's metrics.
+const DEMAND_FILE: &str = "eviction_demand.json";
+
+/// Keep what this run needed again of what it let go of, for the next run to start from.
+fn keep_demand(root: &std::path::Path) {
+    if let Ok(demand) = crate::EvictionDemand::global().lock() {
+        let _ = demand.write_history(&root.join(DEMAND_FILE), |kind| {
+            crate::LiveStatus::global().executed_in_run(kind)
+        });
+    }
 }
 
 /// Write what the run has said where [`keep_at`] said, with why it was ended and what it was
@@ -109,6 +125,9 @@ pub fn write_ended(why: &str, during: &str) {
         .insert("run.ended.during".to_owned(), during.to_owned());
     if let Ok(bytes) = serde_json::to_vec_pretty(&metrics) {
         let _ = std::fs::write(path, bytes);
+    }
+    if let Some(root) = path.parent() {
+        keep_demand(root);
     }
 }
 
@@ -337,6 +356,7 @@ pub fn write(store: &StoreLayout) -> CordialResult<()> {
         store.root().join(FILE),
         serde_json::to_vec_pretty(&metrics)?,
     )?;
+    keep_demand(store.root());
     Ok(())
 }
 

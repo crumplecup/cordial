@@ -49,9 +49,6 @@ const SCAFFOLDING: [&str; 5] = [
     "real_span_map",
 ];
 
-/// What this run has needed again of the scaffolding it let go of.
-static DEMAND: std::sync::Mutex<crate::EvictionDemand> = std::sync::Mutex::new(crate::EvictionDemand::new());
-
 /// How many persisted queries had executed at the last chunk boundary, and how many chunks have
 /// computed something.
 static LAST_EXECUTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -392,7 +389,7 @@ impl SourceDatabase {
         let started = std::time::Instant::now();
         let status = crate::LiveStatus::global();
         // The kinds the run has needed again the least go first, and it stops once it is no longer short of memory.
-        let order = DEMAND
+        let order = crate::EvictionDemand::global()
             .lock()
             .map(|demand| demand.order(&SCAFFOLDING, |kind| status.executed_in_run(kind)))
             .unwrap_or_else(|_| SCAFFOLDING.to_vec());
@@ -405,7 +402,7 @@ impl SourceDatabase {
                     held_of_kind += held;
                 });
                 let executed = status.executed_in_run(kind);
-                let needed_again = DEMAND.lock().ok().and_then(|mut demand| {
+                let needed_again = crate::EvictionDemand::global().lock().ok().and_then(|mut demand| {
                     let before = demand.needed_again(kind, executed);
                     if let Some(name) = SCAFFOLDING.iter().find(|name| **name == kind) {
                         demand.let_go(name, held_of_kind, executed);

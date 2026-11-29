@@ -5,7 +5,7 @@
 //! rebuilt as many times as it was let go of is needed again every time, and a kind never rebuilt is not. A kind the run has not yet
 //! let go of is taken to be needed until it is seen not to be.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// What a run has seen of one kind of value it let go of.
 #[derive(Debug, Default, Clone, Copy)]
@@ -22,13 +22,15 @@ struct Seen {
 #[derive(Debug, Default)]
 pub struct EvictionDemand {
     kinds: BTreeMap<&'static str, Seen>,
+    /// What the run before needed again of each kind, in per cent: what stands for a kind this run has not let go of.
+    before: BTreeMap<String, u64>,
 }
 
 impl EvictionDemand {
     /// A ledger with nothing in it, for a static.
     #[must_use]
     pub const fn new() -> Self {
-        Self { kinds: BTreeMap::new() }
+        Self { kinds: BTreeMap::new(), before: BTreeMap::new() }
     }
 
     /// Say that `values` of `kind` were let go of when the run had made `executed_now` executions of its query.
@@ -45,9 +47,47 @@ impl EvictionDemand {
     /// which count what ran for the first time as well as what was rebuilt, are the most that was. `None` if none was let go of.
     #[must_use]
     pub fn needed_again(&self, kind: &str, executed_now: u64) -> Option<u64> {
-        let seen = self.kinds.get(kind).filter(|seen| seen.dropped > 0)?;
+        let Some(seen) = self.kinds.get(kind).filter(|seen| seen.dropped > 0) else {
+            return self.before.get(kind).copied();
+        };
         let rebuilt = seen.rebuilt + executed_now.saturating_sub(seen.executed_at_drop);
         Some((rebuilt.saturating_mul(100) / seen.dropped).min(100))
+    }
+
+    /// Say what the run before needed again of each kind, in per cent.
+    pub fn remember(&mut self, before: HashMap<String, u64>) {
+        self.before = before.into_iter().collect();
+    }
+
+    /// What a run before kept of what it needed again of each kind: none if there is no file, or it is not what was written.
+    #[must_use]
+    pub fn read_history(path: &std::path::Path) -> HashMap<String, u64> {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    /// Keep what this run needed again of each kind it let go of, for the next, as of `executed` executions of each query.
+    ///
+    /// # Errors
+    ///
+    /// Says why the file could not be written.
+    pub fn write_history(&self, path: &std::path::Path, executed: impl Fn(&str) -> u64) -> std::io::Result<()> {
+        // What the run before knew of a kind this run did not let go of is kept, and what this run saw replaces it.
+        let mut kept: BTreeMap<String, u64> = self.before.clone();
+        for kind in self.kinds.keys() {
+            if let Some(percent) = self.needed_again(kind, executed(kind)) {
+                kept.insert((*kind).to_owned(), percent);
+            }
+        }
+        std::fs::write(path, serde_json::to_string(&kept)?)
+    }
+
+    /// The ledger of this process's run.
+    pub fn global() -> &'static std::sync::Mutex<Self> {
+        static DEMAND: std::sync::Mutex<EvictionDemand> = std::sync::Mutex::new(EvictionDemand::new());
+        &DEMAND
     }
 
     /// `kinds` in the order to let go of them: the least needed again first, a kind not yet let go of as if it were all needed, and
