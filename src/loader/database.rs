@@ -94,7 +94,7 @@ pub use saved::SavedState;
 pub use session::SyncOutcome;
 pub use state_chunks::{
     CHUNKS, ChunkDir, ChunkEntry, ChunkError, ChunkReadError, Chunked, ChunkedReader,
-    chunked_reader, write_chunked,
+    Prefetch, PrefetchReport, chunked_reader, take_file_wait_micros, write_chunked,
 };
 /// Where the loader says what it is doing, for the frontend's progress display.
 #[derive(Clone)]

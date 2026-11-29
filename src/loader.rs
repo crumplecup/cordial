@@ -8,7 +8,7 @@ mod native_syntax;
 pub use database::{
     CHUNKS, CfgPlanning, ChunkDir, ChunkEntry, ChunkError, ChunkReadError, Chunked, ChunkedReader,
     ContextCrates, Reporter, SavedState, SemanticCargoOptions, SourceDatabase, SyncOutcome,
-    certify_flips, chunked_reader, write_chunked,
+    certify_flips, chunked_reader, write_chunked, Prefetch, PrefetchReport, take_file_wait_micros,
 };
 #[cfg(any(
     feature = "tracing",

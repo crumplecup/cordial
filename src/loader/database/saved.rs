@@ -600,6 +600,8 @@ impl SavedState {
         }
         let mut bytes = 0_u64;
         let chunk_dir = dir.join(super::state_chunks::CHUNKS);
+        // The disk is asked for every file of the state at once, and not for each when the decoder gets to it.
+        let prefetch = super::state_chunks::Prefetch::start(&chunk_dir, manifest.iter().flat_map(|entry| entry.chunks.iter()));
         for entry in &manifest {
             let segment_started = std::time::Instant::now();
             let reader =
@@ -619,9 +621,18 @@ impl SavedState {
                 index = entry.index,
                 bytes = entry.bytes(),
                 micros = u64::try_from(segment_started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                file_wait_micros = super::state_chunks::take_file_wait_micros(),
                 "restored a segment"
             );
         }
+        let prefetched = prefetch.finish();
+        tracing::debug!(
+            target: "cordial::cache",
+            prefetched_files = prefetched.files,
+            prefetched_bytes = prefetched.bytes,
+            prefetch_micros = prefetched.micros,
+            "the files of the state were read ahead of the decoder"
+        );
         let canonical = header.is_canonical();
         target.finish_segments(header);
         tracing::debug!(

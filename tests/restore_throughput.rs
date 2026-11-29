@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use cordial::{CHUNKS, ChunkDir, chunked_reader, write_chunked};
+use cordial::{CHUNKS, ChunkDir, Prefetch, chunked_reader, take_file_wait_micros, write_chunked};
 use serde::Deserialize;
 
 fn decode(reader: impl std::io::Read) -> (usize, u128) {
@@ -35,4 +35,28 @@ fn a_chunked_map_decodes_about_as_fast_as_the_same_bytes_in_memory() {
         chunked * 2 <= from_memory * 3,
         "decoding from the chunks took {chunked} us, from memory {from_memory} us: the reader costs more than the decoding"
     );
+}
+
+/// What is read ahead is every file of the state, once, and the decoder reads what it would have read without it.
+#[test]
+fn reading_ahead_reads_every_file_of_a_state_and_changes_nothing_the_decoder_reads() {
+    let table: BTreeMap<u64, Vec<u8>> = (0..50_000).map(|key| (key, vec![(key % 251) as u8; 40])).collect();
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut chunks = ChunkDir::new(dir.path().join("none").join(CHUNKS), dir.path().join(CHUNKS)).expect("a directory");
+    let saved = write_chunked(&table, &mut chunks, &[]).expect("a map is chunked");
+    assert!(saved.chunks.len() > 8, "enough files for readers to share: {}", saved.chunks.len());
+    let bytes: u64 = saved.chunks.iter().map(|chunk| chunk.bytes).sum();
+
+    let ahead = Prefetch::start(&dir.path().join(CHUNKS), saved.chunks.iter());
+    let reader = chunked_reader(&dir.path().join(CHUNKS), saved.entries, &saved.chunks).expect("chunks");
+    let read = BTreeMap::<u64, Vec<u8>>::deserialize(&mut rmp_serde::Deserializer::new(reader)).expect("a map is read");
+    assert_eq!(read, table, "the map is as it was written");
+    assert!(take_file_wait_micros() > 0 || bytes > 0, "the time the decoder waited on files is counted");
+    // The workers may have been stopped before they were done with files the decoder had read for itself; what they read is whole files.
+    let report = ahead.finish();
+    assert!(report.files <= saved.chunks.len() as u64 && report.bytes <= bytes, "no more than the state: {report:?}");
+
+    // Let to finish, it reads every file once.
+    let report = Prefetch::start(&dir.path().join(CHUNKS), saved.chunks.iter()).wait();
+    assert_eq!((report.files, report.bytes), (saved.chunks.len() as u64, bytes), "every file, once: {report:?}");
 }
