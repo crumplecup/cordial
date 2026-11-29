@@ -3,6 +3,53 @@
 Supersedes the status sections of `contexts-as-flips-handoff.md` (2026-11-25). Read `contexts-as-flips.md` for the plan and
 `CLAUDE.md` for the rules. This file is what a new agent needs to pick up the unfinished work without repeating this session.
 
+## Update (2026-11-29, evening): where the time goes on cordial itself, what was found, and what is left
+
+The recipe (`cordial perf workflow cordial`, records `1795941254-fa64e972-workflow-cordial-*`) gave cold 460.6 s, warm 38.7 s and
+incremental (a `pub const` added) 231.4 s. The cost does not depend on what changed, which is the finding that matters: the contexts
+phase is 148 s cold and 135 s incremental, and the save, the load and the contexts do work in proportion to the whole workspace.
+
+**Found, with the evidence in the record, and fixed (each has a test that was red first, unless noted):**
+
+- *Chunks of the saved state* (77eb6303). A cold save wrote 57,435 chunk files in 90 s (1.6 ms each). `crate_modules_in_file`
+  (511,506 entries of 50 bytes, 21 s) and `keyed` (662,553, 17.7 s) were chunks of 3 KB, one file each, and flattening their
+  dependencies was 0.17 s of the 24 s. `KEY_MODULUS` 64 to 1024. The chunk event now says hashing, probing, linking, writing and
+  reusing (`cache.chunks.micros_*`). The saving this buys is not measured.
+- *Scaffolding let go of at a share of the budget* (55d47cc8, bce35b7d, 749841a7). The default dropped trees, expansions, id maps and macro
+  arguments at 30% of the budget (6.2 GB of 20.9 GB), which cordial always holds: 473,980 values dropped in an incremental run, and the
+  contexts, inventories and leaves stages executed about 492,000 of those three kinds of query again (`segment.*.top`). Now they go only
+  under pressure, one kind at a time, the least needed again first (`EvictionDemand`, kept in `eviction_demand.json` beside the metrics so the
+  next run's first pressure has history), and it stops when the pressure is relieved. `--memory-parsimony` and `memory_parsimony` are gone.
+- *Overlapping restored sets* (7ee42490). The incremental load checked 97.5 M members of 653k set checks, from a universe of 374,060 edges:
+  each distinct set walked every member again. A verdict per edge for the revision, in a table by position in the ingredient's list.
+  `salsa_overlapping_sets`: 60 sets of 161 edges, 19,440 member checks to 1,740.
+- *`cargo doc` of the warm run* (8edbbbfc). The warm run waited 29,232 ms for it (`cache.waited_ms`); in the other states it was hidden
+  behind minutes of analysis. Fresh, it takes 0.26 s. Running it through rustup's `cargo` and then the toolchain's own (or the reverse)
+  rebuilt nine units (40 s) each time, because `RUSTUP_TOOLCHAIN` being set or not is part of what cargo remembers: the scan now names the
+  toolchain itself. **Not shown to be what the warm run waited for**: the recipe's three runs share one environment. The record now says
+  `cache.units_fresh` and `cache.units_built`.
+- *Not a cause* (`salsa_chunked_functions`): reading a restored memo does not spoil its chunk. Nine chunks of ten were markers with every
+  memo read and one run again.
+
+**Measure added, not yet read in a record:** the evidence region (124 s cold, one region) is now `definition_maps`, `find_functions`,
+`prime_described` and `prime_enumerated`; the setup (14.3 s cold) is `setup/etiquettes` and `setup/crate_targets`.
+
+**Open, in the order the numbers put them:**
+
+1. *Every flip is a revision, and every revision re-verifies what the stage reads.* The incremental projection verified 141 M edges:
+   leaves 76.7 M (73.7 M in `leaf_read`), evidence 34 M, inventories 18.4 M, contexts 7.5 M. 348 flips (`new_revision=348`) each write the
+   local crates' `cfg_options` at `Durability::LOW` (`flip.rs`, `write_cfg`), so each stage that reads after one walks about 212k edges again
+   (73.7 M / 348). The restored sets now cost little to check; the memos made in this process have their edges in lists, not sets, and each
+   is walked per revision. An idea, not tried: verify by what changed (the few inputs written in the revision) against what a memo reaches,
+   and not by walking what it reads.
+2. The contexts phase executed 1.37 M queries restored, against 0.76 M for the whole cold contexts phase. The scaffolding rebuilds are most of
+   it; what is left is not split.
+3. Cold: the evidence region (now split), the 14.3 s setup (now split), `analysing ra_ap_hir_def` 26 s, and the save, which has not been
+   measured since the chunks changed.
+4. `direct_facts` is flattened at 6 s incremental even though 90% of its chunks are reused: 1.4 s restoring sets and 1.46 s localizing.
+
+**Do not run the recipe again until the list above is worked through** (Erik, 2026-11-29): demonstrate each in a test first.
+
 ## Update (2026-11-29, later): a restored run on cordial itself crashed in the leaves stage, and why
 
 `cordial open` on this repository, restored from the state a **completed** run saved and given an edit that changes tokens
