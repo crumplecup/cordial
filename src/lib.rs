@@ -125,7 +125,7 @@ pub use etiquettes::derives::{
 };
 #[cfg(feature = "doc_warnings")]
 pub use etiquettes::doc_warnings::{
-    DOC_WARNINGS_ETIQUETTE, DocWarningRecord, DocWarningRuleId, parse_doc_compiler_output,
+    DOC_WARNINGS_ETIQUETTE, DocWarningRecord, DocWarningRuleId, cargo_doc_units, doc_toolchain, parse_doc_compiler_output,
     scan_crate_doc_warnings,
 };
 #[cfg(feature = "error_chain")]

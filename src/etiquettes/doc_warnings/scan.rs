@@ -328,6 +328,53 @@ fn which_cargo() -> Option<PathBuf> {
     None
 }
 
+/// How many units `cargo doc` found fresh and how many it built, from its JSON messages: a run that finds all of them fresh takes
+/// a fraction of a second, and one that builds a few takes a minute.
+#[must_use]
+pub fn cargo_doc_units(output: &str) -> (u64, u64) {
+    let (mut fresh, mut built) = (0, 0);
+    for line in output.lines() {
+        if !line.contains("\"reason\":\"compiler-artifact\"") {
+            continue;
+        }
+        if line.contains("\"fresh\":true") {
+            fresh += 1;
+        } else if line.contains("\"fresh\":false") {
+            built += 1;
+        }
+    }
+    (fresh, built)
+}
+
+/// The toolchain `cargo doc` runs under, named the same whoever started the run. What cargo remembers of a build depends on whether
+/// `RUSTUP_TOOLCHAIN` is set: rustup's `cargo` sets it and the toolchain's own does not, so a run started one way and then another
+/// built nine units again each time. A cargo in a toolchain's directory names that toolchain; rustup's proxy runs the one the
+/// variable (`launched_with`) names, else the active one (`active`); another cargo has none to name.
+#[must_use]
+pub fn doc_toolchain(
+    cargo: &Path,
+    launched_with: Option<&str>,
+    active: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    let components: Vec<_> = cargo.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
+    if let Some(at) = components.iter().position(|part| part == "toolchains")
+        && let Some(name) = components.get(at + 1)
+    {
+        return Some(name.clone());
+    }
+    let proxy = cargo.parent().is_some_and(|dir| dir.ends_with(".cargo/bin"));
+    if !proxy {
+        return None;
+    }
+    launched_with.map(str::to_owned).or_else(active)
+}
+
+/// The toolchain rustup says is active where `directory` is.
+fn active_toolchain(directory: &Path) -> Option<String> {
+    let output = Command::new("rustup").current_dir(directory).args(["show", "active-toolchain"]).output().ok()?;
+    String::from_utf8_lossy(&output.stdout).split_whitespace().next().map(str::to_owned)
+}
+
 #[instrument(level = "info", skip(policy), fields(crate_name = crate_name), err(level = "warn"))]
 #[hotpath::measure]
 fn run_cargo_doc(
@@ -356,7 +403,21 @@ fn run_cargo_doc(
     if policy.document_private_items() {
         command.arg("--document-private-items");
     }
+    let launched_with = std::env::var("RUSTUP_TOOLCHAIN").ok();
+    if let Some(toolchain) = doc_toolchain(cargo, launched_with.as_deref(), || active_toolchain(crate_root)) {
+        command.env("RUSTUP_TOOLCHAIN", toolchain);
+    }
+    let started = std::time::Instant::now();
     let output = command.output()?;
+    let (fresh, built) = cargo_doc_units(&String::from_utf8_lossy(&output.stdout));
+    tracing::info!(
+        target: "cordial::cache",
+        crate_name,
+        units_fresh = fresh,
+        units_built = built,
+        cargo_doc_micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+        "cargo doc: the units it found fresh and the units it built"
+    );
     let mut text = String::new();
     text.push_str(&String::from_utf8_lossy(&output.stdout));
     if !output.stderr.is_empty() {

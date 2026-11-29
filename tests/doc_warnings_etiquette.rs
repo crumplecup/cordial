@@ -310,3 +310,37 @@ fn the_doc_build_does_not_use_the_projects_target_directory() -> miette::Result<
     );
     Ok(())
 }
+
+/// A warm run of cordial waited 29,232 ms for `cargo doc`, which takes 0.26 s when every unit is fresh and 40 to 70 s when a handful
+/// are not. The run says which it was: how many units cargo found fresh and how many it built.
+#[test]
+fn cargo_doc_says_how_many_units_it_found_fresh_and_how_many_it_built() {
+    let output = [
+        r#"{"reason":"compiler-artifact","package_id":"a 1.0","fresh":true}"#,
+        r#"{"reason":"compiler-artifact","package_id":"b 1.0","fresh":false}"#,
+        r#"{"reason":"compiler-artifact","package_id":"c 1.0","fresh":true}"#,
+        r#"{"reason":"build-script-executed","package_id":"b 1.0"}"#,
+        "   Compiling b v1.0.0",
+        r#"{"reason":"compiler-message","message":{"rendered":"x"}}"#,
+    ]
+    .join("\n");
+    assert_eq!(cordial::cargo_doc_units(&output), (2, 1));
+    assert_eq!(cordial::cargo_doc_units(""), (0, 0));
+}
+
+/// What cargo remembers of its build depends on `RUSTUP_TOOLCHAIN` being set or not: run through rustup's `cargo` it is set, and from the
+/// toolchain's own it is not, and each rebuilt nine units (40 s) for the other. The run says which toolchain it is, whoever started it.
+#[test]
+fn the_toolchain_cargo_doc_runs_under_does_not_depend_on_who_started_the_run() {
+    let proxy = std::path::Path::new("/home/someone/.cargo/bin/cargo");
+    let own = std::path::Path::new("/home/someone/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo");
+    let active = || Some("stable-x86_64-unknown-linux-gnu".to_owned());
+    // The toolchain's own cargo names it in its path, with or without the variable.
+    assert_eq!(cordial::doc_toolchain(own, None, active).as_deref(), Some("stable-x86_64-unknown-linux-gnu"));
+    assert_eq!(cordial::doc_toolchain(own, Some("nightly"), active).as_deref(), Some("stable-x86_64-unknown-linux-gnu"));
+    // Rustup's proxy runs the toolchain the variable names, and else the one that is active.
+    assert_eq!(cordial::doc_toolchain(proxy, Some("nightly"), active).as_deref(), Some("nightly"));
+    assert_eq!(cordial::doc_toolchain(proxy, None, active).as_deref(), Some("stable-x86_64-unknown-linux-gnu"));
+    // A cargo that is not rustup's has no toolchain to name.
+    assert_eq!(cordial::doc_toolchain(std::path::Path::new("/usr/bin/cargo"), None, || None), None);
+}
