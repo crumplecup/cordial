@@ -37,6 +37,9 @@ pub struct CertifyReport {
     pub memos: u64,
     /// How many were already verified in the current revision.
     pub already_current: u64,
+    /// How many no input of their durability has changed since they were verified: valid as a shallow verification finds them, and
+    /// neither read nor marked here. What a write of a low durability costs the rest of the world is this, and nothing more.
+    pub valid_by_durability: u64,
     /// How many were shown valid, and marked verified.
     pub certified: u64,
     /// How many could not be shown valid, and are left to verification.
@@ -176,13 +179,14 @@ pub(crate) unsafe fn certify(zalsa: &Zalsa, db: RawDatabase<'_>) -> CertifyRepor
                 pass.settle(DatabaseKeyIndex::new(index, key));
             }
         }
-        pass.report.memos = pass.report.already_current + pass.report.certified + pass.report.left;
+        pass.report.memos = pass.report.already_current + pass.report.valid_by_durability + pass.report.certified + pass.report.left;
         pass.report.micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
         pass.name_what_was_left();
         ::tracing::info!(
             target: "salsa::certify",
             memos = pass.report.memos,
             already_current = pass.report.already_current,
+            valid_by_durability = pass.report.valid_by_durability,
             certified = pass.report.certified,
             left = pass.report.left,
             edges = pass.report.edges,
@@ -211,6 +215,12 @@ impl Pass<'_> {
         let view = unsafe { function.certify_view(self.zalsa, key.key_index()) }?;
         if view.verified_at == self.now {
             self.report.already_current += 1;
+            self.standing.insert(key, Standing::Valid(view.changed_at));
+            return Some(view.changed_at);
+        }
+        // Verification would not walk it: what a write that no input of its durability is can reach is not for a pass to look at either.
+        if view.valid_by_durability {
+            self.report.valid_by_durability += 1;
             self.standing.insert(key, Standing::Valid(view.changed_at));
             return Some(view.changed_at);
         }
