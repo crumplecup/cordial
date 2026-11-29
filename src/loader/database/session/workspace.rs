@@ -75,25 +75,47 @@ impl SourceDatabase {
         root.to_str()
             .ok_or_else(|| crate::CordialError::not_found(root.clone()))?;
         let config = options.cargo_config();
+        // Each step of the load is a region of its own, so that what the load costs is said by step.
+        let _load = crate::Segment::begin("load");
         reporter.say("Reading Cargo metadata");
-        let mut workspace = discover(&root, &config)?;
+        let mut workspace = {
+            let _discover = crate::Segment::begin("cargo_metadata");
+            discover(&root, &config)?
+        };
         crate::process_memory::log("cargo metadata read");
         reporter.say("Running build scripts");
-        let gaps = run_build_scripts(&mut workspace, &config)?;
+        let gaps = {
+            let _scripts = crate::Segment::begin("build_scripts");
+            run_build_scripts(&mut workspace, &config)?
+        };
         crate::process_memory::log("build scripts run");
-        let context = context::WorkspaceInputs::capture(&workspace, options, gaps)?;
-        let external_packages = packages::collect_external(&workspace);
+        let (context, external_packages) = {
+            let _inputs = crate::Segment::begin("inputs");
+            (
+                context::WorkspaceInputs::capture(&workspace, options, gaps)?,
+                packages::collect_external(&workspace),
+            )
+        };
         reporter.say("Loading the workspace into rust-analyzer");
         let Loaded {
             mut db,
             vfs,
             server,
             restored,
-        } = load_database(workspace, &config, saved.as_ref())?;
+        } = {
+            let _database = crate::Segment::begin("database");
+            load_database(workspace, &config, saved.as_ref())?
+        };
         crate::process_memory::log("rust-analyzer database loaded");
-        let context = context.finish(&db, &vfs, server.as_ref())?;
+        let context = {
+            let _finish = crate::Segment::begin("context");
+            context.finish(&db, &vfs, server.as_ref())?
+        };
         crate::process_memory::log("workspace loaded");
-        super::super::footprint::log(&mut db, "workspace loaded");
+        {
+            let _footprint = crate::Segment::begin("footprint");
+            super::super::footprint::log(&mut db, "workspace loaded");
+        }
         Ok(Self {
             db,
             vfs,
@@ -224,6 +246,7 @@ fn load_database(
         num_worker_threads: 1,
         proc_macro_processes: 1,
     };
+    let restoring = crate::Segment::begin("restore");
     let (mut db, mut vfs, restored) = match saved.map(SavedState::restore) {
         Some(Ok(mut restored)) => {
             if let Some(saved) = saved {
@@ -253,7 +276,10 @@ fn load_database(
             let mut database = restored.database;
             // What the cells of the state hold of each crate's modules, before anything is written: the first map made of a
             // crate says what changed against them, and not that every key of the crate has.
-            ra_ap_hir_def::nameres::seed_previous_maps_from_cells(&mut database);
+            {
+                let _seed = crate::Segment::begin("seed_previous_maps");
+                ra_ap_hir_def::nameres::seed_previous_maps_from_cells(&mut database);
+            }
             let semantic: &dyn super::super::queries::SemanticDatabase = &database;
             let _ = super::super::queries::SemanticDatabase::zalsa_register_downcaster(semantic);
             // The same for the queries rust-analyzer saves (what is in a crate's lang items and its impl indexes).
@@ -300,6 +326,8 @@ fn load_database(
             false,
         ),
     };
+    drop(restoring);
+    let _into_database = crate::Segment::begin("workspace_into_database");
     let (vfs, server) = load_workspace_into_db_with_vfs(
         workspace,
         &config.extra_env,
