@@ -30,7 +30,7 @@ const SALSA_MANIFEST: &str = "manifest";
 const FILES: &str = "files";
 const CRATES: &str = "crates";
 const PATHS: &str = "paths";
-const CONTEXTS: &str = "contexts";
+const EXPANSIONS: &str = "expansions";
 
 /// How much of the encoded state is held before it is written to the file.
 const WRITE_BUFFER_BYTES: usize = 1 << 20;
@@ -221,8 +221,9 @@ impl SavedState {
             rmp_serde::to_vec(&database.files().dump()).map_err(|error| self.encoding(&error))?;
         let crates = rmp_serde::to_vec(&database.crates_map().dump())
             .map_err(|error| self.encoding(&error))?;
-        // The state has a list of the contexts a run added as copies; a context is flipped now, and there is none to list.
-        let contexts = rmp_serde::to_vec(&Vec::<()>::new()).map_err(|error| self.encoding(&error))?;
+        // What the proc macro calls of this run expanded to, for the next run to take instead of asking the server again.
+        let expansions = rmp_serde::to_vec(&ra_ap_hir_expand::export_proc_macro_expansions(database))
+            .map_err(|error| self.encoding(&error))?;
         super::cold_texts::attach_library_sources(database, vfs);
         let database: &mut dyn salsa::Database = database;
         crate::host::event("analysis state: encoding the memos".to_owned());
@@ -390,7 +391,7 @@ impl SavedState {
         std::fs::write(writing.join(FILES), &files)?;
         std::fs::write(writing.join(CRATES), &crates)?;
         std::fs::write(writing.join(PATHS), &paths)?;
-        std::fs::write(writing.join(CONTEXTS), &contexts)?;
+        std::fs::write(writing.join(EXPANSIONS), &expansions)?;
         std::fs::write(
             writing.join(KEY),
             self.engine
@@ -402,7 +403,7 @@ impl SavedState {
             _ => {}
         }
         std::fs::rename(&writing, &self.dir)?;
-        Ok(salsa_len + files.len() + crates.len() + paths.len() + contexts.len())
+        Ok(salsa_len + files.len() + crates.len() + paths.len() + expansions.len())
     }
 
     /// The saved database, or why there is none to use.
@@ -461,11 +462,11 @@ impl SavedState {
                 "saved by another build of cordial".to_owned()
             });
         }
-        let (files, crates, paths, contexts) = (
+        let (files, crates, paths, expansions) = (
             self.read_part(FILES)?,
             self.read_part(CRATES)?,
             self.read_part(PATHS)?,
-            self.read_part(CONTEXTS)?,
+            self.read_part(EXPANSIONS)?,
         );
         // Salsa asserts on state it does not expect; whatever happens in there, the run
         // goes on without it.
@@ -482,9 +483,14 @@ impl SavedState {
             );
             let paths = rmp_serde::from_slice(&paths)
                 .map_err(|error| format!("paths unreadable ({error})"))?;
-            // A state an earlier version saved lists copied contexts; there are none to take up.
-            let _: Vec<serde::de::IgnoredAny> = rmp_serde::from_slice(&contexts)
-                .map_err(|error| format!("contexts unreadable ({error})"))?;
+            let expansions: ra_ap_hir_expand::SavedExpansions = rmp_serde::from_slice(&expansions)
+                .map_err(|error| format!("expansions unreadable ({error})"))?;
+            tracing::debug!(
+                target: "cordial::cache",
+                expansions = expansions.len(),
+                "the proc macro expansions of the last run are taken up"
+            );
+            ra_ap_hir_expand::import_proc_macro_expansions(&database, expansions);
             ra_ap_hir_ty::query_ownership::register(&mut database);
             super::scan_queries::register_query_ownership(&mut database);
             salsa::activate_owner_roots(&mut database, &[]);
@@ -688,6 +694,38 @@ impl super::SourceDatabase {
     /// never fails the run.
     #[instrument(level = "debug", skip(self))]
     #[hotpath::measure(impl_type = "SourceDatabase")]
+    /// Keep, in the state this run saved, what its proc macro calls expanded to up to now: the save is made before the
+    /// flips, and the flips expand calls that the ordinary build does not. The part is replaced whole, by a rename.
+    #[instrument(level = "debug", skip(self))]
+    pub(super) fn save_expansions(&self) {
+        let Some(saved) = self.saved.as_ref() else {
+            return;
+        };
+        if !self.saved_once || crate::result_store::active() || !saved.dir.is_dir() {
+            return;
+        }
+        let kept = ra_ap_hir_expand::export_proc_macro_expansions(&self.db);
+        let count = kept.len();
+        let writing = saved.dir.join(format!("{EXPANSIONS}.writing-{}", std::process::id()));
+        match saved
+            .write_encoded(&writing, &kept)
+            .and_then(|bytes| {
+                std::fs::rename(&writing, saved.dir.join(EXPANSIONS))?;
+                Ok(bytes)
+            }) {
+            Ok(bytes) => tracing::info!(
+                target: "cordial::cache",
+                expansions = count as u64,
+                bytes = bytes as u64,
+                "the proc macro expansions of this run are kept in the saved state"
+            ),
+            Err(error) => {
+                let _ = std::fs::remove_file(&writing);
+                tracing::warn!(target: "cordial::cache", %error, "the proc macro expansions could not be kept");
+            }
+        }
+    }
+
     pub(super) fn save_state(&mut self) {
         let Some(saved) = self.saved.clone() else {
             return;

@@ -444,6 +444,17 @@ impl CustomProcMacroExpander {
         self.proc_macro_id == Self::PROC_MACRO_ATTR_DISABLED
     }
 
+    /// The identity of the dylib and the macro in it that this expands by, which is the same in every process that loads
+    /// the same build of the dylib; none for an expander that is missing, disabled or cannot say.
+    pub fn identity_of(self, db: &dyn SourceDatabase, def_crate: Crate) -> Option<String> {
+        if self.is_missing() || self.is_disabled() || self.is_disabled_proc_attr() {
+            return None;
+        }
+        let proc_macros = ProcMacros::get_for_crate(db, def_crate)?;
+        let proc_macro = proc_macros.0.as_ref().ok()?.get(self.proc_macro_id as usize)?;
+        proc_macro.expander.identity().map(str::to_owned)
+    }
+
     pub fn as_expand_error(&self, def_crate: Crate) -> Option<ExpandErrorKind> {
         match self.proc_macro_id {
             Self::PROC_MACRO_ATTR_DISABLED => Some(ExpandErrorKind::ProcMacroAttrExpansionDisabled),

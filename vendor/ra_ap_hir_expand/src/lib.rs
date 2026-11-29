@@ -9,6 +9,7 @@
 
 pub use intern;
 
+mod expansions;
 pub mod attrs;
 pub mod builtin;
 pub mod change;
@@ -68,6 +69,7 @@ pub use crate::{
 pub use base_db::EditionedFileId;
 pub use mbe::{DeclarativeMacro, MacroCallStyle, MacroCallStyles, ValueResult};
 
+pub use expansions::{ProcMacroExpansions, ProcMacroInput, SavedExpansions, export_proc_macro_expansions, import_proc_macro_expansions};
 pub use tt;
 
 /// This is just to ensure the types of [`MacroCallId::macro_arg_considering_derives`]
@@ -833,15 +835,29 @@ fn expand_proc_macro_of(db: &dyn SourceDatabase, call: MacroCallId) -> ExpandRes
             span_with_call_site_ctxt(db, span, call.into(), loc.def.edition),
             span_with_mixed_site_ctxt(db, span, call.into(), loc.def.edition),
         ];
-        let input = ProcMacroInput { def_krate: loc.def.krate, krate: loc.krate, expander, arg: macro_arg, attr: attr_arg, sites };
-        let expansions = salsa::plumbing::extension::<ProcMacroExpansions, _>(db);
-        match expansions.find(&input) {
-            Some(known) => known,
-            None => {
-                let made = expander.expand(db, loc.def.krate, loc.krate, macro_arg, attr_arg, sites[0], sites[1], sites[2]);
-                expansions.remember(&input, &made);
-                made
+        let env = loc.krate.env(db);
+        let cwd = loc.krate.data(db).proc_macro_cwd.to_string();
+        // An expander that cannot say which dylib it is cannot be told from the same one in another process: it is not cached.
+        match expander.identity_of(db, loc.def.krate) {
+            Some(identity) => {
+                let input = ProcMacroInput { identity: &identity, env, cwd: &cwd, arg: macro_arg, attr: attr_arg, sites };
+                let expansions = salsa::plumbing::extension::<ProcMacroExpansions, _>(db);
+                match expansions.find(&input) {
+                    Some(known) => known,
+                    None => {
+                        let started = std::time::Instant::now();
+                        let made = expander.expand(db, loc.def.krate, loc.krate, macro_arg, attr_arg, sites[0], sites[1], sites[2]);
+                        tracing::debug!(
+                            target: "cordial::proc_macro",
+                            micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                            "a proc macro call was expanded by the server"
+                        );
+                        expansions.remember(&input, &made);
+                        made
+                    }
+                }
             }
+            None => expander.expand(db, loc.def.krate, loc.krate, macro_arg, attr_arg, sites[0], sites[1], sites[2]),
         }
     };
 
@@ -853,89 +869,6 @@ fn expand_proc_macro_of(db: &dyn SourceDatabase, call: MacroCallId) -> ExpandRes
     fixup::reverse_fixups(&mut tt, undo_info);
 
     ExpandResult { value: tt, err }
-}
-
-/// What a proc macro call is expanded from: everything the expander is given, so that two calls with the same input have
-/// the same expansion.
-struct ProcMacroInput<'a> {
-    def_krate: Crate,
-    krate: Crate,
-    expander: CustomProcMacroExpander,
-    arg: &'a tt::TopSubtree,
-    attr: Option<&'a tt::TopSubtree>,
-    sites: [Span; 3],
-}
-
-impl ProcMacroInput<'_> {
-    fn hash_of(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = rustc_hash::FxHasher::default();
-        self.def_krate.hash(&mut hasher);
-        self.krate.hash(&mut hasher);
-        self.expander.hash(&mut hasher);
-        self.arg.hash(&mut hasher);
-        self.attr.hash(&mut hasher);
-        self.sites.hash(&mut hasher);
-        hasher.finish()
-    }
-}
-
-/// An input that was expanded, and what it expanded to.
-struct ExpandedProcMacro {
-    def_krate: Crate,
-    krate: Crate,
-    expander: CustomProcMacroExpander,
-    arg: tt::TopSubtree,
-    attr: Option<tt::TopSubtree>,
-    sites: [Span; 3],
-    expansion: ExpandResult<tt::TopSubtree>,
-}
-
-/// What the proc macro calls of this database expanded to, by their input.
-///
-/// A proc macro is a pure function of what it is given, which is what a memo of it assumes. A flip of the cfg runs the
-/// expansion of a call again, under the flipped cfg and again under the ordinary one, and nearly every call is given the
-/// same input each time (a derive does not read the cfg), so the round trip to the proc macro server is made once for an
-/// input and not once for each time the memo goes out of date. Equal means the whole input is equal, not a hash of it.
-#[derive(Default)]
-struct ProcMacroExpansions {
-    by_hash: std::sync::Mutex<rustc_hash::FxHashMap<u64, Vec<std::sync::Arc<ExpandedProcMacro>>>>,
-}
-
-impl ProcMacroExpansions {
-    fn find(&self, input: &ProcMacroInput<'_>) -> Option<ExpandResult<tt::TopSubtree>> {
-        let found = self
-            .by_hash
-            .lock()
-            .ok()?
-            .get(&input.hash_of())?
-            .iter()
-            .find(|known| {
-                known.def_krate == input.def_krate
-                    && known.krate == input.krate
-                    && known.expander == input.expander
-                    && known.arg == *input.arg
-                    && known.attr.as_ref() == input.attr
-                    && known.sites == input.sites
-            })
-            .map(|known| known.expansion.clone());
-        tracing::debug!(target: "cordial::proc_macro", hit = found.is_some(), "a proc macro call is expanded");
-        found
-    }
-
-    fn remember(&self, input: &ProcMacroInput<'_>, expansion: &ExpandResult<tt::TopSubtree>) {
-        if let Ok(mut by_hash) = self.by_hash.lock() {
-            by_hash.entry(input.hash_of()).or_default().push(std::sync::Arc::new(ExpandedProcMacro {
-                def_krate: input.def_krate,
-                krate: input.krate,
-                expander: input.expander,
-                arg: input.arg.clone(),
-                attr: input.attr.cloned(),
-                sites: input.sites,
-                expansion: expansion.clone(),
-            }));
-        }
-    }
 }
 
 /// What a call to a declarative macro, a built-in derive or a built-in attribute expands to, as a
