@@ -82,7 +82,26 @@ impl Segment {
     }
 }
 
+/// How many kinds of query a region says it verified, by the edges that walked: the numbers are kept by the run, so the regions that
+/// have them are the outer ones, and each says its kinds that cost the most.
+const VERIFIED_KINDS: usize = 6;
+
 impl Segment {
+    /// The queries whose memos this region verified, by how many edges that walked, most first: what verifying cost it and where.
+    fn verified_by_edges(&self) -> Vec<(&'static str, u64, u64)> {
+        let mut more: Vec<(&'static str, u64, u64)> = salsa::deep_verifications_by_ingredient()
+            .into_iter()
+            .filter_map(|(name, (memos, edges))| {
+                let before = self.verified_before.get(name).copied().unwrap_or_default();
+                let edges = edges.saturating_sub(before.1);
+                (edges > 0).then(|| (name, memos.saturating_sub(before.0), edges))
+            })
+            .collect();
+        more.sort_by_key(|(name, _, edges)| (std::cmp::Reverse(*edges), *name));
+        more.truncate(VERIFIED_KINDS);
+        more
+    }
+
     /// The queries whose memos this region re-validated most, with how many and how many dependencies they had.
     fn verified_top(&self) -> String {
         let mut more: Vec<(&'static str, u64, u64)> = salsa::deep_verifications_by_ingredient()
@@ -173,6 +192,19 @@ impl Drop for Segment {
         );
         // An outermost region, kept for the target it was for as well: the regions of a run are named by their label, and the projections
         // of two targets are two numbers that the label alone adds up.
+        // What a region of the first two levels verified, by the kind of query: what each walked is what says what to cut, and the
+        // regions below these are numerous.
+        if self.path.matches('/').count() <= 1 {
+            for (kind, memos, edges) in self.verified_by_edges() {
+                tracing::info!(
+                    target: "cordial::segment_verified",
+                    label = %format!("{} {kind}", self.path),
+                    memos,
+                    edges,
+                    "what a region verified, of one kind of query"
+                );
+            }
+        }
         if !self.path.contains('/') {
             tracing::info!(
                 target: "cordial::target_region",

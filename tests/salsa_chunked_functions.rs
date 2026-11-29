@@ -165,3 +165,63 @@ fn memos_that_were_read_after_a_restore_and_did_not_change_are_not_encoded_again
         "the nine chunks none of whose memos changed are markers, and the chunk with the memo that ran again is encoded"
     );
 }
+
+/// What the flatten says of the memos a save did not take as they were: 84% of the chunks of an incremental run of cordial were encoded
+/// again and found to be the bytes the last state had. A memo that ran again holds its value in memory, and a memo only read does not.
+#[test]
+fn the_flatten_says_how_many_memos_were_not_as_the_state_had_them_and_why() {
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    #[derive(Default, Clone)]
+    struct Counts(Arc<Mutex<std::collections::HashMap<String, u64>>>);
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Counts {
+        fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+            if event.metadata().target() != "salsa::persistence" {
+                return;
+            }
+            struct Fields(Vec<(&'static str, u64)>, bool);
+            impl tracing::field::Visit for Fields {
+                fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+                    self.0.push((field.name(), value));
+                }
+                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                    if field.name() == "ingredient" && value == "derived" {
+                        self.1 = true;
+                    }
+                }
+                fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+            }
+            let mut fields = Fields(Vec::new(), false);
+            event.record(&mut fields);
+            if fields.1 && let Ok(mut all) = self.0.lock() {
+                for (name, value) in fields.0 {
+                    all.insert(name.to_owned(), value);
+                }
+            }
+        }
+    }
+
+    let counts = Counts::default();
+    let subscriber = tracing_subscriber::registry().with(counts.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        let mut db = Db::default();
+        Source::new(&db, 1);
+        read_all(&db);
+        let first = save(&mut db);
+        let (segment, text) = first.segments.iter().find(|(segment, _)| segment.name.contains("derived")).expect("the memos are saved");
+        let entries: Ordered = serde_json::from_str(text).expect("the entries read back");
+        let plan = plan_of(&Ordered(entries.0.into_iter().skip(2).collect()));
+        let index = segment.index;
+        let mut restored = restore(&first);
+        Source::get(&restored).set_value(&mut restored).to(2);
+        read_all(&restored);
+        <dyn Database>::set_chunk_plan(&mut restored, vec![(index, plan)]);
+        save(&mut restored);
+    });
+    let seen = counts.0.lock().expect("a lock").clone();
+    assert_eq!(seen.get("memos").copied(), Some(KEYS as u64), "{seen:?}");
+    assert_eq!(seen.get("clean_memos").copied(), Some(KEYS as u64 - 1), "all but the one that ran again are as the state had them: {seen:?}");
+    assert_eq!(seen.get("not_clean_in_memory").copied(), Some(1), "the one that ran again holds its value: {seen:?}");
+    assert_eq!(seen.get("not_clean_other").copied(), Some(0), "{seen:?}");
+}

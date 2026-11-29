@@ -91,3 +91,35 @@ fn the_time_of_reading_the_leaves_of_a_context_is_said_by_what_was_done() -> Res
     }
     Ok(())
 }
+
+/// The incremental run verified 141 million edges, 73.7 million of them in reading the leaves, and the record said which region and not
+/// which memos: verifying is what a flip costs, and the kind of query it walks is what says what to cut.
+#[test]
+fn what_a_region_verified_is_said_by_the_kind_of_query() -> Result<()> {
+    cordial::init_tracing();
+    let root = with_a_test_binary()?;
+    let state = tempfile::tempdir().into_diagnostic()?;
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
+    let options = SemanticCargoOptions::default()
+        .with_cfg_contexts(vec![SemanticContextKey::enabling(["kani"])])
+        .with_cfg_planning(CfgPlanning::Explicit);
+    let run = |saved: &SavedState| -> Result<()> {
+        let mut session = SourceDatabase::load_saved(root.path(), &options, Some(SavedState::clone(saved))).into_diagnostic()?;
+        session.project(&CrateTarget::new("gated", root.path()), &[root.path().join("src/lib.rs")]).into_diagnostic()?;
+        Ok(())
+    };
+    run(&saved)?;
+    // A write the second run makes, so that what it restored has to be verified.
+    std::fs::write(root.path().join("src/lib.rs"), format!("{LIBRARY}\npub const CHANGED: u32 = 1;\n")).into_diagnostic()?;
+    let subscriber = tracing_subscriber::registry().with(MetricsLayer.with_filter(metrics_filter()));
+    tracing::subscriber::with_default(subscriber, || run(&saved))?;
+    let store = StoreLayout::from_root(root.path().join("store"), "specimen".to_owned());
+    cordial::write_run_metrics(&store).into_diagnostic()?;
+    let metrics = cordial::read_run_metrics(&store);
+    let kinds: Vec<&String> = metrics.values().keys().filter(|key| key.starts_with("segment_verified.")).collect();
+    assert!(
+        kinds.iter().any(|key| key.ends_with(".edges")) && kinds.iter().any(|key| key.ends_with(".memos")),
+        "the memos and edges a region verified are kept by query: {kinds:?}"
+    );
+    Ok(())
+}

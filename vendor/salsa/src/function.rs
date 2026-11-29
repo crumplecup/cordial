@@ -1362,6 +1362,10 @@ mod persistence {
                     planned_chunks = plan.as_ref().map_or(0, |plan| plan.len() as u64),
                     keeping = keeping.is_some(),
                     clean_memos = items.iter().filter(|item| item.2).count() as u64,
+                    // Not as the state had them, and why: they ran again (the value is in memory, even when it is what it was), or
+                    // they are not what a restore made of them for another reason, such as having been spilled.
+                    not_clean_in_memory = items.iter().filter(|item| !item.2 && item.1.in_memory()).count() as u64,
+                    not_clean_other = items.iter().filter(|item| !item.2 && !item.1.in_memory()).count() as u64,
                     breadth = flattener.breadth(8),
                     reads_themselves = flattener.direct(8),
                     kinds = ?by_kind,
