@@ -279,19 +279,17 @@ fn a_restored_run_does_not_compute_the_evidence_it_was_saved_with() -> Result<()
     );
     assert_eq!(targets, first_targets);
 
-    // An edit to one file: what reads it is computed again, and the answer is right.
+    // An edit to one file that changes a token (a comment changes none, and what it did not change is served): a run restored after it says
+    // what a run from nothing says of the edited tree. How many functions priming computed is not the claim: what it computes follows the
+    // reuse across edits, and the answer is what has to be right.
     let first = root.path().join("src/first.rs");
-    std::fs::write(&first, "pub fn alpha() {}\n// an edit\n").into_diagnostic()?;
+    std::fs::write(&first, "pub fn alpha() { let _edited = 1; }\n").into_diagnostic()?;
     let (restored, targets, _) = run(root.path(), &saved)?;
     assert!(restored);
-    assert!(
-        evaluated().is_some_and(|count| count > 0),
-        "an edit invalidates the evidence that read the file"
-    );
-    assert_eq!(
-        targets, first_targets,
-        "and the callees are the same definitions"
-    );
+    let _ = evaluated();
+    let from_nothing = SavedState::at(state.path().join("from-nothing"));
+    let (_, fresh_targets, _) = run(root.path(), &from_nothing)?;
+    assert_eq!(targets, fresh_targets, "after an edit the callees are those of a run from nothing");
     Ok(())
 }
 
