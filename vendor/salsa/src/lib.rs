@@ -265,6 +265,8 @@ mod database_impl;
 mod durability;
 mod event;
 mod existence;
+mod certify;
+pub use certify::CertifyReport;
 mod flatten;
 #[cfg(feature = "persistence")]
 mod stamps;

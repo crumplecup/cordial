@@ -963,8 +963,11 @@ where
 
     /// Returns all data corresponding to the interned struct.
     pub fn entries<'db>(&'db self, zalsa: &'db Zalsa) -> impl Iterator<Item = StructEntry<'db, C>> {
-        // SAFETY: `should_lock` is `true`
-        unsafe { self.entries_inner(true, zalsa) }
+        // A scan that holds the database exclusively (see [`crate::certify`]) takes no lock and marks nothing: marking every value as interned
+        // in this revision would keep alive what should expire.
+        let exclusive = crate::certify::scanning_exclusively();
+        // SAFETY: `should_lock` is `true` unless the scan holds the database exclusively.
+        unsafe { self.entries_inner(!exclusive, zalsa) }
     }
 
     /// Returns all data corresponding to the interned struct.
@@ -1095,6 +1098,10 @@ where
 
     fn ingredient_index(&self) -> IngredientIndex {
         self.ingredient_index
+    }
+
+    fn answers_without_a_revision(&self) -> bool {
+        true
     }
 
     unsafe fn maybe_changed_after(

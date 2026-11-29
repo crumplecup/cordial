@@ -109,6 +109,21 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
         self.zalsa_mut_for_inspection().memo_keys(only)
     }
 
+    /// Show, without running a query, which memos cannot be out of date in the current revision, and mark them verified, as a shallow
+    /// verification does. A memo is shown so when every input it read last changed no later than it was verified, and every query it
+    /// read is shown so in turn: the rule of verification, applied to every memo at once from the bottom. A memo that cannot be shown
+    /// so is left for verification to walk as it would have, so what this does is only what verification would have done, and what
+    /// it costs a memo that is certified is nothing. See [`crate::certify`].
+    ///
+    /// **WARNING:** Cancels other database handles if any exist, like a write.
+    #[doc(hidden)]
+    fn certify_unchanged_memos(&mut self) -> crate::CertifyReport {
+        self.zalsa_mut_for_inspection();
+        let db = crate::database::RawDatabase::from(&*self);
+        // SAFETY: `&mut self` was taken for exclusive access: no query runs and nothing is written meanwhile.
+        unsafe { crate::certify::certify(self.zalsa(), db) }
+    }
+
     /// How many slots each named struct (interned or tracked) holds, for saying what grows. Reads nothing.
     #[doc(hidden)]
     fn struct_slots(&self, only: &[&str]) -> Vec<(&'static str, u64)> {

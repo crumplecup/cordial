@@ -191,6 +191,12 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         false
     }
 
+    /// Whether `maybe_changed_after` of a key of this ingredient answers the same whatever revision is asked about: an interned value is
+    /// valid, or its slot was reused. The answer can then be had once for every memo that reads the key.
+    fn answers_without_a_revision(&self) -> bool {
+        false
+    }
+
     /// The revision the field `id` of this ingredient last changed in, for an input's or a tracked struct's field,
     /// and `None` for what is not one. Read from the field's record: nothing runs and nothing is read as a query.
     fn field_changed_at(&self, _zalsa: &Zalsa, _id: Id) -> Option<Revision> {

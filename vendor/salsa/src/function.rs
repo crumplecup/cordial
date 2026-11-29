@@ -159,6 +159,28 @@ pub unsafe trait Configuration: Any {
         D: plumbing::serde::Deserializer<'de>;
 }
 
+/// What a memo says of itself that bulk certification needs (see [`crate::certify`]): read from the memo, with nothing run and
+/// nothing marked.
+pub(crate) struct CertifyView<'db> {
+    /// The revision the memo was last verified in.
+    pub(crate) verified_at: Revision,
+    /// The revision its value last changed in.
+    pub(crate) changed_at: Revision,
+    /// What it read, when it was derived by a query whose every input was tracked and that is no part of a cycle: only such a memo
+    /// can be shown unchanged by what it read.
+    pub(crate) edges: Option<crate::zalsa_local::QueryEdges<'db>>,
+    memo: ErasedMemo<'db>,
+}
+
+impl CertifyView<'_> {
+    /// Say that the memo is valid in the current revision, as a shallow verification does: verified now, and what it output validated.
+    pub(crate) fn mark(&self, zalsa: &Zalsa, key: DatabaseKeyIndex) {
+        let header = self.memo.header();
+        header.mark_as_verified(zalsa, key);
+        header.mark_outputs_as_verified(zalsa, key);
+    }
+}
+
 /// The function-specific interface for an [`Ingredient`].
 ///
 /// This type is public because it appears in the public [`Ingredient`] trait, but it can only be
@@ -190,6 +212,22 @@ impl<'db> FunctionIngredientRef<'db> {
     pub(crate) fn memo_keys(&self, zalsa: &Zalsa) -> Vec<Id> {
         self.ingredient.memo_keys(zalsa)
     }
+
+    /// Every key of the struct this query is of, with or without a memo.
+    pub(crate) fn certify_keys(&self, zalsa: &Zalsa) -> Vec<Id> {
+        self.ingredient.certify_keys(zalsa)
+    }
+
+    /// What the memo of `input` says of itself for bulk certification.
+    ///
+    /// # Safety
+    ///
+    /// The caller has exclusive access to the storage: no query runs and nothing is replaced for `'db`.
+    pub(crate) unsafe fn certify_view(&self, zalsa: &'db Zalsa, input: Id) -> Option<CertifyView<'db>> {
+        // SAFETY: The caller has exclusive access.
+        unsafe { self.ingredient.certify_view(zalsa, input) }
+    }
+
 
     /// Returns the cached memo for `input`, relying on the caller to prevent its storage from
     /// being reused or freed (unlike [`Self::memo`], which asserts that an interned key was
@@ -243,6 +281,16 @@ pub(crate) trait FunctionIngredient: Send + Sync {
 
     /// Every key this query holds a memo for.
     fn memo_keys(&self, zalsa: &Zalsa) -> Vec<Id>;
+
+    /// What the memo of `input` says of itself for bulk certification, or `None` if there is no memo.
+    ///
+    /// # Safety
+    ///
+    /// The caller has exclusive access to the storage: no query runs and nothing is replaced for `'db`.
+    unsafe fn certify_view<'db>(&'db self, zalsa: &'db Zalsa, input: Id) -> Option<CertifyView<'db>>;
+
+    /// Every key of the struct this query is of: those that have a memo, and those that have not.
+    fn certify_keys(&self, zalsa: &Zalsa) -> Vec<Id>;
 
     /// Returns information about the current provisional status of `input`.
     ///
@@ -491,6 +539,28 @@ where
             })
             .map(|entry| entry.key_index())
             .collect()
+    }
+
+    unsafe fn certify_view<'db>(&'db self, zalsa: &'db Zalsa, input: Id) -> Option<CertifyView<'db>> {
+        // SAFETY: The caller has exclusive access to the storage.
+        let memo = unsafe { FunctionIngredient::memo_unchecked(self, zalsa, input) }?;
+        let header = memo.header();
+        // A memo that is provisional, or was part of a cycle, is not shown unchanged by what it read.
+        let settled = !header.may_be_provisional() && header.revisions.cycle_heads().is_empty();
+        let edges = match header.origin() {
+            crate::zalsa_local::QueryOriginRef::Derived(edges) if settled => Some(edges),
+            _ => None,
+        };
+        Some(CertifyView {
+            verified_at: header.verified_at.load(),
+            changed_at: header.revisions.changed_at,
+            edges,
+            memo,
+        })
+    }
+
+    fn certify_keys(&self, zalsa: &Zalsa) -> Vec<Id> {
+        <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa).map(|entry| entry.key_index()).collect()
     }
 
     /// Returns `final` if the memo has the `verified_final` flag set.
