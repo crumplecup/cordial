@@ -16,6 +16,7 @@
 //! missing producer records and copied inputs can still
 //! accumulate.
 
+mod activity;
 mod flip;
 pub use flip::certify_flips;
 mod flips;
