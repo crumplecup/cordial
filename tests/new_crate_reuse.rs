@@ -45,8 +45,8 @@ fn ran_in(
     paths: &[std::path::PathBuf],
 ) -> Result<std::collections::BTreeMap<String, u64>> {
     use tracing_subscriber::{Layer, layer::SubscriberExt};
-    // The command line's own counting layer, kept for the run and nothing else.
-    let counting = tracing_subscriber::registry().with(cordial::LiveLayer.with_filter(cordial::live_filter()));
+    // The command line's own counting layer beside the log, kept for the run and nothing else.
+    let counting = tracing_subscriber::registry().with(cordial::LiveLayer.with_filter(cordial::live_filter())).with(cordial::tracing_fmt_layer());
     let before = cordial::LiveStatus::global().run_counts();
     tracing::subscriber::with_default(counting, || {
         SourceDatabase::load_saved(root, options, Some(saved.clone()))

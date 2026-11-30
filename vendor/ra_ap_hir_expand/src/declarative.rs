@@ -139,11 +139,11 @@ impl<'db> DeclarativeMacroKey<'db> {
         };
         let ctx_edition = |ctx: SyntaxContext| {
             if ctx.is_root() {
-                def_crate.data(db).edition
+                def_crate.edition(db)
             } else {
                 // UNWRAP-SAFETY: Only the root context has no outer expansion
                 let krate = crate::MacroCallId::from(ctx.outer_expn(db).unwrap()).loc(db).def.krate;
-                krate.data(db).edition
+                krate.edition(db)
             }
         };
         let (mac, transparency) = match id.to_ptr(db).to_node(&root) {

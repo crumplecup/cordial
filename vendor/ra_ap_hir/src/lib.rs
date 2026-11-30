@@ -247,7 +247,7 @@ impl Crate {
     }
 
     pub fn origin(self, db: &dyn HirDatabase) -> CrateOrigin {
-        self.id.data(db).origin.clone()
+        self.id.origin(db).clone()
     }
 
     pub fn is_builtin(self, db: &dyn HirDatabase) -> bool {
@@ -302,19 +302,19 @@ impl Crate {
     }
 
     pub fn root_file(self, db: &dyn HirDatabase) -> FileId {
-        self.id.data(db).root_file_id
+        self.id.root_file(db)
     }
 
     pub fn edition(self, db: &dyn HirDatabase) -> Edition {
-        self.id.data(db).edition
+        self.id.edition(db)
     }
 
     pub fn version(self, db: &dyn HirDatabase) -> Option<String> {
-        self.id.extra_data(db).version.clone()
+        self.id.version(db).clone()
     }
 
     pub fn display_name(self, db: &dyn HirDatabase) -> Option<CrateDisplayName> {
-        self.id.extra_data(db).display_name.clone()
+        self.id.display_name(db).clone()
     }
 
     pub fn query_external_importables(
@@ -363,7 +363,7 @@ impl Crate {
             .iter()
             .copied()
             .find(|&krate| {
-                matches!(krate.data(db).origin, CrateOrigin::Lang(LangCrateOrigin::Core))
+                matches!(krate.origin(db), CrateOrigin::Lang(LangCrateOrigin::Core))
             })
             .map(Crate::from)
     }
@@ -5444,7 +5444,7 @@ impl<'db> Type<'db> {
             resolver,
             param_env: environment.param_env,
             traits_in_scope,
-            edition: resolver.krate().data(db).edition,
+            edition: resolver.krate().edition(db),
             features,
             call_span: hir_ty::Span::Dummy,
             receiver_span: hir_ty::Span::Dummy,
@@ -6540,8 +6540,7 @@ pub fn resolve_absolute_path<'a, I: Iterator<Item = Symbol> + Clone + 'a>(
                 .iter()
                 .filter(|&krate| {
                     krate
-                        .extra_data(db)
-                        .display_name
+                        .display_name(db)
                         .as_ref()
                         .is_some_and(|name| *name.crate_name().symbol() == crate_name)
                 })

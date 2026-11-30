@@ -133,11 +133,16 @@ pub struct LocalDefMap {
     // need to be careful with things that block def maps also have.
     /// The extern prelude which contains all root modules of external crates that are in scope.
     extern_prelude: FxIndexMap<Name, (ModuleId, Option<ExternCrateId>)>,
+    /// The crate whose extern prelude this stands for, when it is what a reader of the crate holds and not the map that is being made of it: a
+    /// reader of one name depends on that name (see [`extern_prelude_lookup`]), and not on every dependency the crate has, which a dependency
+    /// added to the manifest changes.
+    krate: Option<Crate>,
 }
 
 impl std::hash::Hash for LocalDefMap {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        let LocalDefMap { extern_prelude } = self;
+        let LocalDefMap { extern_prelude, krate } = self;
+        krate.hash(state);
         extern_prelude.len().hash(state);
         for (name, (crate_root, extern_crate)) in extern_prelude {
             name.hash(state);
@@ -149,18 +154,52 @@ impl std::hash::Hash for LocalDefMap {
 
 impl LocalDefMap {
     pub(crate) const EMPTY: &Self =
-        &Self { extern_prelude: FxIndexMap::with_hasher(rustc_hash::FxBuildHasher) };
+        &Self { extern_prelude: FxIndexMap::with_hasher(rustc_hash::FxBuildHasher), krate: None };
 
     fn shrink_to_fit(&mut self) {
-        let Self { extern_prelude } = self;
+        let Self { extern_prelude, krate: _ } = self;
         extern_prelude.shrink_to_fit();
     }
 
-    pub(crate) fn extern_prelude(
+    /// What `name` is in the extern prelude. A reader that holds a crate's map asks the query for the name, and so depends on that name's entry.
+    pub(crate) fn extern_prelude_entry(
         &self,
-    ) -> impl DoubleEndedIterator<Item = (&Name, (ModuleId, Option<ExternCrateId>))> + '_ {
-        self.extern_prelude.iter().map(|(name, &def)| (name, def))
+        db: &dyn SourceDatabase,
+        name: &Name,
+    ) -> Option<(ModuleId, Option<ExternCrateId>)> {
+        match self.krate {
+            Some(krate) => extern_prelude_lookup(db, ExternKey::new(db, krate, name.clone())),
+            None => self.extern_prelude.get(name).copied(),
+        }
     }
+
+    /// Every name of the extern prelude, which what asks depends on as a whole.
+    pub(crate) fn extern_prelude<'a>(
+        &'a self,
+        db: &'a dyn SourceDatabase,
+    ) -> impl DoubleEndedIterator<Item = (&'a Name, (ModuleId, Option<ExternCrateId>))> + 'a {
+        let names = match self.krate {
+            Some(krate) => &crate_local_def_map(db, krate).local.extern_prelude,
+            None => &self.extern_prelude,
+        };
+        names.iter().map(|(name, &def)| (name, def))
+    }
+}
+
+/// A crate and a name of its extern prelude, for the query that says what the name is there.
+#[salsa::interned(debug, revisions = usize::MAX, persist)]
+pub struct ExternKey {
+    #[returns(copy)]
+    pub krate: Crate,
+    #[returns(ref)]
+    pub name: Name,
+}
+
+/// What `name` is in the extern prelude of the crate: the one thing of the prelude that a reader of the name depends on. A dependency added
+/// to the crate changes the prelude, and runs again what asked about it, which is the names of it that it asked about.
+#[salsa::tracked(returns(copy), persist)]
+fn extern_prelude_lookup<'db>(db: &'db dyn SourceDatabase, key: ExternKey<'db>) -> Option<(ModuleId, Option<ExternCrateId>)> {
+    crate_local_def_map(db, key.krate(db)).local.extern_prelude.get(key.name(db)).copied()
 }
 
 /// Contains the results of (early) name resolution.
@@ -293,8 +332,7 @@ fn crate_label(krate: Crate) -> String {
         use salsa::plumbing::AsId;
         let bits = krate.as_id().as_bits();
         let name = krate
-            .extra_data(db)
-            .display_name
+            .display_name(db)
             .as_ref()
             .map_or_else(|| "(unnamed)".to_owned(), ToString::to_string);
         format!("{name} (crate {bits} = {bits:#x})")
@@ -307,7 +345,7 @@ impl DefMap {
     /// enumerated: each is read as a whole, so what enumerates them is made again when any name in any of them changes.
     fn say_the_modules_are_read(db: &dyn SourceDatabase, krate: Crate, caller: &std::panic::Location<'_>) {
         if !tracing::enabled!(target: "cordial::whole_module", tracing::Level::DEBUG)
-            || !matches!(krate.data(db).origin, base_db::CrateOrigin::Local { .. })
+            || !matches!(krate.origin(db), base_db::CrateOrigin::Local { .. })
         {
             return;
         }
@@ -476,7 +514,7 @@ impl DefMap {
             return;
         }
         // The crates of the workspace: a library's are not changed by a flip, and there are thousands of their reads.
-        if !matches!(id.krate(db).data(db).origin, base_db::CrateOrigin::Local { .. }) {
+        if !matches!(id.krate(db).origin(db), base_db::CrateOrigin::Local { .. }) {
             return;
         }
         let Some(stack) = salsa::Backtrace::capture().map(|stack| stack.to_string()) else {
@@ -1338,7 +1376,10 @@ fn crate_module_cell<'db>(db: &'db dyn SourceDatabase, module: ModuleIdLt<'db>) 
 
 #[salsa::tracked(returns(ref), persist)]
 pub(crate) fn local_def_map(db: &dyn SourceDatabase, crate_id: Crate) -> Arc<LocalDefMap> {
-    Arc::clone(&crate_local_def_map(db, crate_id).local)
+    // What a reader holds of a crate's extern prelude is the crate, which is what it is in every revision: what it asks of the prelude it asks of
+    // [`extern_prelude_lookup`], and the prelude itself is the pair's.
+    let _ = db;
+    Arc::new(LocalDefMap { extern_prelude: FxIndexMap::default(), krate: Some(crate_id) })
 }
 
 #[salsa::tracked(returns(ref), persist)]
@@ -1347,8 +1388,7 @@ pub(crate) fn crate_local_def_map(db: &dyn SourceDatabase, crate_id: Crate) -> D
     let _p = tracing::info_span!(
         "crate_def_map_query",
         name=?crate_id
-            .extra_data(db)
-            .display_name
+            .display_name(db)
             .as_ref()
             .map(|it| it.crate_name().to_smolstr())
             .unwrap_or_default()

@@ -154,7 +154,7 @@ impl<'db> UnsafeVisitor<'db> {
             _ => TargetFeatures::default(),
         };
         let krate = resolver.krate();
-        let edition = krate.data(db).edition;
+        let edition = krate.edition(db);
         let target_feature_is_safe = match &krate.workspace_data(db).target {
             Ok(target) => target_feature_is_safe_in_target(target),
             Err(_) => TargetFeatureIsSafeInTarget::No,

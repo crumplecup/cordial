@@ -27,6 +27,19 @@ pub struct RootFileKey {
     pub file: FileId,
 }
 
+/// A source root, for the query that says whether it is one of the workspace's own.
+#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, persist)]
+pub struct RootKey {
+    pub root: u32,
+}
+
+/// Whether the root is one of the workspace's own (see [`crate::LocalRoots`]), asked of one root: what orders the roots it looks a path up in
+/// by it depends on the answer for each root it asked about, and not on the set of every root, which a package added to the workspace changes.
+#[salsa::tracked(persist, returns(copy))]
+pub fn root_is_local(db: &dyn SourceDatabase, key: RootKey) -> bool {
+    crate::LocalRoots::get(db).roots(db).contains(&SourceRootId(*key.root(db)))
+}
+
 /// The file the root holds at the path, if it holds one there.
 #[salsa::tracked(persist, returns(copy))]
 pub fn file_in_root(db: &dyn SourceDatabase, key: RootPathKey) -> Option<FileId> {

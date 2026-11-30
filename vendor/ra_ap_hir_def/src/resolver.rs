@@ -643,7 +643,7 @@ impl<'db> Resolver<'db> {
                 res.add(name, ScopeDef::ModuleDef(def.into()));
             },
         );
-        local_def_map.extern_prelude().for_each(|(name, (def, _extern_crate))| {
+        local_def_map.extern_prelude(db).for_each(|(name, (def, _extern_crate))| {
             res.add(name, ScopeDef::ModuleDef(ModuleDefId::ModuleId(def)));
         });
         BUILTIN_SCOPE.iter().for_each(|(name, &def)| {
@@ -679,10 +679,10 @@ impl<'db> Resolver<'db> {
             })
     }
 
-    pub fn extern_crates_in_scope(&self) -> impl Iterator<Item = (Name, ModuleId)> + '_ {
+    pub fn extern_crates_in_scope<'a>(&'a self, db: &'a dyn SourceDatabase) -> impl Iterator<Item = (Name, ModuleId)> + 'a {
         self.module_scope
             .local_def_map
-            .extern_prelude()
+            .extern_prelude(db)
             .map(|(name, module_id)| (name.clone(), module_id.0))
     }
 

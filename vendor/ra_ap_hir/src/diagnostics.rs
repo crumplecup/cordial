@@ -762,7 +762,7 @@ impl<'a, 'db> DiagnosticsCollector<'a, 'db> {
         style_lints: bool,
     ) {
         let krate = module.krate(db);
-        DiagnosticsCollector { db, krate, edition: krate.data(db).edition, style_lints, acc }
+        DiagnosticsCollector { db, krate, edition: krate.edition(db), style_lints, acc }
             .collect_module(module);
     }
 

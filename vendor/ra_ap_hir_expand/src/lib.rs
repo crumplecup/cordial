@@ -668,8 +668,7 @@ impl MacroCallId {
                         krate = ?loc.krate,
                         krate_name = %loc
                             .krate
-                            .extra_data(db)
-                            .display_name
+                            .display_name(db)
                             .as_ref()
                             .map_or_else(|| "?".to_owned(), |name| name.to_string()),
                         attr_index = attr_ids.invoc_attr().item_tree_index(),

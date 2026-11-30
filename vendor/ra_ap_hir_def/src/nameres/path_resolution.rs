@@ -347,7 +347,7 @@ impl DefMap {
 
                 PerNs::types(local_id.into(), Visibility::Public, None)
             }
-            PathKind::Abs => match self.resolve_path_abs(local_def_map, &mut segments, path) {
+            PathKind::Abs => match self.resolve_path_abs(local_def_map, db, &mut segments, path) {
                 Either::Left(it) => it,
                 Either::Right(reached_fixed_point) => {
                     return ResolvePathResult::empty(reached_fixed_point);
@@ -390,7 +390,7 @@ impl DefMap {
                     None => return ResolvePathResult::empty(ReachedFixedPoint::Yes),
                 };
                 tracing::debug!("resolving {:?} in crate root (+ extern prelude)", segment);
-                self.resolve_name_in_extern_prelude(local_def_map, segment)
+                self.resolve_name_in_extern_prelude(local_def_map, db, segment)
             }
             PathKind::Plain => {
                 let (_, segment) = match segments.next() {
@@ -400,7 +400,7 @@ impl DefMap {
                 tracing::debug!("resolving {:?} in module", segment);
                 self.resolve_name_in_all_preludes(local_def_map, db, segment)
             }
-            PathKind::Abs => match self.resolve_path_abs(local_def_map, &mut segments, path) {
+            PathKind::Abs => match self.resolve_path_abs(local_def_map, db, &mut segments, path) {
                 Either::Left(it) => it,
                 Either::Right(reached_fixed_point) => {
                     return ResolvePathResult::empty(reached_fixed_point);
@@ -426,6 +426,7 @@ impl DefMap {
     fn resolve_path_abs<'a>(
         &self,
         local_def_map: &LocalDefMap,
+        db: &dyn SourceDatabase,
         segments: &mut impl Iterator<Item = (usize, &'a Name)>,
         path: &ModPath,
     ) -> Either<PerNs, ReachedFixedPoint> {
@@ -433,7 +434,7 @@ impl DefMap {
             Some((_, segment)) => segment,
             None => return Either::Right(ReachedFixedPoint::Yes),
         };
-        if let Some(&(def, extern_crate)) = local_def_map.extern_prelude.get(segment) {
+        if let Some((def, extern_crate)) = local_def_map.extern_prelude_entry(db, segment) {
             tracing::debug!("absolute path {:?} resolved to crate {:?}", path, def);
             Either::Left(PerNs::types(
                 def.into(),
@@ -659,7 +660,7 @@ impl DefMap {
                 // they might been shadowed by local names.
                 return PerNs::none();
             }
-            self.resolve_name_in_extern_prelude(local_def_map, name)
+            self.resolve_name_in_extern_prelude(local_def_map, db, name)
         };
         let macro_use_prelude = || self.resolve_in_macro_use_prelude(db, name);
         let prelude = || {
@@ -685,15 +686,15 @@ impl DefMap {
         // Resolve in:
         //  - extern prelude / macro_use prelude
         //  - std prelude
-        let extern_prelude = self.resolve_name_in_extern_prelude(local_def_map, name);
+        let extern_prelude = self.resolve_name_in_extern_prelude(local_def_map, db, name);
         let macro_use_prelude = || self.resolve_in_macro_use_prelude(db, name);
         let prelude = || self.resolve_in_prelude(db, name);
 
         extern_prelude.or_else(macro_use_prelude).or_else(prelude)
     }
 
-    fn resolve_name_in_extern_prelude(&self, local_def_map: &LocalDefMap, name: &Name) -> PerNs {
-        local_def_map.extern_prelude.get(name).map_or(PerNs::none(), |&(it, extern_crate)| {
+    fn resolve_name_in_extern_prelude(&self, local_def_map: &LocalDefMap, db: &dyn SourceDatabase, name: &Name) -> PerNs {
+        local_def_map.extern_prelude_entry(db, name).map_or(PerNs::none(), |(it, extern_crate)| {
             PerNs::types(
                 it.into(),
                 Visibility::Public,
@@ -731,7 +732,7 @@ impl DefMap {
                 // Don't resolve extern prelude in pseudo-module of a block.
                 return PerNs::none();
             }
-            self.resolve_name_in_extern_prelude(local_def_map, name)
+            self.resolve_name_in_extern_prelude(local_def_map, db, name)
         };
 
         from_crate_root.or_else(from_extern_prelude)

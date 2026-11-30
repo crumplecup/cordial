@@ -368,8 +368,7 @@ fn resolved<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Option<Sav
 /// A crate's name, for the log.
 fn crate_name_of(db: &RootDatabase, krate: ra_ap_ide_db::base_db::Crate) -> String {
     krate
-        .extra_data(db)
-        .display_name
+        .display_name(db)
         .as_ref()
         .map_or_else(|| "(unnamed)".to_owned(), ToString::to_string)
 }
@@ -464,7 +463,7 @@ fn find_definition<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Opt
                     tracing::debug!(
                         target: "cordial::semantic::resolve",
                         krate = %crate_name_of(root, *krate),
-                        local = krate.data(root).origin.is_local(),
+                        local = krate.origin(root).is_local(),
                         description = %description_of_text(descriptor),
                         "a description is looked up in the index of what a crate generated"
                     );
@@ -631,6 +630,12 @@ pub(super) struct DefSite {
     /// The root file of the crate the definition is in, when its file is in more than one crate
     /// (a test support module each test binary includes): the file alone does not say which.
     pub(super) krate: String,
+}
+
+/// Whether the description `text` is of a definition that a macro generated (a derive's method, what an attribute macro wrapped), and not one
+/// that is written in a file. A description that does not parse is not said to be generated.
+pub(super) fn generated_by_a_macro(text: &str) -> bool {
+    Site::parse(text).is_some_and(|site| !site.chain.is_empty() || site.member.is_some())
 }
 
 /// A [`DefSite`] with its file named by path, which means the same in every process.
@@ -1075,10 +1080,32 @@ pub(super) fn vfs_path_of(db: &RootDatabase, file: FileId) -> Option<VfsPath> {
     path_of(db, file).map(|path| path.vfs())
 }
 
+/// A path, for the query that says which file the database holds there. One value that does not expire, so that the query has no arguments of
+/// its own for salsa to intern for the revision.
+#[salsa::interned(persist, revisions = usize::MAX)]
+struct PathLookup<'db> {
+    real: bool,
+    #[returns(ref)]
+    text: String,
+}
+
+/// The file the database holds at `path`, as a query of its own: what looks a file up depends on the answer it was given, and not on the roots
+/// the answer was found among. A package added to the workspace is a root more, and every lookup that was made asked the set of them.
+#[salsa::tracked(persist, returns(copy))]
+fn file_at_path<'db>(db: &'db dyn SemanticDatabase, key: PathLookup<'db>) -> Option<FileId> {
+    file_in_roots(db.root_database(), &PathText { real: *key.real(db), text: key.text(db).clone() })
+}
+
 /// The file the database holds at `path`.
 #[instrument(level = "trace", skip(db))]
 #[hotpath::measure]
 fn file_at(db: &RootDatabase, path: &PathText) -> Option<FileId> {
+    let semantic: &dyn SemanticDatabase = db;
+    file_at_path(semantic, PathLookup::new(semantic, path.real, path.text.clone()))
+}
+
+#[instrument(level = "trace", skip(db))]
+fn file_in_roots(db: &RootDatabase, path: &PathText) -> Option<FileId> {
     let wanted = path.vfs();
     // Each root is asked for this path alone, in the order of the roots: what looks a file up depends on the answers it
     // was given, and not on the files the roots have.

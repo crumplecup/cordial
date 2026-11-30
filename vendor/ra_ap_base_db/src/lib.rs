@@ -9,10 +9,11 @@ extern crate rustc_driver as _;
 
 pub use salsa;
 pub use cfg_atoms::{CfgAtomKey, CrateCfg, cfg_atom_enabled};
-pub use root_lookups::{FileCrateKey, FileKey, RootFileKey, RootPathKey, file_in_root, path_in_root};
+pub use root_lookups::{FileCrateKey, FileKey, RootFileKey, RootKey, RootPathKey, file_in_root, path_in_root, root_is_local};
 use span::TextSize;
 
 mod cfg_atoms;
+mod crate_fields;
 mod root_lookups;
 mod change;
 mod editioned_file_id;
@@ -685,7 +686,7 @@ pub fn source_root_crates(db: &dyn SourceDatabase, id: SourceRootId) -> &[Crate]
             .iter()
             .copied()
             .filter(|&krate| {
-                let root_file = krate.data(db).root_file_id;
+                let root_file = krate.root_file(db);
                 db.file_source_root(root_file).source_root_id(db) == id
             })
             .collect()
@@ -699,7 +700,7 @@ pub fn source_root_crates(db: &dyn SourceDatabase, id: SourceRootId) -> &[Crate]
 fn root_files(db: &dyn SourceDatabase, all: AllCrates) -> Box<[(u32, Crate)]> {
     let _ = all;
     let mut table: Vec<(u32, Crate)> =
-        AllCrates::get(db).crates(db).iter().map(|&krate| (krate.data(db).root_file_id.index(), krate)).collect();
+        AllCrates::get(db).crates(db).iter().map(|&krate| (krate.root_file(db).index(), krate)).collect();
     table.sort_by_key(|(file, _)| *file);
     table.dedup_by_key(|(file, _)| *file);
     table.into()
@@ -732,7 +733,7 @@ fn root_dirs(db: &dyn SourceDatabase, all: AllCrates) -> Box<[(u64, String)]> {
         .crates(db)
         .iter()
         .filter_map(|&krate| {
-            let file = krate.data(db).root_file_id;
+            let file = krate.root_file(db);
             let root = db.file_source_root(file).source_root_id(db);
             let dir = db.source_root(root).source_root(db).path_for_file(&file)?.parent()?;
             Some((krate.as_id().as_bits(), format!("{dir}/")))

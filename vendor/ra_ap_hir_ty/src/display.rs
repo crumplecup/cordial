@@ -517,7 +517,7 @@ pub struct DisplayTarget {
 
 impl DisplayTarget {
     pub fn from_crate(db: &dyn HirDatabase, krate: Crate) -> Self {
-        let edition = krate.data(db).edition;
+        let edition = krate.edition(db);
         Self { krate, edition }
     }
 

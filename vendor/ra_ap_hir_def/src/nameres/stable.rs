@@ -232,7 +232,7 @@ impl StableHash for DefMap {
 
 impl StableHash for LocalDefMap {
     fn stable_hash(&self, cx: &mut StableCx<'_>) {
-        let Self { extern_prelude } = self;
+        let Self { extern_prelude, krate: _ } = self;
         cx.tag("local def map");
         cx.unordered(extern_prelude.iter(), |cx, (name, (module, extern_crate))| {
             name.stable_hash(cx);

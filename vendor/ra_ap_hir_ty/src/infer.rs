@@ -1465,7 +1465,7 @@ impl<'db> InferenceContext<'db> {
             data_layout: OnceCell::new(),
             lang_items: table.interner().lang_items(),
             features: resolver.top_level_def_map().features(db),
-            edition: resolver.krate().data(db).edition,
+            edition: resolver.krate().edition(db),
             table,
             tuple_field_accesses_rev: Default::default(),
             resume_yield_tys: None,

@@ -90,7 +90,7 @@ impl WorkspaceInputs {
                 continue;
             };
             let root = AsRef::<std::path::Path>::as_ref(root).to_path_buf();
-            let proc_macro = krate.base().data(db).is_proc_macro;
+            let proc_macro = krate.base().is_proc_macro(db);
             if proc_macro
                 && ProcMacros::get_for_crate(db, krate.base())
                     .is_none_or(|macros| macros.get_error().is_some())

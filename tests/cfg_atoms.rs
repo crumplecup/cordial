@@ -253,7 +253,9 @@ fn what_a_flip_runs_again_does_not_grow_with_the_files_it_does_not_reach() {
         large.get("body_with_source_map_query"),
         "the bodies executed again are the ones that read what the atom changed, not every body"
     );
-    assert_eq!(small.get("inherent_impls_in_crate_query"), Some(&2), "the inherent and trait impls are collected again: {small:?}");
+    // The atom gates a function, and no impl: what collects the impls of a crate read the crate's extern prelude as a whole, which a flip made again,
+    // and each name of it is read now, so a flip that adds a function does not collect them again.
+    assert_eq!(small.get("inherent_impls_in_crate_query"), None, "the inherent and trait impls are not collected again by a flip that adds a function: {small:?}");
     assert_eq!(small, large, "everything the flip executes again is the same in a crate ten times the size");
     assert_eq!(
         large.get("body_with_source_map_query"),
@@ -1445,6 +1447,27 @@ fn dep_after_another_crates_first_map() -> std::collections::BTreeMap<String, us
     })
 }
 
+/// The impls of a crate, as the text of what holds them: empty when the crate has none.
+fn impls_of(db: &RootDatabase, krate: Crate) -> (String, String) {
+    ra_ap_hir::attach_db(db, || (format!("{:?}", InherentImpls::for_crate(db, krate)), format!("{:?}", TraitImpls::for_crate(db, krate))))
+}
+
+/// An atom that gates an impl makes the impls of the crate what they are with it on, and an atom that gates a function does not collect them again:
+/// a flip that does not run the collection again must be one that does not change what it collects.
+#[test]
+fn a_flip_that_gates_an_impl_changes_the_impls_of_the_crate() {
+    let _serial = SERIAL.lock().unwrap();
+    let text = "pub struct Plain;\npub trait Marker {}\n#[cfg(feature = \"a\")]\nimpl Plain { pub fn gated(&self) {} }\n#[cfg(feature = \"a\")]\nimpl Marker for Plain {}\n";
+    let (mut db, krate) = crate_of(&[("lib.rs", text)], CfgOptions::default());
+    let off = impls_of(&db, krate);
+    krate.set_cfg_options(&mut db).to(atoms(&["a"]));
+    let on = impls_of(&db, krate);
+    assert_ne!(off.0, on.0, "the inherent impl the atom gates is collected once it is on: {off:?} {on:?}");
+    assert_ne!(off.1, on.1, "the trait impl the atom gates is collected once it is on: {off:?} {on:?}");
+    krate.set_cfg_options(&mut db).to(CfgOptions::default());
+    assert_eq!(impls_of(&db, krate), off, "and it is what it was with the atom off again");
+}
+
 #[test]
 fn making_the_map_of_one_crate_for_the_first_time_runs_nothing_of_another_crate_again() {
     let _serial = SERIAL.lock().unwrap();
@@ -1452,7 +1475,7 @@ fn making_the_map_of_one_crate_for_the_first_time_runs_nothing_of_another_crate_
     // The map of `app` is made, with what it needs; nothing of `dep` runs again for it.
     let of_dep: std::collections::BTreeMap<_, _> = ran
         .iter()
-        .filter(|(name, _)| !matches!(name.as_str(), "crate_local_def_map" | "external_def_map" | "local_def_map" | "file_item_tree_query" | "HirFileId::ast_id_map_" | "EditionedFileId::parse_" | "real_span_map" | "cfg_atom_enabled" | "crate_module_cell"))
+        .filter(|(name, _)| !matches!(name.as_str(), "crate_local_def_map" | "external_def_map" | "local_def_map" | "file_item_tree_query" | "HirFileId::ast_id_map_" | "EditionedFileId::parse_" | "real_span_map" | "cfg_atom_enabled" | "crate_module_cell" | "crate_edition" | "crate_extra_attrs" | "crate_root_file" | "crate_display_name" | "crate_origin" | "crate_is_proc_macro"))
         .collect();
     assert!(of_dep.is_empty(), "what `dep` has is not run again for a crate it does not use: {ran:?}");
 }

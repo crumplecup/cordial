@@ -101,7 +101,7 @@ pub fn crate_lang_items(db: &dyn SourceDatabase, krate: Crate) -> Option<Box<Lan
         }
     }
 
-    if matches!(krate.data(db).origin, base_db::CrateOrigin::Lang(base_db::LangCrateOrigin::Core)) {
+    if matches!(krate.origin(db), base_db::CrateOrigin::Lang(base_db::LangCrateOrigin::Core)) {
         lang_items.fill_non_lang_core_items(db, crate_def_map);
     }
 
@@ -125,7 +125,7 @@ pub fn lang_items(db: &dyn SourceDatabase, start_crate: Crate) -> LangItems {
     // while nameres.
     //
     // See https://github.com/rust-lang/rust-analyzer/pull/20475 for details.
-    for (_, (module, _)) in local_def_map(db, start_crate).extern_prelude() {
+    for (_, (module, _)) in local_def_map(db, start_crate).extern_prelude(db) {
         // Some crates declares themselves as extern crate like `extern crate self as core`.
         // Ignore these to prevent cycles.
         let krate = module.krate(db);

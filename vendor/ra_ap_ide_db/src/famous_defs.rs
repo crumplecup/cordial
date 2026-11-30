@@ -1,6 +1,6 @@
 //! See [`FamousDefs`].
 
-use base_db::{CrateOrigin, LangCrateOrigin};
+use base_db::LangCrateOrigin;
 use hir::{Crate, Enum, Function, Macro, Module, ScopeDef, Semantics, Trait};
 
 use crate::RootDatabase;
@@ -208,18 +208,8 @@ impl FamousDefs<'_, '_> {
     }
 
     fn find_lang_crate(&self, origin: LangCrateOrigin) -> Option<Crate> {
-        let krate = self.1;
-        let db = self.0.db;
-        if krate.origin(db) == CrateOrigin::Lang(origin) {
-            return Some(krate);
-        }
-
-        let res = krate
-            .dependencies(db)
-            .into_iter()
-            .find(|dep| dep.krate.origin(db) == CrateOrigin::Lang(origin))?
-            .krate;
-        Some(res)
+        // Asked of the crate as a query, so that what asks depends on the answer and not on the crate's every dependency.
+        self.1.base().lang_crate(self.0.db, origin).map(Crate::from)
     }
 
     fn find_def(&self, path: &str) -> Option<ScopeDef<'_>> {

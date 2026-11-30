@@ -70,7 +70,7 @@ pub fn find_path(
             prefix: prefix_kind,
             cfg,
             ignore_local_imports,
-            is_std_item: item_module.krate(db).data(db).origin.is_lang(),
+            is_std_item: item_module.krate(db).origin(db).is_lang(),
             from,
             from_crate,
             crate_root: from_def_map.crate_root(db),
@@ -200,7 +200,7 @@ fn find_path_for_module<'db>(
 
         let root_local_def_map = ctx.crate_root.local_def_map(ctx.db).1;
         // rev here so we prefer looking at renamed extern decls first
-        for (name, (def_id, _extern_crate)) in root_local_def_map.extern_prelude().rev() {
+        for (name, (def_id, _extern_crate)) in root_local_def_map.extern_prelude(ctx.db).rev() {
             if module_crate_root != def_id {
                 continue;
             }
@@ -394,8 +394,8 @@ fn find_in_sysroot<'db>(
     let dependencies = &ctx.from_crate.data(ctx.db).dependencies;
     let mut search = |lang, best_choice: &mut _| {
         if let Some(dep) = dependencies.iter().filter(|it| it.is_sysroot()).find(|dep| {
-            match dep.crate_id.data(ctx.db).origin {
-                CrateOrigin::Lang(l) => l == lang,
+            match dep.crate_id.origin(ctx.db) {
+                CrateOrigin::Lang(l) => *l == lang,
                 _ => false,
             }
         }) {

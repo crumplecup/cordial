@@ -1161,8 +1161,7 @@ impl Printer<'_> {
                     self,
                     "{}",
                     krate
-                        .extra_data(self.db)
-                        .display_name
+                        .display_name(self.db)
                         .as_ref()
                         .map(|it| it.crate_name().symbol().as_str())
                         .unwrap_or("$crate")

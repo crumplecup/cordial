@@ -3065,7 +3065,7 @@ impl<'a, 'db> Evaluator<'a, 'db> {
             Err(e) => {
                 let db = self.db;
                 let loc = variant.lookup(db);
-                let edition = self.crate_id.data(self.db).edition;
+                let edition = self.crate_id.edition(self.db);
                 let name = format!(
                     "{}::{}",
                     EnumSignature::of(self.db, loc.parent).name.display(db, edition),

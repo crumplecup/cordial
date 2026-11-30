@@ -44,7 +44,7 @@ impl SourceDatabase {
         }
         attach_db(&self.db, || {
             for krate in all_crates(&self.db).iter() {
-                if !matches!(krate.data(&self.db).origin, CrateOrigin::Local { .. }) {
+                if !matches!(krate.origin(&self.db), CrateOrigin::Local { .. }) {
                     continue;
                 }
                 let name = ra_ap_hir::Crate::from(*krate)

@@ -521,12 +521,12 @@ pub(crate) fn find_matching_impl<'db>(
     }
 }
 
-#[salsa::tracked(returns(ref))]
+#[salsa::tracked(returns(ref), persist)]
 fn crates_containing_incoherent_inherent_impls(db: &dyn HirDatabase, krate: Crate) -> Box<[Crate]> {
     let _p = tracing::info_span!("crates_containing_incoherent_inherent_impls").entered();
     // We assume that only sysroot crates contain `#[rustc_has_incoherent_inherent_impls]`
     // impls, since this is an internal feature and only std uses it.
-    krate.transitive_deps(db).into_iter().filter(|krate| krate.data(db).origin.is_lang()).collect()
+    krate.transitive_deps(db).into_iter().filter(|krate| krate.origin(db).is_lang()).collect()
 }
 
 pub fn with_incoherent_inherent_impls<'db>(
@@ -711,6 +711,14 @@ fn trait_impls_for_crate(db: &dyn HirDatabase, krate: Crate) -> Arc<TraitImpls<'
     Arc::new(result)
 }
 
+/// The crates among `krate` and its dependencies that have a trait impl: the ones a search of the impls in scope reads something of. A dependency
+/// that has none (one added to the manifest that nothing has been written against) is not among them, and what searched is not asked again
+/// for the list it was given; as a query of its own that is saved, what searched depends on this answer and not on the data of each crate.
+#[salsa::tracked(returns(ref), persist)]
+fn crates_with_trait_impls(db: &dyn HirDatabase, krate: Crate) -> Box<[Crate]> {
+    krate.transitive_deps(db).into_iter().filter(|&dep| !trait_impls_for_crate(db, dep).map.is_empty()).collect()
+}
+
 #[salsa::tracked]
 impl<'db> TraitImpls<'db> {
     pub fn for_crate(db: &'db dyn HirDatabase, krate: Crate) -> &'db Arc<TraitImpls<'db>> {
@@ -731,7 +739,7 @@ impl<'db> TraitImpls<'db> {
 
     #[salsa::tracked(returns(deref))]
     pub fn for_crate_and_deps(db: &'db dyn HirDatabase, krate: Crate) -> Box<[Arc<Self>]> {
-        krate.transitive_deps(db).iter().map(|&dep| Self::for_crate(db, dep).clone()).collect()
+        crates_with_trait_impls(db, krate).iter().map(|&dep| Self::for_crate(db, dep).clone()).collect()
     }
 }
 

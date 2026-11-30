@@ -299,7 +299,7 @@ pub fn parallel_prime_caches(
 
                 sema_work_sender.send(crate_id).ok();
                 sema_total += 1;
-                let origin = &crate_id.data(db).origin;
+                let origin = &crate_id.origin(db);
                 if origin.is_lang() {
                     crate_import_maps_total += 1;
                     import_map_work_sender.send(crate_id).ok();
@@ -333,8 +333,7 @@ pub fn parallel_prime_caches(
 
 fn crate_name(db: &RootDatabase, krate: Crate) -> Symbol {
     krate
-        .extra_data(db)
-        .display_name
+        .display_name(db)
         .as_deref()
         .cloned()
         .unwrap_or_else(|| sym::Integer::get(salsa::plumbing::AsId::as_id(&krate).index() as usize))

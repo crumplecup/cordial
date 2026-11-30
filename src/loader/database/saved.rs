@@ -859,7 +859,7 @@ impl super::SourceDatabase {
                 key = krate.as_id().as_bits(),
                 hex = format_args!("{:#x}", krate.as_id().as_bits()),
                 name = %crate_name(&self.db, *krate),
-                root = %self.vfs.file_path(krate.data(&self.db).root_file_id),
+                root = %self.vfs.file_path(krate.root_file(&self.db)),
                 "an input"
             );
         }

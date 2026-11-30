@@ -42,7 +42,7 @@ pub fn prettify_macro_expansion(
                         target_crate.dependencies.iter().find(|dep| dep.crate_id == macro_def_crate)
                     {
                         make.ident(dep.name.as_str())
-                    } else if let Some(crate_name) = &macro_def_crate.extra_data(db).display_name {
+                    } else if let Some(crate_name) = &macro_def_crate.display_name(db) {
                         make.ident(crate_name.crate_name().as_str())
                     } else {
                         dollar_crate.clone()

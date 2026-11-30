@@ -295,7 +295,7 @@ impl<'a> DeclValidator<'a> {
 
     fn edition(&self, id: impl HasModule) -> span::Edition {
         let krate = id.krate(self.db);
-        krate.data(self.db).edition
+        krate.edition(self.db)
     }
 
     fn validate_struct(&mut self, struct_id: StructId) {

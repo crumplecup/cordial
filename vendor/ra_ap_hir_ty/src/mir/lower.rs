@@ -1978,7 +1978,7 @@ impl<'a, 'db> MirLowerCtx<'a, 'db> {
     }
 
     fn edition(&self) -> Edition {
-        self.krate().data(self.db).edition
+        self.krate().edition(self.db)
     }
 
     fn krate(&self) -> Crate {
@@ -2279,7 +2279,7 @@ pub fn mir_body_query<'db>(
     def: InferBodyId<'db>,
 ) -> Result<'db, MirBody<'db>> {
     let krate = def.krate(db);
-    let edition = krate.data(db).edition;
+    let edition = krate.edition(db);
     let detail = match def {
         InferBodyId::DefWithBodyId(DefWithBodyId::FunctionId(it)) => {
             FunctionSignature::of(db, it).name.display(db, edition).to_string()

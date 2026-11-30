@@ -149,7 +149,7 @@ pub(super) fn collect_defs(
         let micros = |duration: std::time::Duration| u64::try_from(duration.as_micros()).unwrap_or(u64::MAX);
         tracing::info!(
             target: "cordial::def_map",
-            root = ?def_map.krate.data(db).root_file_id,
+            root = ?def_map.krate.root_file(db),
             modules = def_map.modules.len() as u64,
             taken_from_original = taken,
             taken_attr_macro_calls = %taken_calls,
@@ -409,7 +409,7 @@ impl<'db> DefCollector<'db> {
                 // they're dependencies of everything else, so if some collision miraculously occurs
                 // we will resolve it by disambiguating the other crate.
                 let skip = dep.is_sysroot()
-                    && match dep.crate_id.data(self.db).origin {
+                    && match dep.crate_id.origin(self.db) {
                         CrateOrigin::Lang(LangCrateOrigin::Core) => crate_data.no_core,
                         CrateOrigin::Lang(LangCrateOrigin::Std) => {
                             crate_data.no_core || crate_data.no_std
@@ -611,9 +611,10 @@ impl<'db> DefCollector<'db> {
             return;
         }
 
+        let db = self.db;
         let krate = if self.def_map.data.no_std {
             Name::new_symbol_root(sym::core)
-        } else if self.local_def_map().extern_prelude().any(|(name, _)| *name == sym::std) {
+        } else if self.local_def_map().extern_prelude(db).any(|(name, _)| *name == sym::std) {
             Name::new_symbol_root(sym::std)
         } else {
             // If `std` does not exist for some reason, fall back to core. This mostly helps
@@ -2103,7 +2104,7 @@ impl FromPrevious {
             db,
             &modules,
             &directly,
-            krate.data(db).is_proc_macro,
+            krate.is_proc_macro(db),
             &reads,
             &gone,
         );

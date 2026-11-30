@@ -357,20 +357,19 @@ bitflags::bitflags! {
 }
 
 pub fn parse_extra_crate_attrs(db: &dyn SourceDatabase, krate: Crate) -> Option<SourceFile> {
-    let crate_data = krate.data(db);
-    let crate_attrs = &crate_data.crate_attrs;
+    let crate_attrs = krate.extra_attrs(db);
     if crate_attrs.is_empty() {
         return None;
     }
     // All attributes are already enclosed in `#![]`.
     let combined = crate_attrs.concat();
-    let p = SourceFile::parse(&combined, crate_data.edition);
+    let p = SourceFile::parse(&combined, krate.edition(db));
 
     let errs = p.errors();
     if !errs.is_empty() {
         let base_msg = "Failed to parse extra crate-level attribute";
         let crate_name =
-            krate.extra_data(db).display_name.as_ref().map_or("{unknown}", |name| name.as_str());
+            krate.display_name(db).as_ref().map_or("{unknown}", |name| name.as_str());
         let mut errs = errs.iter().peekable();
         let mut offset = TextSize::from(0);
         for raw_attr in crate_attrs {

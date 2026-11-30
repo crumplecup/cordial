@@ -22,8 +22,7 @@ pub(super) fn crate_label(db: &RootDatabase, krate: ra_ap_ide_db::base_db::Crate
 /// A crate's name, or what stands for it when it has none.
 pub(super) fn crate_name(db: &RootDatabase, krate: ra_ap_ide_db::base_db::Crate) -> String {
     krate
-        .extra_data(db)
-        .display_name
+        .display_name(db)
         .as_ref()
         .map_or_else(|| "(unnamed)".to_owned(), ToString::to_string)
 }
@@ -49,7 +48,7 @@ pub(super) fn edition_of(db: &RootDatabase, file: FileId) -> EditionedFileId {
         );
     }
     match first {
-        Some(krate) => EditionedFileId::new(db, file, krate.data(db).edition),
+        Some(krate) => EditionedFileId::new(db, file, krate.edition(db)),
         None => EditionedFileId::current_edition(db, file),
     }
 }

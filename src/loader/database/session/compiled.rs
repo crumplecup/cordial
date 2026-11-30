@@ -24,7 +24,7 @@ pub(super) fn collect(
     let mut pending: Vec<_> = Crate::all(db)
         .into_iter()
         .filter(|krate| {
-            krate.base().data(db).is_proc_macro
+            krate.base().is_proc_macro(db)
                 || vfs
                     .file_path(krate.root_file(db))
                     .as_path()
