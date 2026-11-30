@@ -606,6 +606,7 @@ impl SavedState {
         let prefetch = super::state_chunks::Prefetch::start(&chunk_dir, manifest.iter().flat_map(|entry| entry.chunks.iter()));
         for entry in &manifest {
             let segment_started = std::time::Instant::now();
+            let segment_edges = salsa::edges_expanded();
             let reader =
                 super::state_chunks::chunked_reader(&chunk_dir, entry.entries, &entry.chunks)
                     .map_err(|error| format!("salsa {} unreadable ({error})", entry.name))?;
@@ -624,6 +625,10 @@ impl SavedState {
                 bytes = entry.bytes(),
                 micros = u64::try_from(segment_started.elapsed().as_micros()).unwrap_or(u64::MAX),
                 file_wait_micros = super::state_chunks::take_file_wait_micros(),
+                // What the segment's memos were given to depend on, one copy of each edge of each set they refer to: what the decode of the
+                // segment is proportional to, and what a change that makes memos depend on less shows in.
+                edges = salsa::edges_expanded() - segment_edges,
+                entries = entry.entries,
                 "restored a segment"
             );
         }

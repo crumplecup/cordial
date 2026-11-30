@@ -370,6 +370,7 @@ impl SourceDatabase {
             certified_memos = certified.certified,
             certify_left_memos = certified.left,
             certify_edges = certified.edges,
+            certify_valid_by_durability = certified.valid_by_durability,
             certify_micros = certified.micros,
             "the memos a flip could not have reached were shown valid without running a query"
         );
