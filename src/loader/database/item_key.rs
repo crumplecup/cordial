@@ -468,7 +468,7 @@ fn find_definition<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Opt
                         "a description is looked up in the index of what a crate generated"
                     );
                 }
-                generated_definition(db, GeneratedKey::new(db, *krate, key))
+                generated_definition(db, GeneratedKey::new(db, *krate, file, key))
             })
             .map(SavedDefinition::definition)
     })
@@ -486,15 +486,47 @@ fn find_definition<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Opt
 #[salsa::tracked(returns(copy), persist)]
 #[instrument(level = "trace", skip(db, key))]
 fn generated_definition<'db>(db: &'db dyn SemanticDatabase, key: GeneratedKey<'db>) -> Option<SavedDefinition> {
-    let definition = generated_in(db, *key.krate(db)).get(key.description(db).descriptor(db).as_str()).copied()?;
+    let (krate, file) = (*key.krate(db), *key.file(db));
+    let description = key.description(db).descriptor(db).as_str();
+    // What the file generated, which depends on the modules of that file and on no other file of the crate: an edit to another file does not
+    // make this lookup run again, and a definition that is found there is the one the description names, a description being one definition's.
+    if let Some(found) = generated_in_file(db, ra_ap_ide_db::base_db::FileCrateKey::new(db, file, krate)).get(description) {
+        return Some(*found);
+    }
+    // What is not found there is looked for in what the whole crate generated, which is every definition it declares.
+    let definition = generated_in(db, krate).get(description).copied()?;
     SavedDefinition::of(definition)
+}
+
+/// What the modules of `file` in `krate` declare that a macro generated, by description: the part of [`generated_in`] that a lookup of a
+/// description written in this file reads. Persisted with the definition as what a saved state holds, so that what read it depends on this answer
+/// and on the modules of one file, and not on every definition of the crate.
+#[salsa::tracked(returns(ref), persist)]
+#[instrument(level = "debug", skip(db, key))]
+#[hotpath::measure]
+pub(super) fn generated_in_file(
+    db: &dyn SemanticDatabase,
+    key: ra_ap_ide_db::base_db::FileCrateKey,
+) -> std::collections::HashMap<String, SavedDefinition> {
+    let root = db.root_database();
+    let (file, krate) = (*key.file(db), *key.krate(db));
+    attach_db(root, || {
+        let modules = super::context_crates::modules_written_in(root, krate, file);
+        super::context_crates::declared_in_modules(root, modules)
+            .into_iter()
+            .filter(|definition| {
+                site_of(root, *definition).is_some_and(|site| !site.chain.is_empty() || site.member.is_some() || !site.krate.is_empty())
+            })
+            .filter_map(|definition| Some((describe(root, definition), SavedDefinition::of(definition)?)))
+            .collect()
+    })
 }
 
 /// A definition as a saved state can hold it. A function is saved as `hir` saves it, which has a case for the method a
 /// built-in derive synthesized (it has no id of a function); anything else as the id of the definition. A saved form that was
 /// only the id of a definition lost every derive's method, and with it their saved evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-enum SavedDefinition {
+pub(super) enum SavedDefinition {
     Function(ra_ap_hir::Function),
     Other(ra_ap_hir_def::ModuleDefId),
 }
@@ -521,6 +553,8 @@ impl SavedDefinition {
 #[salsa::interned(persist, revisions = usize::MAX)]
 struct GeneratedKey<'db> {
     krate: ra_ap_ide_db::base_db::Crate,
+    /// The file the description says the definition is generated from: what is looked up first is what that file generated.
+    file: FileId,
     description: ItemKey<'db>,
 }
 

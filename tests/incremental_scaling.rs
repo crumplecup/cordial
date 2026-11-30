@@ -1,0 +1,98 @@
+//! What an edit to one file runs again does not grow with the files it has nothing to do with.
+//!
+//! An incremental run of cordial on itself, after one constant was added to one file, executed 1,665,136 queries: 18,832 of the facts of a function, 198,292 macro
+//! expansions, 38,197 item trees. A constant that nothing reads changes one item tree and the names of one module, and what that runs again is the
+//! readers of that module, not the package. The measure is the growth: the same edit with more files that no gate reaches and nothing reads, and how many more
+//! queries of each kind run for each.
+
+use cordial::{CfgPlanning, CrateTarget, SemanticCargoOptions, SemanticContextKey, SourceDatabase};
+use miette::{IntoDiagnostic, Result};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+fn write(root: &Path, path: &str, text: &str) -> Result<()> {
+    let path = root.join(path);
+    std::fs::create_dir_all(path.parent().expect("a parent")).into_diagnostic()?;
+    std::fs::write(path, text).into_diagnostic()
+}
+
+/// A crate with a function only `kani` has, and one of `files` files of two functions that read no cfg, call one another, and use a macro and a derive.
+fn workspace(files: usize) -> Result<tempfile::TempDir> {
+    let root = tempfile::tempdir().into_diagnostic()?;
+    write(root.path(), "Cargo.toml", "[package]\nname='host'\nversion='0.1.0'\nedition='2024'\n[workspace]\n")?;
+    let mut library = String::from("#[cfg(kani)]\npub fn harness() {}\npub fn ordinary() {}\n");
+    for file in 0..files {
+        library.push_str(&format!("pub mod m{file};\n"));
+        write(
+            root.path(),
+            &format!("src/m{file}.rs"),
+            &format!(
+                "macro_rules! twice {{ ($e:expr) => {{ $e + $e }}; }}\n#[derive(Debug, Clone, PartialEq)]\npub struct S{file}(pub u32);\npub fn f{file}() -> u32 {{ twice!({file}) }}\npub fn g{file}() -> u32 {{ f{file}() + 1 }}\n"
+            ),
+        )?;
+    }
+    write(root.path(), "src/lib.rs", &library)?;
+    Ok(root)
+}
+
+fn paths(root: &Path, files: usize) -> Vec<PathBuf> {
+    let mut paths = vec![root.join("src/lib.rs")];
+    paths.extend((0..files).map(|file| root.join(format!("src/m{file}.rs"))));
+    paths
+}
+
+/// How many times each query ran in a run of the project.
+fn ran_in(root: &Path, options: &SemanticCargoOptions, saved: &cordial::SavedState, paths: &[PathBuf]) -> Result<BTreeMap<String, u64>> {
+    use tracing_subscriber::{Layer, layer::SubscriberExt};
+    let counting = tracing_subscriber::registry().with(cordial::LiveLayer.with_filter(cordial::live_filter())).with(cordial::tracing_fmt_layer());
+    let before = cordial::LiveStatus::global().run_counts();
+    tracing::subscriber::with_default(counting, || {
+        SourceDatabase::load_saved(root, options, Some(saved.clone()))
+            .into_diagnostic()?
+            .project(&CrateTarget::new("host", root), paths)
+            .into_diagnostic()
+    })?;
+    Ok(cordial::LiveStatus::global().ran_since(&before, usize::MAX).into_iter().collect())
+}
+
+/// What a run after a constant was added to the root file ran, of each kind of query, over a package of `files` files.
+fn ran_after_an_edit(files: usize, edited: &str) -> Result<(BTreeMap<String, u64>, BTreeMap<String, u64>)> {
+    let root = workspace(files)?;
+    let state = tempfile::tempdir().into_diagnostic()?;
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
+    let options = SemanticCargoOptions::default()
+        .with_cfg_contexts(vec![SemanticContextKey::enabling(["kani"])])
+        .with_cfg_planning(CfgPlanning::Explicit);
+    let paths = paths(root.path(), files);
+    ran_in(root.path(), &options, &saved, &paths)?;
+    // A run that changes nothing, which does what any run of a saved state does.
+    let nothing = ran_in(root.path(), &options, &saved, &paths)?;
+    let mut text = std::fs::read_to_string(root.path().join(edited)).into_diagnostic()?;
+    text.push_str("\npub const EDIT: u32 = 1;\n");
+    std::fs::write(root.path().join(edited), text).into_diagnostic()?;
+    Ok((nothing, ran_in(root.path(), &options, &saved, &paths)?))
+}
+
+fn grows_with_the_files(edited: &str) -> Result<()> {
+    cordial::init_tracing();
+    let (few, many) = (6, 30);
+    // What the edit made a run do beyond what a run that changed nothing does, at each size.
+    let extra = |(nothing, edit): (BTreeMap<String, u64>, BTreeMap<String, u64>)| -> BTreeMap<String, u64> {
+        edit.into_iter().map(|(name, count)| { let more = count.saturating_sub(nothing.get(&name).copied().unwrap_or(0)); (name, more) }).collect()
+    };
+    let (at_few, at_many) = (extra(ran_after_an_edit(few, edited)?), extra(ran_after_an_edit(many, edited)?));
+    let mut growth: Vec<(String, f64)> = at_many
+        .iter()
+        .map(|(name, count)| (name.clone(), count.saturating_sub(at_few.get(name).copied().unwrap_or(0)) as f64 / (many - few) as f64))
+        .filter(|(_, more)| *more >= 0.5)
+        .collect();
+    growth.sort_by(|a, b| b.1.total_cmp(&a.1));
+    tracing::info!(target: "cordial::specimen", edited, ?growth, "what an edit ran again for each file the edit has nothing to do with");
+    assert!(growth.is_empty(), "an edit to {edited} ran more of these for each file of {few} to {many} that it has nothing to do with: {growth:?}");
+    Ok(())
+}
+
+#[test]
+fn what_an_edit_to_a_leaf_file_runs_again_does_not_grow_with_the_files_nothing_in_it_reaches() -> Result<()> {
+    grows_with_the_files("src/m0.rs")
+}

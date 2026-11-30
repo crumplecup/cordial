@@ -65,6 +65,18 @@ The expectations of `hir_def`'s incremental tests gained `crate_root_file`, `cra
 
 Not done: a dependency that has impls (any real one) still makes every body that reads the impls in scope run again, which is right in principle (the new crate's impls may apply) and could be keyed by trait; and the class of changes to `Cargo.lock` (a version bump of a dependency) was not probed.
 
+### What an edit to one file runs again (`tests/incremental_scaling.rs`)
+
+The perf workflow's incremental run adds a constant to `src/perf/spread.rs` and ran 1,665,136 queries (198,292 macro expansions, 18,832 `direct_facts`, 251,553 `crate_modules_in_file`) in 197 s. The fixture (a crate of 6, then 30, files of a macro, a derive and two functions each, plus a `kani` context; one constant added to one leaf file; what it ran beyond a run that changed nothing) showed what an edit costs for each file it has nothing to do with:
+
+| Per file | Cause | Done |
+|---|---|---|
+| `generated_definition` 3, `StructSignature` 2, `AttrFlags::query_` 1, `places_in` 1 | `generated_in(krate)`, the index of what macros generated, is one non-persisted query over every definition of the crate (`declared_in`, then `site_of` and `describe` of each): any edit to the crate made it again. | `generated_in_file` (persisted, one file: its modules and the modules written inside them); a lookup asks the file's index first and the crate's only for what the file does not have; `generated_in_fingerprint` is made of the files' |
+| the same, through `crate_functions` | one persisted query listing every function of the crate and finding each again from its description | `crate_functions_in_file`, `crate_functions` made of them |
+| every body of the crate on an edit to the crate's root file | `crate_supports_no_std` read the root file's text, non-persisted | persisted. **Not enough**: an edit to `lib.rs` still runs `direct_facts`, `file_facts`, `fn_sig_for_fn` and the rest once for each file of a crate (the stale edge is the root file's text; which non-persisted query reads it per function was not found). Open, and cordial's own `src/lib.rs` is such a file. |
+
+`tests/generated_per_file.rs` checks that the files' indexes say what the crate's does (derive, `macro_rules!` item, macro-made module, included file, inline module): `RUST_LOG=cordial::semantic::generated_check=debug` and `functions_check` say the same on a real run (`unsaid` is what a file does not say; a definition only the crate's index has is still found, by the fallback).
+
 ### Derived functions
 
 A struct with eight derives has seven methods written nowhere, and `functions_in` counts them: cordial primes 60,009 functions for about 10,800 written `fn` items. `prime.workspace_kinds.{written,generated}` and `{written,generated}_micros` in the next record say how many and what each kind cost. If the generated are most of the 129 s, what is asked of them (the evidence of a body that is a template) is the question, and it is Erik's to decide whether the call graph needs them.

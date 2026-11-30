@@ -67,8 +67,34 @@ pub(super) fn def_map_fingerprint(db: &dyn SemanticDatabase, krate: InputCrate) 
 #[hotpath::measure]
 pub(super) fn generated_in_fingerprint(db: &dyn SemanticDatabase, krate: InputCrate) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut descriptions: Vec<&String> = super::item_key::generated_in(db, krate).keys().collect();
+    let root = db.root_database();
+    // What each file of the crate generated, one persisted answer for each: an edit to a file makes its answer run again and no other, and the
+    // fingerprint, which is made of them, is the same when the descriptions are.
+    let mut files = ra_ap_hir_def::nameres::module_files_of(root, krate);
+    files.sort();
+    files.dedup();
+    let mut descriptions: Vec<&String> = files
+        .iter()
+        .flat_map(|file| super::item_key::generated_in_file(db, ra_ap_ide_db::base_db::FileCrateKey::new(db, *file, krate)).keys())
+        .collect();
     descriptions.sort();
+    if tracing::enabled!(target: "cordial::semantic::generated_check", tracing::Level::DEBUG) {
+        // The index of the whole crate is what a description is looked up in when its file does not have it: a definition it has that no file's
+        // index has is one the fingerprint does not say, and what read it would not run again when it changed.
+        let whole = super::item_key::generated_in(db, krate);
+        let said: std::collections::HashSet<&String> = descriptions.iter().copied().collect();
+        let missing: Vec<&String> = whole.keys().filter(|description| !said.contains(description)).collect();
+        let unsaid = missing.len();
+        tracing::debug!(
+            target: "cordial::semantic::generated_check",
+            files = files.len(),
+            said = said.len(),
+            whole = whole.len(),
+            unsaid,
+            examples = ?missing.iter().take(4).collect::<Vec<_>>(),
+            "the descriptions the files of a crate generated, beside those the whole crate did"
+        );
+    }
     // A hasher with no key of its own, so that the same descriptions hash the same in every process.
     let mut hasher = std::hash::DefaultHasher::new();
     descriptions.len().hash(&mut hasher);

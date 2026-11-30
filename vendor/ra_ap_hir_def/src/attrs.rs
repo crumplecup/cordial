@@ -386,7 +386,7 @@ pub fn parse_extra_crate_attrs(db: &dyn SourceDatabase, krate: Crate) -> Option<
 }
 
 /// Whether the crate root declares `#![no_std]`, looking through `cfg_attr` gating.
-#[salsa::tracked(returns(copy))]
+#[salsa::tracked(returns(copy), persist)]
 pub(crate) fn crate_supports_no_std(db: &dyn SourceDatabase, krate: Crate) -> bool {
     fn contains_no_std(meta: ast::Meta) -> bool {
         match meta {

@@ -630,8 +630,15 @@ fn functions_of(db: &RootDatabase, crates: &[Crate]) -> Vec<Function> {
 #[instrument(level = "debug", skip(db))]
 #[hotpath::measure]
 fn functions_in(db: &RootDatabase, krate: Crate) -> Vec<Function> {
+    functions_in_modules(db, krate.modules(db))
+}
+
+/// The functions `modules` declare.
+#[instrument(level = "debug", skip(db, modules))]
+#[hotpath::measure]
+fn functions_in_modules(db: &RootDatabase, modules: Vec<ra_ap_hir::Module>) -> Vec<Function> {
     let mut functions = Vec::new();
-    for module in krate.modules(db) {
+    for module in modules {
         for declaration in module.declarations(db) {
             match declaration {
                 ModuleDef::Function(function) => functions.push(function),
@@ -660,7 +667,9 @@ pub(super) struct CrateFunctions {
     pub(super) unfound: usize,
 }
 
-/// The functions of the crate `scope` describes: see [`CrateFunctions`].
+/// The functions of the crate `scope` describes: see [`CrateFunctions`]. Made of the answer for each file of the crate, so that an edit to one file asks again
+/// what that file declares and no other: finding that a function can be found again from its description is a lookup of each, and the crate has tens of
+/// thousands.
 #[salsa::tracked(persist, returns(ref))]
 #[instrument(level = "debug", skip(db, scope))]
 #[hotpath::measure]
@@ -678,8 +687,50 @@ pub(super) fn crate_functions<'db>(
             index.unfound = 1;
             return index;
         };
+        let mut files = ra_ap_hir_def::nameres::module_files_of(root, krate.base());
+        files.sort();
+        files.dedup();
+        for file in &files {
+            let of_file = crate_functions_in_file(db, ra_ap_ide_db::base_db::FileCrateKey::new(db, *file, krate.base()));
+            index.found.extend(of_file.found.iter().cloned());
+            index.unfound += of_file.unfound;
+        }
+        if tracing::enabled!(target: "cordial::semantic::functions_check", tracing::Level::DEBUG) {
+            // What the files of the crate do not say is not primed from the saved descriptions, and is evaluated when the projection asks for it.
+            let whole = functions_in(root, krate).len();
+            tracing::debug!(
+                target: "cordial::semantic::functions_check",
+                files = files.len(),
+                said = (index.found.len() + index.unfound) as u64,
+                whole = whole as u64,
+                "the functions the files of a crate declare, beside those the whole crate does"
+            );
+        }
+        if index.unfound > 0 {
+            // Said where it is found out: one such function makes the run enumerate every function of the workspace.
+            tracing::info!(
+                target: "cordial::semantic::fallback",
+                unfound = index.unfound as u64,
+                found = index.found.len() as u64,
+                "functions of a crate that a description does not find again"
+            );
+        }
+        index
+    })
+}
+
+/// The functions that the modules of `file` in a crate declare, with how many of them a description cannot find again: [`crate_functions`] of one file.
+#[salsa::tracked(persist, returns(ref))]
+#[instrument(level = "debug", skip(db, key))]
+#[hotpath::measure]
+fn crate_functions_in_file(db: &dyn SemanticDatabase, key: ra_ap_ide_db::base_db::FileCrateKey) -> CrateFunctions {
+    let root = db.root_database();
+    let (file, krate) = (*key.file(db), *key.krate(db));
+    attach_db(root, || {
+        let mut index = CrateFunctions { found: Vec::new(), unfound: 0 };
         let mut unfound_examples: Vec<String> = Vec::new();
-        for function in functions_in(root, krate) {
+        let modules = super::context_crates::modules_written_in(root, krate, file);
+        for function in functions_in_modules(root, modules) {
             let definition = ModuleDef::Function(function);
             let key = item_key::key_of(root, definition);
             if item_key::finds(db, key, definition) {
@@ -692,13 +743,12 @@ pub(super) fn crate_functions<'db>(
             }
         }
         if index.unfound > 0 {
-            // Said where it is found out: one such function makes the run enumerate every function of the workspace.
             tracing::info!(
                 target: "cordial::semantic::fallback",
                 unfound = index.unfound as u64,
                 found = index.found.len() as u64,
                 examples = ?unfound_examples,
-                "functions of a crate that a description does not find again"
+                "functions of a file that a description does not find again"
             );
         }
         index

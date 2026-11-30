@@ -202,8 +202,38 @@ pub(in crate::loader::database) fn functions_of(db: &RootDatabase, krate: Crate)
 #[instrument(level = "debug", skip(db))]
 #[hotpath::measure]
 pub(super) fn declared_in(db: &RootDatabase, krate: Crate) -> Vec<ModuleDef> {
+    declared_in_modules(db, krate.modules(db))
+}
+
+/// The modules of `krate` that `file` is the module of, and the modules written inside them, which are the file's too: a derive in `mod inner { ... }`, or in a
+/// module that a macro called in the file made, is generated from the file. A module with a file of its own is another file's.
+#[instrument(level = "debug", skip(db))]
+#[hotpath::measure]
+pub(super) fn modules_written_in(db: &RootDatabase, krate: ra_ap_ide_db::base_db::Crate, file: ra_ap_vfs::FileId) -> Vec<ra_ap_hir::Module> {
+    let mut modules: Vec<ra_ap_hir::Module> =
+        ra_ap_hir_def::nameres::modules_in_file_of(db, krate, file).into_iter().map(ra_ap_hir::Module::from).collect();
+    let mut at = 0;
+    while at < modules.len() {
+        let inside: Vec<_> = modules[at]
+            .children(db)
+            .filter(|child| matches!(child.definition_source(db).value, ra_ap_hir::ModuleSource::Module(_)))
+            .collect();
+        for child in inside {
+            if !modules.contains(&child) {
+                modules.push(child);
+            }
+        }
+        at += 1;
+    }
+    modules
+}
+
+/// What `modules` declare, as [`declared_in`] says it for the modules of a crate.
+#[instrument(level = "debug", skip(db, modules))]
+#[hotpath::measure]
+pub(super) fn declared_in_modules(db: &RootDatabase, modules: Vec<ra_ap_hir::Module>) -> Vec<ModuleDef> {
     let mut found = Vec::new();
-    for module in krate.modules(db) {
+    for module in modules {
         found.extend(module.declarations(db));
         for implementation in module.impl_defs(db) {
             found.extend(implementation.items(db).into_iter().map(associated));
