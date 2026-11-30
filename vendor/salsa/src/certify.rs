@@ -85,7 +85,7 @@ impl Drop for Exclusive {
 const DEPTH: usize = 4_000;
 
 /// How many kinds of leaving are named in a report.
-const NAMED: usize = 12;
+const NAMED: usize = 40;
 
 /// Where a memo stands.
 #[derive(Clone, Copy)]
@@ -109,9 +109,24 @@ enum Kind {
     Record,
 }
 
+/// Why a memo cannot be shown valid by what it read.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Unshown {
+    /// Its value is provisional, or it was part of a cycle.
+    Provisional,
+    /// Its value was assigned by another query (`specify`).
+    Specified,
+    /// It read something untracked, so what it read is not all there is.
+    Untracked,
+}
+
 /// What kept a memo from being shown valid.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Blocker {
+    /// The memo itself cannot be shown valid by what it read: it is no more than that.
+    Itself(Unshown),
+    /// What it read is nested too deeply to follow here.
+    TooDeep,
     Watermark,
     Set,
     /// A dependency on this ingredient, and whether it was known to have changed (and not only unknown).
@@ -225,11 +240,11 @@ impl Pass<'_> {
             return Some(view.changed_at);
         }
         let Some(edges) = view.edges else {
-            return self.leave(key, None);
+            return self.leave(key, view.unshown.map(Blocker::Itself));
         };
         if self.depth >= DEPTH {
             self.report.too_deep += 1;
-            return self.leave(key, None);
+            return self.leave(key, Some(Blocker::TooDeep));
         }
         self.standing.insert(key, Standing::Reading);
         self.depth += 1;
@@ -285,6 +300,10 @@ impl Pass<'_> {
             .iter()
             .map(|((query, blocker), count)| {
                 let blocker = match blocker {
+                    Blocker::Itself(Unshown::Provisional) => "itself provisional or in a cycle".to_owned(),
+                    Blocker::Itself(Unshown::Specified) => "itself assigned by another query".to_owned(),
+                    Blocker::Itself(Unshown::Untracked) => "itself read something untracked".to_owned(),
+                    Blocker::TooDeep => "what it read is nested too deeply".to_owned(),
                     Blocker::Watermark => "watermark changed".to_owned(),
                     Blocker::Set => "a set changed or is not known".to_owned(),
                     Blocker::Ingredient(index, changed) => {

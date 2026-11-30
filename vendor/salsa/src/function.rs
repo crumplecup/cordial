@@ -169,6 +169,8 @@ pub(crate) struct CertifyView<'db> {
     /// What it read, when it was derived by a query whose every input was tracked and that is no part of a cycle: only such a memo
     /// can be shown unchanged by what it read.
     pub(crate) edges: Option<crate::zalsa_local::QueryEdges<'db>>,
+    /// Why there are no edges, when there are none.
+    pub(crate) unshown: Option<crate::certify::Unshown>,
     /// Whether no input of the memo's durability has changed since it was verified: valid as a shallow verification finds it, with
     /// nothing read and nothing to mark. Not said of a memo that is provisional or in a cycle.
     pub(crate) valid_by_durability: bool,
@@ -550,15 +552,18 @@ where
         let header = memo.header();
         // A memo that is provisional, or was part of a cycle, is not shown unchanged by what it read.
         let settled = !header.may_be_provisional() && header.revisions.cycle_heads().is_empty();
-        let edges = match header.origin() {
-            crate::zalsa_local::QueryOriginRef::Derived(edges) if settled => Some(edges),
-            _ => None,
+        let (edges, unshown) = match header.origin() {
+            crate::zalsa_local::QueryOriginRef::Derived(edges) if settled => (Some(edges), None),
+            _ if !settled => (None, Some(crate::certify::Unshown::Provisional)),
+            crate::zalsa_local::QueryOriginRef::Assigned(_) => (None, Some(crate::certify::Unshown::Specified)),
+            _ => (None, Some(crate::certify::Unshown::Untracked)),
         };
         let verified_at = header.verified_at.load();
         Some(CertifyView {
             verified_at,
             changed_at: header.revisions.changed_at,
             edges,
+            unshown,
             valid_by_durability: settled && zalsa.last_changed_revision(header.revisions.durability) <= verified_at,
             memo,
         })
