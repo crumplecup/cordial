@@ -503,7 +503,7 @@ fn resolve_impl_trait_item<'db>(
         infcx: &infcx,
         resolver: &resolver,
         param_env: param_env.param_env,
-        traits_in_scope: &traits_in_scope,
+        traits_in_scope: Some(&traits_in_scope),
         edition: krate.edition(db),
         features,
         call_span: hir_ty::Span::Dummy,

@@ -44,7 +44,7 @@ use base_db::{Crate, FxIndexMap};
 use either::Either;
 use hir_def::{
     AdtId, AssocItemId, AttrDefId, DefWithBodyId, ExpressionStoreOwnerId, FieldId, FunctionId,
-    GenericDefId, GenericParamId, HasModule, LocalFieldId, Lookup, TraitId, TupleFieldId, TupleId,
+    GenericDefId, GenericParamId, HasModule, LocalFieldId, Lookup, TupleFieldId, TupleId,
     VariantId,
     attrs::AttrFlags,
     expr_store::{Body, ExpressionStore, HygieneId, body::Param, path::Path},
@@ -1374,7 +1374,6 @@ pub(crate) struct InferenceContext<'db> {
     pub(crate) lang_items: &'db LangItems,
     pub(crate) features: &'db UnstableFeatures,
     /// The traits in scope, disregarding block modules. This is used for caching purposes.
-    traits_in_scope: FxHashSet<TraitId>,
     pub(crate) result: InferenceResult<'db>,
     tuple_field_accesses_rev:
         IndexSet<Tys<'db>, std::hash::BuildHasherDefault<rustc_hash::FxHasher>>,
@@ -1478,7 +1477,6 @@ impl<'db> InferenceContext<'db> {
             generics: OnceCell::new(),
             identity_args: OnceCell::new(),
             store,
-            traits_in_scope: resolver.traits_in_scope(db),
             resolver,
             diverges: Diverges::Maybe,
             breakables: Vec::new(),
@@ -2606,15 +2604,6 @@ impl<'db> InferenceContext<'db> {
     fn resolve_va_list(&self) -> Option<AdtId> {
         let struct_ = self.lang_items.VaList?;
         Some(struct_.into())
-    }
-
-    pub(crate) fn get_traits_in_scope(&self) -> Either<FxHashSet<TraitId>, &FxHashSet<TraitId>> {
-        let mut b_traits = self.resolver.traits_in_scope_from_block_scopes(self.db).peekable();
-        if b_traits.peek().is_some() {
-            Either::Left(self.traits_in_scope.iter().copied().chain(b_traits).collect())
-        } else {
-            Either::Right(&self.traits_in_scope)
-        }
     }
 
     fn has_applicable_non_exhaustive(&self, def: AttrDefId) -> bool {

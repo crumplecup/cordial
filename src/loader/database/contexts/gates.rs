@@ -31,6 +31,9 @@ pub(super) struct CfgHost {
     pub(super) seen: BTreeSet<String>,
     /// The names it defines for other crates (see `Reach::Defined`).
     pub(super) defined: BTreeSet<String>,
+    /// The name of the module when the item is `mod name;`: the file the module is in is gated by it, and has no gate of its own.
+    #[serde(default)]
+    pub(super) module_file: Option<String>,
 }
 
 /// What a `cfg_attr` adds when its predicate holds.
@@ -206,6 +209,10 @@ impl FileGates {
                 written,
                 seen,
                 defined: super::flips::host_names(&host, Reach::Defined),
+                module_file: ast::Module::cast(host.clone())
+                    .filter(|module| module.item_list().is_none())
+                    .and_then(|module| ra_ap_syntax::ast::HasName::name(&module))
+                    .map(|name| name.text().to_string()),
             });
         }
         gates

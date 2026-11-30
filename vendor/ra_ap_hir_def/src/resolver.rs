@@ -717,6 +717,30 @@ impl<'db> Resolver<'db> {
         traits
     }
 
+    /// The traits in scope that have an item called `name`: what a method call by name looks the method up in. The traits of the module and of the prelude are one
+    /// answer of the module for the name (see [`crate::nameres::module_traits_with_item`]), which is the same when a trait with no such item is added to the
+    /// module; the traits of the blocks the resolver is in and of the impl it is in are read as they are written.
+    pub fn traits_in_scope_with_item(&self, db: &dyn SourceDatabase, name: &Name) -> FxHashSet<TraitId> {
+        let mut traits = FxHashSet::default();
+        for scope in self.scopes() {
+            match scope {
+                Scope::BlockScope(m) => traits.extend(m.def_map.module_data(db, m.module_id).scope.traits()),
+                &Scope::GenericParams { def: GenericDefId::ImplId(impl_), .. } => {
+                    let impl_data = ImplSignature::of(db, impl_);
+                    if let Some(target_trait) = impl_data.target_trait
+                        && let Some(TypeNs::TraitId(trait_)) = self
+                            .resolve_path_in_type_ns_fully(db, &impl_data.store[target_trait.path])
+                    {
+                        traits.insert(trait_);
+                    }
+                }
+                _ => (),
+            }
+        }
+        traits.extend(crate::nameres::module_traits_with_item(db, self.module_scope.module_id, name));
+        traits
+    }
+
     pub fn traits_in_scope_from_block_scopes<'a>(&'a self, db: &'a dyn SourceDatabase) -> impl Iterator<Item = TraitId> + 'a {
         self.scopes()
             .filter_map(|scope| match scope {

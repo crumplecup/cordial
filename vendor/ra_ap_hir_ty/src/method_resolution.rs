@@ -67,7 +67,9 @@ pub struct MethodResolutionContext<'a, 'db> {
     pub infcx: &'a InferCtxt<'db>,
     pub resolver: &'a Resolver<'db>,
     pub param_env: ParamEnv<'db>,
-    pub traits_in_scope: &'a FxHashSet<TraitId>,
+    /// The traits in scope when the caller says them, and when it does not (`None`) those of the resolver, asked for by the name of the method when a method is looked up by name:
+    /// what asks depends on the traits of the module that have an item of that name, and not on every trait the module has.
+    pub traits_in_scope: Option<&'a FxHashSet<TraitId>>,
     pub edition: Edition,
     pub features: &'a UnstableFeatures,
     pub call_span: Span,
@@ -183,16 +185,11 @@ impl<'db> InferenceContext<'db> {
         receiver_span: Span,
         f: impl FnOnce(&MethodResolutionContext<'_, 'db>) -> R,
     ) -> R {
-        let traits_in_scope = self.get_traits_in_scope();
-        let traits_in_scope = match &traits_in_scope {
-            Either::Left(it) => it,
-            Either::Right(it) => *it,
-        };
         let ctx = MethodResolutionContext {
             infcx: &self.table.infer_ctxt,
             resolver: &self.resolver,
             param_env: self.table.param_env,
-            traits_in_scope,
+            traits_in_scope: None,
             edition: self.edition,
             features: self.features,
             call_span,
@@ -549,7 +546,7 @@ pub fn with_incoherent_inherent_impls<'db>(
     let _p = tracing::info_span!("incoherent_inherent_impls").entered();
     let crates = crates_containing_incoherent_inherent_impls(db, krate);
     for &krate in crates {
-        crate_inherent_impls_for_type(db, krate, self_ty, &mut callback);
+        crate_inherent_impls_for_type(db, krate, self_ty, None, &mut callback);
     }
 }
 
@@ -561,6 +558,9 @@ struct InherentForType {
     krate: Crate,
     #[returns(ref)]
     ty: saved::SavedSimplified,
+    /// The name of the item that is looked for: the impls that have an item of that name, and not every impl the crate has for the type.
+    #[returns(ref)]
+    name: Option<Name>,
 }
 
 /// The inherent impls `krate` has for a type: the one thing of the crate's index that asking about the type depends on. A body that calls a method on a type
@@ -568,15 +568,26 @@ struct InherentForType {
 #[salsa::tracked(returns(ref), persist)]
 fn inherent_impls_of_type(db: &dyn HirDatabase, key: InherentForType) -> Box<[ImplId]> {
     match key.ty(db).to::<serde::de::value::Error>() {
-        Ok(self_ty) => InherentImpls::for_crate(db, key.krate(db)).for_self_ty(&self_ty).into(),
+        Ok(self_ty) => InherentImpls::for_crate(db, key.krate(db))
+            .for_self_ty(&self_ty)
+            .iter()
+            .copied()
+            .filter(|&impl_| key.name(db).as_ref().is_none_or(|name| impl_.impl_items(db).items.iter().any(|(item, _)| item == name)))
+            .collect(),
         Err(_) => Box::default(),
     }
 }
 
 /// The impls of the crate for the type, from the query of the type when the type has a form a saved state can hold and from the index when it has not.
-fn crate_inherent_impls_for_type<'db>(db: &'db dyn HirDatabase, krate: Crate, self_ty: &SimplifiedType<'db>, callback: &mut dyn FnMut(&[ImplId])) {
+fn crate_inherent_impls_for_type<'db>(
+    db: &'db dyn HirDatabase,
+    krate: Crate,
+    self_ty: &SimplifiedType<'db>,
+    name: Option<&Name>,
+    callback: &mut dyn FnMut(&[ImplId]),
+) {
     match saved::SavedSimplified::of::<serde::de::value::Error>(self_ty) {
-        Ok(ty) => callback(inherent_impls_of_type(db, InherentForType::new(db, krate, ty))),
+        Ok(ty) => callback(inherent_impls_of_type(db, InherentForType::new(db, krate, ty, name.cloned()))),
         Err(_) => callback(InherentImpls::for_crate(db, krate).for_self_ty(self_ty)),
     }
 }
@@ -698,13 +709,14 @@ impl<'db> InherentImpls<'db> {
         krate: Crate,
         block: Option<BlockIdLt<'db>>,
         self_ty: &SimplifiedType<'db>,
+        name: Option<&Name>,
         for_each: &mut dyn FnMut(&[ImplId]),
     ) {
         let blocks = std::iter::successors(block, |block| block.module(db).block(db));
         for impls in blocks.filter_map(|block| Self::for_block(db, block).as_deref()) {
             for_each(impls.for_self_ty(self_ty));
         }
-        crate_inherent_impls_for_type(db, krate, self_ty, for_each);
+        crate_inherent_impls_for_type(db, krate, self_ty, name, for_each);
     }
 }
 

@@ -2022,6 +2022,61 @@ fn a_flip_that_gates_an_inherent_impl_of_a_type_infers_only_the_bodies_that_call
          pub fn calls_extra(a: &A) -> u8 {{ a.extra() }}\npub fn calls_plain(b: &B) -> u8 {{ b.plain() }}\n"
     );
     let ran = inferred_again_by_flipping(&[("lib.rs", &gated)], &atoms(&["a"]));
-    // The two bodies that call a method on `A` (`one`, which could have been an inherent method of `A`, and `extra`): the two that call methods on `B` are not.
-    assert_eq!(ran, 2, "only the bodies that call a method on the type the atom adds a method to are inferred again");
+    // The body that calls the method the atom adds. The one that calls `one` on the same type is not: the impls asked for are those that have an item called `one`.
+    assert_eq!(ran, 1, "only the body that calls the method the atom adds is inferred again");
+}
+
+/// The bodies of a crate that nothing in the gates below reaches: a call of a function of the crate, a call of a method of a trait on a type of the crate, an
+/// associated function, a closure, a `match`.
+const UNRELATED: &str = "pub struct Plain(pub u8);\npub trait Greet { fn greet(&self) -> u8; }\nimpl Greet for Plain { fn greet(&self) -> u8 { self.0 } }\n\
+    impl Plain { pub fn new() -> Plain { Plain(1) } pub fn get(&self) -> u8 { self.0 } }\n\
+    pub fn plain_arithmetic(a: u8) -> u8 { a + 2 }\npub fn plain_call() -> u8 { plain_arithmetic(3) }\n\
+    pub fn plain_method(p: &Plain) -> u8 { p.get() + p.greet() }\npub fn plain_assoc() -> u8 { Plain::new().0 }\n\
+    pub fn plain_match(a: u8) -> u8 { match a { 0 => 1, n => n } }\npub fn plain_closure() -> u8 { let f = |x: u8| x + 1; f(4) }\n";
+
+/// What a flip that gates one kind of item makes of the bodies that nothing reaches: a gate adds what it gates, which is new and is read by what asks for it, and nothing
+/// else in the crate runs again. Each case is the item, and how many bodies are inferred again (the new ones, and the ones that ask for what it adds).
+#[test]
+fn a_flip_that_gates_one_item_infers_again_only_what_asks_for_it() {
+    let _serial = SERIAL.lock().unwrap();
+    let cases: &[(&str, &str, usize)] = &[
+        ("a function", "#[cfg(feature = \"a\")]\npub fn gated() -> u8 { 9 }\n", 1),
+        ("a struct", "#[cfg(feature = \"a\")]\npub struct Gated(pub u8);\n", 0),
+        ("an enum", "#[cfg(feature = \"a\")]\npub enum GatedEnum { One, Two }\n", 0),
+        ("a trait", "#[cfg(feature = \"a\")]\npub trait GatedTrait { fn gated(&self) -> u8; }\n", 0),
+        ("a module with a function", "#[cfg(feature = \"a\")]\npub mod gated_module { pub fn inside() -> u8 { 9 } }\n", 1),
+        ("a constant", "#[cfg(feature = \"a\")]\npub const GATED: u8 = 3;\n", 0),
+        ("a static", "#[cfg(feature = \"a\")]\npub static GATED: u8 = 3;\n", 0),
+        ("a type alias", "#[cfg(feature = \"a\")]\npub type GatedAlias = u8;\n", 0),
+        ("a macro", "#[cfg(feature = \"a\")]\nmacro_rules! gated_macro { () => { 1 } }\n", 0),
+        ("a use", "#[cfg(feature = \"a\")]\nuse self::Plain as GatedName;\n", 0),
+        ("an inherent impl of another type", "pub struct Other;\n#[cfg(feature = \"a\")]\nimpl Other { pub fn gated(&self) -> u8 { 9 } }\n", 0),
+        ("an impl of a trait for another type", "pub struct Other;\n#[cfg(feature = \"a\")]\nimpl Greet for Other { fn greet(&self) -> u8 { 9 } }\n", 0),
+        ("an impl of another trait for the type", "pub trait Other { fn other(&self) -> u8; }\n#[cfg(feature = \"a\")]\nimpl Other for Plain { fn other(&self) -> u8 { 9 } }\n", 0),
+        ("a blanket impl of another trait", "pub trait Other { fn other(&self) -> u8; }\n#[cfg(feature = \"a\")]\nimpl<T> Other for T { fn other(&self) -> u8 { 9 } }\n", 0),
+        ("a field of another type", "pub struct Other { pub one: u8, #[cfg(feature = \"a\")] pub two: u8 }\n", 0),
+        ("a variant of another enum", "pub enum Other { One, #[cfg(feature = \"a\")] Two }\n", 0),
+        (
+            "a trait whose method a body calls",
+            "#[cfg(feature = \"a\")]\npub trait GatedMethods { fn gated_method(&self) -> u8; }\n#[cfg(feature = \"a\")]\nimpl GatedMethods for Plain { fn gated_method(&self) -> u8 { 1 } }\npub fn calls_gated(p: &Plain) -> u8 { p.gated_method() }\n",
+            1,
+        ),
+        ("an inherent method of the type", "#[cfg(feature = \"a\")]\nimpl Plain { pub fn gated_other(&self) -> u8 { 1 } }\n", 0),
+        ("an inherent method of the type that a body calls", "#[cfg(feature = \"a\")]\nimpl Plain { pub fn gated_called(&self) -> u8 { 1 } }\npub fn calls_gated_method(p: &Plain) -> u8 { p.gated_called() }\n", 1),
+        ("a use of a trait", "pub trait Other { fn other(&self) -> u8; }\n#[cfg(feature = \"a\")]\nuse self::Other as _;\n", 0),
+        ("a module with a trait", "#[cfg(feature = \"a\")]\npub mod gated_traits { pub trait Inner { fn inner(&self) -> u8; } }\n", 0),
+        ("an extern crate", "#[cfg(feature = \"a\")]\nextern crate self as gated_self;\n", 0),
+        ("an empty impl", "#[cfg(feature = \"a\")]\nimpl Plain {}\n", 0),
+        ("a derive that no lang item is for", "#[cfg_attr(feature = \"a\", derive(Clone))]\npub struct Derived(pub u8);\n", 0),
+        ("a method of another type's trait", "pub trait Other { #[cfg(feature = \"a\")] fn gated(&self) -> u8 { 1 } }\n", 0),
+    ];
+    let mut failures = Vec::new();
+    for (kind, gated, expected) in cases {
+        let text = format!("{UNRELATED}{gated}");
+        let ran = inferred_again_by_flipping(&[("lib.rs", &text)], &atoms(&["a"]));
+        if ran != *expected {
+            failures.push(format!("{kind}: {ran} bodies inferred again, {expected} expected"));
+        }
+    }
+    assert!(failures.is_empty(), "a flip that gates an item runs again what does not ask for it: {failures:#?}");
 }

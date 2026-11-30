@@ -79,6 +79,9 @@ pub(super) struct Relevance {
     held: BTreeSet<FileId>,
     /// The names a changed gate defines or shows, and the macros that make things under a cfg.
     names: BTreeSet<String>,
+    /// The names of the modules that a gate on an atom the context changes declares with a file of their own (`#[cfg(unix)] mod platform;`): the file is
+    /// not gated by anything it says, and is as much in or out of the context as the module is.
+    module_files: BTreeSet<String>,
     /// How many derives and attribute macros a `cfg_attr` on an atom of the context adds that are not known to add nothing that other code
     /// calls: each makes every file read.
     unknown_derives: u32,
@@ -159,6 +162,7 @@ impl Relevance {
                 relevance.everything |= gates.binds_unnamed;
                 for host in &gates.cfg_hosts {
                     relevance.names.extend(host.defined.iter().cloned());
+                    relevance.module_files.extend(host.module_file.iter().cloned());
                 }
             }
         }
@@ -193,6 +197,18 @@ impl Relevance {
     #[instrument(level = "trace", skip(self, db))]
     pub(super) fn reaches(&self, db: &RootDatabase, file: FileId) -> bool {
         if self.everything || self.held.contains(&file) || !self.considered.contains(&file) || !has_a_source_root(db, file) {
+            return true;
+        }
+        if !self.module_files.is_empty()
+            && super::super::item_key::vfs_path_of(db, file)
+                .and_then(|path| path.as_path().map(|path| std::path::PathBuf::from(path.as_str())))
+                .is_none_or(|path| {
+                    path.components().any(|part| {
+                        let part = std::path::Path::new(part.as_os_str());
+                        self.module_files.contains(&part.file_stem().map_or_else(String::new, |stem| stem.to_string_lossy().into_owned()))
+                    })
+                })
+        {
             return true;
         }
         gates_of(db, file).is_none_or(|gates| !gates.idents.is_disjoint(&self.names))

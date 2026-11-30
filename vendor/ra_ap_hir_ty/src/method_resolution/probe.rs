@@ -564,6 +564,9 @@ trait ProbeChoice<'db>: Sized {
 
     fn final_choice_from_err(err: MethodError<'db>) -> Self::FinalChoice;
 
+    /// The name of the item that is looked for, when it is looked for by name.
+    fn item_name(this: &ProbeContext<'_, 'db, Self>) -> Option<Name>;
+
     fn choose(this: ProbeContext<'_, 'db, Self>) -> Self::FinalChoice;
 }
 
@@ -709,6 +712,10 @@ impl<'db> ProbeChoice<'db> for ProbeForNameChoice<'db> {
         ControlFlow::Continue(())
     }
 
+    fn item_name(this: &ProbeContext<'_, 'db, Self>) -> Option<Name> {
+        Some(this.choice.item_name.clone())
+    }
+
     fn final_choice_from_err(err: MethodError<'db>) -> Self::FinalChoice {
         Err(err)
     }
@@ -803,6 +810,10 @@ impl<'db> ProbeChoice<'db> for ProbeAllChoice<'db> {
         _instantiate_self_ty_obligations: &[PredicateObligation<'db>],
     ) -> ControlFlow<Self::Choice> {
         ControlFlow::Continue(())
+    }
+
+    fn item_name(_this: &ProbeContext<'_, 'db, Self>) -> Option<Name> {
+        None
     }
 
     fn final_choice_from_err(_err: MethodError<'db>) -> Self::FinalChoice {
@@ -1004,6 +1015,7 @@ impl<'a, 'db, Choice: ProbeChoice<'db>> ProbeContext<'a, 'db, Choice> {
             module.krate(self.db()),
             module.block(self.db()),
             self_ty,
+            Choice::item_name(self).as_ref(),
             &mut |impls| {
                 for &impl_def_id in impls {
                     self.assemble_inherent_impl_probe(impl_def_id, receiver_steps);
@@ -1116,7 +1128,16 @@ impl<'a, 'db, Choice: ProbeChoice<'db>> ProbeContext<'a, 'db, Choice> {
 
     #[instrument(level = "debug", skip(self))]
     fn assemble_extension_candidates_for_traits_in_scope(&mut self) {
-        for &trait_did in self.ctx.traits_in_scope {
+        let traits: Vec<TraitId> = match self.ctx.traits_in_scope {
+            Some(traits) => traits.iter().copied().collect(),
+            // The traits of the resolver that have an item of the name asked for: one answer of the module for the name, which is the same when a trait that has no
+            // such item is added to it.
+            None => match Choice::item_name(self) {
+                Some(name) => self.ctx.resolver.traits_in_scope_with_item(self.db(), &name).into_iter().collect(),
+                None => self.ctx.resolver.traits_in_scope(self.db()).into_iter().collect(),
+            },
+        };
+        for trait_did in traits {
             self.assemble_extension_candidates_for_trait(trait_did);
         }
     }

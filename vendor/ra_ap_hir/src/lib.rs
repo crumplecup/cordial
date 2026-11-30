@@ -5443,7 +5443,7 @@ impl<'db> Type<'db> {
             infcx: &infcx,
             resolver,
             param_env: environment.param_env,
-            traits_in_scope,
+            traits_in_scope: Some(traits_in_scope),
             edition: resolver.krate().edition(db),
             features,
             call_span: hir_ty::Span::Dummy,

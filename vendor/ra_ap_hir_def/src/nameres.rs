@@ -788,6 +788,37 @@ impl<'db> ModuleCellLt<'db> {
     }
 }
 
+/// The traits of a module and of its prelude that have an item called `name`, as a query of the module and the name: what looks a method up by name in the traits
+/// in scope depends on this answer and not on the traits the module has, which a trait added to the module changes. A module the map in force does not have has none
+/// (a saved state verifies what read it in a state that is another cfg's).
+#[salsa::tracked(returns(ref), persist)]
+fn module_traits_with_item_query<'db>(db: &'db dyn SourceDatabase, key: ScopeKeyLt<'db>) -> Box<[crate::TraitId]> {
+    // SAFETY: the module is of this database, and is not kept.
+    let module = unsafe { key.module(db).to_static() };
+    let name = key.name(db);
+    let def_map = module.def_map(db);
+    if !def_map.has_module(db, module) {
+        return Box::default();
+    }
+    let mut traits: rustc_hash::FxHashSet<crate::TraitId> = rustc_hash::FxHashSet::default();
+    if let Some((prelude, _use)) = def_map.prelude(db) {
+        traits.extend(prelude.def_map(db).scope_traits(db, prelude));
+    }
+    traits.extend(def_map.scope_traits(db, module));
+    let mut found: Vec<crate::TraitId> = traits
+        .into_iter()
+        .filter(|&declared| declared.trait_items(db).items.iter().any(|(item, _)| item == name))
+        .collect();
+    found.sort_by_key(|declared| salsa::plumbing::AsId::as_id(declared).as_bits());
+    found.into()
+}
+
+/// See [`module_traits_with_item_query`].
+pub fn module_traits_with_item<'a>(db: &'a dyn SourceDatabase, module: ModuleId, name: &Name) -> &'a [crate::TraitId] {
+    // SAFETY: the module is of this database, and is not kept.
+    module_traits_with_item_query(db, ScopeKeyLt::new(db, unsafe { module.to_db(db) }, name.clone()))
+}
+
 /// A name in a module: what a reader of one name of a module's scope depends on, and not on the scope as a whole.
 ///
 /// A reader says it read the key (`salsa::keyed::read`), found or not, and the map says which keys changed when it
