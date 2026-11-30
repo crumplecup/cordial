@@ -295,6 +295,10 @@ impl SourceDatabase {
             current = pending.key().clone();
             let context = pending.key().clone();
             let _context_segment = crate::Segment::begin("context");
+            // What this context cost, as the counts the run keeps: so that a record says which contexts cost what and why, and not only the sum.
+            let executed_before = crate::LiveStatus::global().executed();
+            let verified_before = salsa::deep_verifications();
+            let stale_before: u64 = salsa::stale_by_cause().values().sum();
             self.reporter.say(format!(
                 "Analysing cfg context {} ({} queued): {context}",
                 analysed.len() + 1,
@@ -392,6 +396,26 @@ impl SourceDatabase {
             let state = self.contexts_state(analysed, &wanted, &covered);
             self.stage_done(graph, Some(&state), &format!("context-{}", analysed.len()));
             drop(kept);
+            let verified_now = salsa::deep_verifications();
+            let name = {
+                let text = context.to_string();
+                format!("{:03} {}", analysed.len(), text.chars().take(70).collect::<String>())
+            };
+            tracing::info!(
+                target: "cordial::context_cost",
+                what = %name,
+                entered_ms = entered.as_millis() as u64,
+                harvested_ms = harvested.as_millis() as u64,
+                observability_ms = merged.as_millis() as u64,
+                finished_ms = finished.as_millis() as u64,
+                executed = crate::LiveStatus::global().executed().saturating_sub(executed_before),
+                stale_memos = salsa::stale_by_cause().values().sum::<u64>().saturating_sub(stale_before),
+                verified_memos = verified_now.0.saturating_sub(verified_before.0),
+                verified_edges = verified_now.1.saturating_sub(verified_before.1),
+                held_files = relevance.held_files() as u64,
+                everything = u64::from(relevance.reads_everything()),
+                "what one cfg context cost"
+            );
             tracing::info!(
                 target: "cordial::semantic::contexts",
                 %context,

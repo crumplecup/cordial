@@ -179,6 +179,16 @@ impl Relevance {
         relevance
     }
 
+    /// How many files hold a gate on an atom the context changes, or read the cfg some way their gates do not say.
+    pub(super) fn held_files(&self) -> usize {
+        self.held.len()
+    }
+
+    /// Whether every file is read in the context.
+    pub(super) fn reads_everything(&self) -> bool {
+        self.everything
+    }
+
     /// Whether what is read of `file` can differ in the context.
     #[instrument(level = "trace", skip(self, db))]
     pub(super) fn reaches(&self, db: &RootDatabase, file: FileId) -> bool {

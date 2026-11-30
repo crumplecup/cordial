@@ -190,3 +190,32 @@ fn a_restored_run_reads_the_files_of_the_load_before_it_ahead_of_the_loader() ->
     assert!(read_ahead[1] > read_ahead[0], "the second load reads ahead the files the first one found: {read_ahead:?}");
     Ok(())
 }
+
+/// A run says what each cfg context cost (its stages, the queries it ran, the memos it found out of date, the files it holds), one set of numbers for each, so
+/// that 373 contexts that cost 95 s can be told apart: whether they cost alike, or a few cost most, or what they cost follows what they reach.
+#[test]
+fn a_run_says_what_each_cfg_context_cost() -> Result<()> {
+    cordial::init_tracing();
+    let root = workspace(4)?;
+    let state = tempfile::tempdir().into_diagnostic()?;
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
+    let options = SemanticCargoOptions::default()
+        .with_cfg_contexts(ATOMS.iter().map(|atom| SemanticContextKey::enabling([*atom])).collect())
+        .with_cfg_planning(CfgPlanning::Explicit);
+    let paths = paths(root.path(), 4);
+    let store = cordial::StoreLayout::from_root(root.path().join("store"), "specimen".to_owned());
+    cordial::write_run_metrics(&store).into_diagnostic()?;
+    let before = cordial::read_run_metrics(&store);
+    SourceDatabase::load_saved(root.path(), &options, Some(saved))
+        .into_diagnostic()?
+        .project(&CrateTarget::new("host", root.path()), &paths)
+        .into_diagnostic()?;
+    cordial::write_run_metrics(&store).into_diagnostic()?;
+    let after = cordial::read_run_metrics(&store);
+    let each = |what: &str| -> usize {
+        after.values().keys().filter(|name| name.starts_with("context_cost.") && name.ends_with(what) && !before.values().contains_key(*name)).count()
+    };
+    assert!(each("harvested_ms") >= ATOMS.len(), "each context says its stages: {:?}", after.values().keys().filter(|name| name.starts_with("context_cost.")).take(6).collect::<Vec<_>>());
+    assert!(each("executed") >= ATOMS.len() && each("verified_edges") >= ATOMS.len() && each("held_files") >= ATOMS.len(), "and what it ran, verified and holds");
+    Ok(())
+}
