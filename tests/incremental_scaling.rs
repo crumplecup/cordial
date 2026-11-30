@@ -222,3 +222,63 @@ fn a_run_says_what_each_cfg_context_cost() -> Result<()> {
     assert!(each("executed") >= ATOMS.len() && each("verified_edges") >= ATOMS.len() && each("held_files") >= ATOMS.len(), "and what it ran, verified and holds");
     Ok(())
 }
+
+/// What a run said of the activity of the functions: how many times a function was said active, how many nodes it was written to, and how many files were scanned for their functions.
+#[derive(Clone, Default)]
+struct Activity(std::sync::Arc<std::sync::Mutex<Vec<(u64, u64, u64)>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Activity {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        #[derive(Default)]
+        struct Fields((u64, u64, u64));
+        impl tracing::field::Visit for Fields {
+            fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+                match field.name() {
+                    "said" => self.0.0 = value,
+                    "written" => self.0.1 = value,
+                    "scans" => self.0.2 = value,
+                    _ => {}
+                }
+            }
+            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+        }
+        if event.metadata().target() == "cordial::semantic::activity" {
+            let mut fields = Fields::default();
+            event.record(&mut fields);
+            self.0.lock().expect("a lock").push(fields.0);
+        }
+    }
+}
+
+#[test]
+fn what_the_contexts_say_of_the_activity_of_a_function_is_written_once_and_a_file_no_context_changes_is_scanned_once() -> Result<()> {
+    use tracing_subscriber::{Layer, filter::Targets, layer::SubscriberExt};
+    cordial::init_tracing();
+    let files = 12;
+    let root = workspace(files)?;
+    let state = tempfile::tempdir().into_diagnostic()?;
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
+    let options = SemanticCargoOptions::default()
+        .with_cfg_contexts(ATOMS.iter().map(|atom| SemanticContextKey::enabling([*atom])).collect())
+        .with_cfg_planning(CfgPlanning::Explicit);
+    let paths = paths(root.path(), files);
+    let activity = Activity::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(activity.clone().with_filter(Targets::new().with_target("cordial::semantic::activity", tracing::Level::INFO)))
+        .with(cordial::tracing_fmt_layer());
+    tracing::subscriber::with_default(subscriber, || {
+        SourceDatabase::load_saved(root.path(), &options, Some(saved))
+            .into_diagnostic()?
+            .project(&CrateTarget::new("host", root.path()), &paths)
+            .into_diagnostic()
+    })?;
+    let said = activity.0.lock().expect("a lock").clone();
+    let (pushes, written, scans) = said.iter().fold((0, 0, 0), |sum, one| (sum.0 + one.0, sum.1 + one.1, sum.2 + one.2));
+    assert!(written > 0, "the activity of the functions was written: {said:?}");
+    assert!(
+        pushes >= written * (ATOMS.len() as u64 - 1),
+        "a function is said active by each context that has it, and its list is written once: {pushes} said, {written} written"
+    );
+    assert!(scans <= paths.len() as u64, "a file is scanned for its functions once and not by each of the {} contexts: {scans} scans of {} files", ATOMS.len(), paths.len());
+    Ok(())
+}

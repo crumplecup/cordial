@@ -7,6 +7,7 @@
 //! into the IR.
 
 use super::LocalCfgs;
+use super::activity::Activity;
 use super::merge::{Pending, declares_a_name_twice, group};
 use super::plan::{Covered, asked};
 use crate::loader::database::{
@@ -291,6 +292,7 @@ impl SourceDatabase {
         let mut failure = None;
         // The context the cfg is as of: a flip is written over it, so the nearest one is taken next.
         let mut current = ordinary.clone();
+        let mut activity = Activity::default();
         while let Some(pending) = wanted.next_after(Some(&current)) {
             current = pending.key().clone();
             let context = pending.key().clone();
@@ -343,7 +345,7 @@ impl SourceDatabase {
             };
             let stage = std::time::Instant::now();
             let harvest = crate::Segment::begin("harvest");
-            let outcome = self.harvest(&context, index, &files, graph);
+            let outcome = self.harvest(&context, index, &files, graph, &mut activity);
             let harvested = stage.elapsed();
             drop(harvest);
             if let Some(modules) = run.as_ref().and_then(|run| run.modules()) {
@@ -394,6 +396,9 @@ impl SourceDatabase {
             // ends here if it is the kind that does.
             let kept = crate::Segment::begin("kept");
             let state = self.contexts_state(analysed, &wanted, &covered);
+            if crate::result_store::active() {
+                activity.write(graph)?;
+            }
             self.stage_done(graph, Some(&state), &format!("context-{}", analysed.len()));
             drop(kept);
             let verified_now = salsa::deep_verifications();
@@ -430,6 +435,7 @@ impl SourceDatabase {
             );
             crate::process_memory::log("cfg context analysed");
         }
+        activity.write(graph)?;
         if let Some(error) = failure {
             return Err(error);
         }
@@ -584,6 +590,7 @@ impl SourceDatabase {
         index: u32,
         files: &Files<'_>,
         graph: &mut CrateIr,
+        activity: &mut Activity,
     ) -> CordialResult<()> {
         self.say_the_crates(&format!("flipped {context}"), Some(&files.context.crate_set()));
         attach_db(&self.db, || {
@@ -638,17 +645,22 @@ impl SourceDatabase {
                     // Nothing in it can differ: what is active in it is what the ordinary build has active, and no memo of a function
                     // of it is read.
                     skipped_files += 1;
-                    let tree = time.of(Reading::Parse, || sema.parse(sema.attach_first_edition(file)));
-                    for function in tree.syntax().descendants().filter_map(ast::Fn::cast) {
-                        let Some(node) = files.nodes.get(path, function.syntax().text_range()) else {
-                            continue;
-                        };
-                        if crate::IrView::semantic_function(graph, node)?.is_some() {
-                            push_activity(graph, node, index)?;
-                            functions += 1;
-                            skipped_functions += 1;
+                    if !activity.knows(path) {
+                        let tree = time.of(Reading::Parse, || sema.parse(sema.attach_first_edition(file)));
+                        let mut ordinary = Vec::new();
+                        for function in tree.syntax().descendants().filter_map(ast::Fn::cast) {
+                            let Some(node) = files.nodes.get(path, function.syntax().text_range()) else {
+                                continue;
+                            };
+                            if crate::IrView::semantic_function(graph, node)?.is_some() {
+                                ordinary.push(node);
+                            }
                         }
+                        activity.keep(path, ordinary);
                     }
+                    let said = activity.push_file(path, index);
+                    functions += said;
+                    skipped_functions += said;
                     continue;
                 }
                 self.say_the_crates_of_a_file(path, file, files.context);
@@ -673,7 +685,7 @@ impl SourceDatabase {
                         types::identity(&self.db, definition.into()),
                         node,
                     );
-                    time.of(Reading::Graph, || push_activity(graph, node, index))?;
+                    activity.push(node, index);
                     functions += 1;
                     let ordinary = time.of(Reading::Compare, || crate::IrView::semantic_function(graph, node))?;
                     let new = ordinary.is_none();
@@ -868,22 +880,6 @@ struct Files<'a> {
     unresolved: &'a BTreeSet<PathBuf>,
     /// What the context can change what is read of, by file.
     relevance: &'a super::relevance::Relevance,
-}
-
-/// Record that `node` is active in the context at `index`.
-#[instrument(level = "trace", skip(graph, node), err(level = "warn"))]
-fn push_activity(graph: &mut CrateIr, node: NodeId, index: u32) -> CordialResult<()> {
-    let mut active: Vec<u32> = crate::IrView::node(graph, node)
-        .and_then(|node| node.attr(crate::ATTR_SEMANTIC_ACTIVITY))
-        .map(<Vec<u32> as serde::Deserialize>::deserialize)
-        .transpose()?
-        .unwrap_or_default();
-    active.push(index);
-    graph.set_attr(
-        node,
-        crate::ATTR_SEMANTIC_ACTIVITY,
-        serde_json::to_value(active)?,
-    )
 }
 
 /// Add the calls `node` makes into other crates in this context to those already
