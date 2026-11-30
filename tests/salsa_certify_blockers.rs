@@ -53,3 +53,21 @@ fn the_memo_that_read_something_untracked_is_named_and_what_read_it_is_left_for_
     assert!(report.certified >= 1, "what read neither is shown valid: {report:?}");
     assert_eq!(report.left, 2, "and nothing else is left: {report:?}");
 }
+
+/// A memo that no input of its durability has changed since it was verified is valid as a shallow verification finds it: the pass leaves it
+/// to that, and neither reads what it read nor marks it. What a write of a low durability costs the rest of the world is this, and no more.
+#[test]
+fn a_memo_that_nothing_of_its_durability_reaches_is_left_to_durability_and_not_walked() {
+    let mut db = Db::default();
+    let steady = Cell::builder(1).durability(Durability::HIGH).new(&db);
+    let moving = Cell::builder(1).durability(Durability::LOW).new(&db);
+    assert_eq!(reads_only_the_cell(&db, steady), 2);
+    assert_eq!(reads_only_the_cell(&db, moving), 2);
+    // A write of the lowest durability: what read the high one cannot have been reached by it.
+    moving.set_value(&mut db).to(5);
+    let report = salsa::Database::certify_unchanged_memos(&mut db);
+    assert_eq!(report.valid_by_durability, 1, "the memo that read the high input is left to durability: {report:?}");
+    assert_eq!(report.certified, 0, "and is not walked or marked: {report:?}");
+    // The one that read the low input changed, and is not shown valid.
+    assert_eq!(report.left, 1, "{report:?}");
+}
