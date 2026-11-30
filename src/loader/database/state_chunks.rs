@@ -42,9 +42,6 @@ pub struct ChunkEntry {
     pub hash: String,
     /// How long the chunk is.
     pub bytes: u64,
-    /// How long its file is, when the file holds it compressed (none for a chunk that is its own bytes).
-    #[serde(default)]
-    pub stored: u64,
     /// How many entries the chunk has, the key of the first and a digest of their keys: how the chunk
     /// was cut, which a save that finds the entries as they were takes the chunk by (none for a state
     /// that did not say).
@@ -56,6 +53,10 @@ pub struct ChunkEntry {
     /// The digest of the keys of its entries (see [`salsa::key_digest`]).
     #[serde(default)]
     pub keys: u64,
+    /// How long its file is, when the file holds it compressed (none for a chunk that is its own bytes). Last, because a manifest is
+    /// written as a list of fields, and a state from before this one is a list that ends before it.
+    #[serde(default)]
+    pub stored: u64,
 }
 
 /// What was written of an ingredient: how many entries its map has, and the chunks they are in.

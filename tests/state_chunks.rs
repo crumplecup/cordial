@@ -189,3 +189,11 @@ fn a_compressed_chunk_that_was_changed_is_found_out_when_it_is_read() {
     let read = Table::deserialize(&mut rmp_serde::Deserializer::new(reader));
     assert!(read.is_err(), "a changed chunk is an error, and not another map: {:?}", read.map(|table| table.len()));
 }
+
+/// A manifest is written as lists of fields, and the entry of a chunk in a state from before chunks were compressed is a list that ends before the length of its file.
+#[test]
+fn the_entry_of_a_chunk_in_an_older_manifest_reads_with_no_stored_length() {
+    let older = rmp_serde::to_vec(&("a-hash".to_owned(), 12_u64, 3_u64, "the first key".to_owned(), 77_u64)).expect("written");
+    let entry: cordial::ChunkEntry = rmp_serde::from_slice(&older).expect("an older entry reads");
+    assert_eq!((entry.bytes, entry.entries, entry.first_key.as_str(), entry.keys, entry.stored), (12, 3, "the first key", 77, 0));
+}
