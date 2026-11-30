@@ -4,11 +4,7 @@
 //! cfg it wrote reached a few of them. The measure is the growth: the same workspace with more files that no flipped atom reaches, and how many
 //! more memos the flip verifies for each.
 
-use cordial::{
-    CfgPlanning, CrateTarget, MetricsLayer, SavedState, SemanticCargoOptions, SemanticContextKey, SourceDatabase, StoreLayout,
-    metrics_filter,
-};
-use tracing_subscriber::{Layer, layer::SubscriberExt};
+use cordial::{CfgPlanning, CrateTarget, SavedState, SemanticCargoOptions, SemanticContextKey, SourceDatabase, StoreLayout};
 use miette::{IntoDiagnostic, Result};
 
 thread_local! {
@@ -48,9 +44,7 @@ fn verified_by_a_flip(files: usize) -> Result<(u64, std::collections::BTreeMap<&
     let mut session = SourceDatabase::load_saved(root.path(), &options, Some(saved)).into_diagnostic()?;
     let paths = vec![root.path().join("src/lib.rs")];
     let before = (salsa::deep_verifications().0, salsa::deep_verifications_by_ingredient());
-    let subscriber = tracing_subscriber::registry().with(MetricsLayer.with_filter(metrics_filter()));
-    tracing::subscriber::with_default(subscriber, || session.project(&CrateTarget::new("gated", root.path()), &paths))
-        .into_diagnostic()?;
+    session.project(&CrateTarget::new("gated", root.path()), &paths).into_diagnostic()?;
     let store = StoreLayout::from_root(root.path().join("store"), "specimen".to_owned());
     cordial::write_run_metrics(&store).into_diagnostic()?;
     let metrics = cordial::read_run_metrics(&store);

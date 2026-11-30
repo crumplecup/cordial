@@ -4,9 +4,8 @@
 //! had. A chunk is taken from the last state when every memo in it is as the state held it, so one that ran again costs the chunk it is in, and
 //! the cost of the save follows how many memos are not as the state had them and how large a chunk is. This says that nothing else costs a chunk.
 
-use cordial::{CfgPlanning, CrateTarget, MetricsLayer, SavedState, SemanticCargoOptions, SourceDatabase, StoreLayout, metrics_filter};
+use cordial::{CfgPlanning, CrateTarget, SavedState, SemanticCargoOptions, SourceDatabase, StoreLayout};
 use miette::{IntoDiagnostic, Result};
-use tracing_subscriber::{Layer, layer::SubscriberExt};
 
 const FILES: usize = 40;
 
@@ -41,18 +40,22 @@ fn a_save_after_an_edit_to_one_file_loses_a_chunk_only_for_a_memo_that_changed()
     let state = tempfile::tempdir().into_diagnostic()?;
     let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     run(root.path(), &saved)?;
-    std::fs::write(root.path().join("src/m0.rs"), "pub fn f0() { let _edited = 1; }\npub fn g0() { f0(); }\n").into_diagnostic()?;
-    let subscriber = tracing_subscriber::registry().with(MetricsLayer.with_filter(metrics_filter()));
-    tracing::subscriber::with_default(subscriber, || run(root.path(), &saved))?;
+    // The record of a run adds to the one before it in the process: what the first run counted is taken from what both did.
     let store = StoreLayout::from_root(root.path().join("store"), "specimen".to_owned());
     cordial::write_run_metrics(&store).into_diagnostic()?;
-    let metrics = cordial::read_run_metrics(&store);
-    let get = |query: &str, field: &str| metrics.values().get(&format!("persistence.{query}.{field}")).copied().unwrap_or(0);
+    let first = cordial::read_run_metrics(&store);
+    std::fs::write(root.path().join("src/m0.rs"), "pub fn f0() { let _edited = 1; }\npub fn g0() { f0(); }\n").into_diagnostic()?;
+    run(root.path(), &saved)?;
+    cordial::write_run_metrics(&store).into_diagnostic()?;
+    let both = cordial::read_run_metrics(&store);
+    let counted = |name: &str| both.values().get(name).copied().unwrap_or(0).saturating_sub(first.values().get(name).copied().unwrap_or(0));
+    let get = |query: &str, field: &str| counted(&format!("persistence.{query}.{field}"));
 
     // For each query, the chunks planned from the last state and not taken are no more than the memos that ran again or were otherwise not
     // as the state had them.
     let mut extra = Vec::new();
-    for (name, planned) in metrics.values() {
+    for name in both.values().keys() {
+        let planned = counted(name);
         let Some(query) = name.strip_prefix("persistence.").and_then(|rest| rest.strip_suffix(".planned_chunks")) else {
             continue;
         };
@@ -66,7 +69,7 @@ fn a_save_after_an_edit_to_one_file_loses_a_chunk_only_for_a_memo_that_changed()
 
     // Not vacuous: something was edited, so something ran again, and something else was taken as it was.
     let sum = |field: &str| -> u64 {
-        metrics.values().iter().filter(|(name, _)| name.starts_with("persistence.") && name.ends_with(field)).map(|(_, count)| *count).sum()
+        both.values().keys().filter(|name| name.starts_with("persistence.") && name.ends_with(field)).map(|name| counted(name)).sum()
     };
     assert!(sum(".not_clean_in_memory") > 0, "the edit made a memo run again");
     assert!(sum(".clean_memos") > 0, "and other memos were as the state had them");

@@ -137,9 +137,18 @@ fn init_tracing_with_default(default_filter: &str) {
     // for `try_from_default_env` + `unwrap_or*` in the function that installs.
     let filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter));
-    // Through `host::stderr`, as every command's output is.
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(crate::host::stderr)
+    // Through `host::stderr`, as every command's output is. The run's metrics are counted beside the log, each layer under a filter of
+    // its own, so that a test reads what its run did as numbers and has the log of it too: a test that installs a subscriber of its own
+    // for the metrics replaces this one, and the log of what it ran is gone.
+    use tracing_subscriber::Layer as _;
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::util::SubscriberInitExt as _;
+    let _ = tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(crate::host::stderr)
+                .with_filter(filter),
+        )
+        .with(crate::MetricsLayer.with_filter(crate::metrics_filter()))
         .try_init();
 }
