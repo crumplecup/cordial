@@ -129,6 +129,10 @@ impl SourceDatabase for TestDB {
         self.files.file_source_root(self, id)
     }
 
+    fn try_file_source_root(&self, id: base_db::FileId) -> Option<FileSourceRootInput> {
+        self.files.try_file_source_root(self, id).ok()
+    }
+
     fn set_file_source_root_with_durability(
         &mut self,
         id: base_db::FileId,

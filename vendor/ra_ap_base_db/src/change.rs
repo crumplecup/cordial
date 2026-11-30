@@ -114,7 +114,12 @@ fn file_text_durability(source_root: &SourceRoot) -> Durability {
 
 /// The durability the text of `file_id` has to be written at: its source root's. Every write of a file's text uses this one, or
 /// a higher durability, and never a lower one.
+///
+/// A file that no source root holds yet is written at the durability of a file of the project, which is no lower than anything made from
+/// it could have assumed: a write above what a memo assumed is seen by it, and one below is not.
 pub fn file_text_durability_of(db: &dyn crate::SourceDatabase, file_id: vfs::FileId) -> Durability {
-    let root = db.source_root(db.file_source_root(file_id).source_root_id(db));
-    file_text_durability(&root.source_root(db))
+    match db.try_file_source_root(file_id) {
+        Some(root) => file_text_durability(&db.source_root(root.source_root_id(db)).source_root(db)),
+        None => Durability::MEDIUM,
+    }
 }

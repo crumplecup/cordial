@@ -492,6 +492,10 @@ pub trait SourceDatabase: salsa::Database + std::fmt::Debug {
 
     fn file_source_root(&self, id: vfs::FileId) -> FileSourceRootInput;
 
+    /// The source root of the file, or `None` for a file that is in the VFS and was never given one: what [`Self::file_source_root`]
+    /// panics for.
+    fn try_file_source_root(&self, id: vfs::FileId) -> Option<FileSourceRootInput>;
+
     fn set_file_source_root_with_durability(
         &mut self,
         id: vfs::FileId,

@@ -165,6 +165,10 @@ impl SourceDatabase for RootDatabase {
         self.files.file_source_root(self, id)
     }
 
+    fn try_file_source_root(&self, id: vfs::FileId) -> Option<FileSourceRootInput> {
+        self.files.try_file_source_root(self, id).ok()
+    }
+
     fn set_file_source_root_with_durability(
         &mut self,
         id: vfs::FileId,
