@@ -115,6 +115,10 @@ pub fn load_workspace_into_db_with_vfs(
     vfs: vfs::Vfs,
 ) -> anyhow::Result<(vfs::Vfs, Option<ProcMacroClient>)> {
     let load_started = std::time::Instant::now();
+    // The files an earlier load found, read ahead by threads of their own: the loader reads them one after another, and a file that is not in the
+    // machine's cache costs a wait for the disk each, which is the load of a restored run when the cache has lost them. The order is the order the
+    // loader found them in.
+    let readahead = Readahead::start(vfs.interned_paths().map(ToString::to_string).collect());
     let (sender, receiver) = unbounded();
     let mut vfs = vfs;
     let mut loader = {
@@ -236,12 +240,66 @@ pub fn load_workspace_into_db_with_vfs(
         files = vfs.iter().count() as u64,
         "the folders of the project are read into the database"
     );
+    readahead.finish();
     if load_config.prefill_caches {
         let all = ide_db::base_db::all_crates(db);
         prime_caches::parallel_prime_caches(db, &all, load_config.num_worker_threads, &|_| ());
     }
 
     Ok((vfs, proc_macro_server.and_then(Result::ok)))
+}
+
+/// Reading the files of an earlier load ahead of the loader, on threads of their own.
+struct Readahead {
+    threads: Vec<std::thread::JoinHandle<u64>>,
+    files: usize,
+    started: std::time::Instant,
+}
+
+impl Readahead {
+    const THREADS: usize = 16;
+
+    fn start(paths: Vec<String>) -> Self {
+        let files = paths.len();
+        let paths = std::sync::Arc::new(paths);
+        let next = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let threads = if files == 0 {
+            Vec::new()
+        } else {
+            (0..Self::THREADS)
+                .filter_map(|_| {
+                    let (paths, next) = (std::sync::Arc::clone(&paths), std::sync::Arc::clone(&next));
+                    std::thread::Builder::new()
+                        .name("cordial-readahead".to_owned())
+                        .spawn(move || {
+                            let mut bytes = 0u64;
+                            loop {
+                                let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let Some(path) = paths.get(at) else { break };
+                                // A path that is not a file now (it was deleted, or is a directory) is not read.
+                                bytes += std::fs::read(path).map_or(0, |contents| contents.len() as u64);
+                            }
+                            bytes
+                        })
+                        .ok()
+                })
+                .collect()
+        };
+        Self { threads, files, started: std::time::Instant::now() }
+    }
+
+    /// Wait for the threads, and say what they read and how long it took.
+    fn finish(self) {
+        let bytes: u64 = self.threads.into_iter().filter_map(|thread| thread.join().ok()).sum();
+        tracing::info!(
+            target: "cordial::load",
+            step = "readahead",
+            files = self.files as u64,
+            bytes,
+            ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "the files of the earlier load were read ahead of the loader"
+        );
+    }
 }
 
 #[derive(Default)]
