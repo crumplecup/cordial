@@ -117,7 +117,15 @@ impl ChildBySource for ModuleId {
         let module_data = &def_map.module_data(db, *self);
         module_data.scope.child_by_source_to(db, res, file_id);
 
-        AttrDefId::from(*self).child_by_source_to(db, res, file_id);
+        // The macro calls in the module's documentation, asked of a query of the module and not of the documentation, which is read from the module's
+        // declaration in the file of its parent.
+        let module = unsafe { self.to_db(db) };
+        hir_def::attrs::module_doc_macro_calls(db, module)
+            .iter()
+            .filter(|(ast_id, _)| ast_id.file_id == file_id)
+            .for_each(|&(ast_id, call_id)| {
+                res[keys::MACRO_CALL].insert(ast_id.to_ptr(db), call_id);
+            });
     }
 }
 

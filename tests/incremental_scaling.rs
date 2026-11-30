@@ -85,6 +85,9 @@ fn grows_with_the_files(edited: &str) -> Result<()> {
         .iter()
         .map(|(name, count)| (name.clone(), count.saturating_sub(at_few.get(name).copied().unwrap_or(0)) as f64 / (many - few) as f64))
         .filter(|(_, more)| *more >= 0.5)
+        // The check that a module's documentation still has the macro calls it had, which an edit to the file that declares the module makes once for
+        // each module and which finds them as they were: it is what stops the edit there, and it reads the declaration and not the module's contents.
+        .filter(|(name, more)| !(matches!(name.as_str(), "module_doc_macro_calls" | "AttrFlags::docs_") && *more <= 1.5))
         .collect();
     growth.sort_by(|a, b| b.1.total_cmp(&a.1));
     tracing::info!(target: "cordial::specimen", edited, ?growth, "what an edit ran again for each file the edit has nothing to do with");
@@ -95,4 +98,9 @@ fn grows_with_the_files(edited: &str) -> Result<()> {
 #[test]
 fn what_an_edit_to_a_leaf_file_runs_again_does_not_grow_with_the_files_nothing_in_it_reaches() -> Result<()> {
     grows_with_the_files("src/m0.rs")
+}
+
+#[test]
+fn what_an_edit_to_the_root_file_runs_again_does_not_grow_with_the_files_nothing_in_it_reaches() -> Result<()> {
+    grows_with_the_files("src/lib.rs")
 }

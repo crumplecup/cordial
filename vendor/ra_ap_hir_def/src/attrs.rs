@@ -408,6 +408,19 @@ pub(crate) fn crate_supports_no_std(db: &dyn SourceDatabase, krate: Crate) -> bo
         .any(contains_no_std)
 }
 
+/// The macro calls in the documentation of a module (`#[doc = include_str!(..)]`), as a persisted query of the module: what looks up the definition a node
+/// is of asks it for each module, and the documentation is read from the declaration of the module in the file of its parent, so that what asks depended
+/// on the text of the parent file, and an edit to the root of a crate made every module's definitions again.
+#[salsa::tracked(persist, returns(ref))]
+pub fn module_doc_macro_calls<'db>(
+    db: &'db dyn SourceDatabase,
+    module: crate::ModuleIdLt<'db>,
+) -> Box<[(hir_expand::AstId<ast::MacroCall>, hir_expand::MacroCallId)]> {
+    // SAFETY: the module is a module of this database, whose lifetime the query ties it to.
+    let owner = AttrDefId::ModuleId(unsafe { module.to_static() });
+    AttrFlags::docs(db, owner).map(|docs| docs.macro_calls().collect()).unwrap_or_default()
+}
+
 fn attrs_source(
     db: &dyn SourceDatabase,
     owner: AttrDefId,
