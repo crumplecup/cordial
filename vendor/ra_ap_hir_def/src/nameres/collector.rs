@@ -614,7 +614,7 @@ impl<'db> DefCollector<'db> {
         let db = self.db;
         let krate = if self.def_map.data.no_std {
             Name::new_symbol_root(sym::core)
-        } else if self.local_def_map().extern_prelude(db).any(|(name, _)| *name == sym::std) {
+        } else if self.local_def_map().extern_prelude_entry(db, &Name::new_symbol_root(sym::std)).is_some() {
             Name::new_symbol_root(sym::std)
         } else {
             // If `std` does not exist for some reason, fall back to core. This mostly helps

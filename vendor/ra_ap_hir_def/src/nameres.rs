@@ -179,7 +179,7 @@ impl LocalDefMap {
         db: &'a dyn SourceDatabase,
     ) -> impl DoubleEndedIterator<Item = (&'a Name, (ModuleId, Option<ExternCrateId>))> + 'a {
         let names = match self.krate {
-            Some(krate) => &crate_local_def_map(db, krate).local.extern_prelude,
+            Some(krate) => crate_extern_prelude(db, krate),
             None => &self.extern_prelude,
         };
         names.iter().map(|(name, &def)| (name, def))
@@ -199,7 +199,14 @@ pub struct ExternKey {
 /// to the crate changes the prelude, and runs again what asked about it, which is the names of it that it asked about.
 #[salsa::tracked(returns(copy), persist)]
 fn extern_prelude_lookup<'db>(db: &'db dyn SourceDatabase, key: ExternKey<'db>) -> Option<(ModuleId, Option<ExternCrateId>)> {
-    crate_local_def_map(db, key.krate(db)).local.extern_prelude.get(key.name(db)).copied()
+    crate_extern_prelude(db, key.krate(db)).get(key.name(db)).copied()
+}
+
+/// The extern prelude of a crate, as a query of its own: what reads one name of it (or all of them) depends on this answer, which is what it was when an edit changed
+/// the crate's map and not its dependencies, and not on the map, which every edit changes.
+#[salsa::tracked(returns(ref), persist)]
+fn crate_extern_prelude(db: &dyn SourceDatabase, krate: Crate) -> FxIndexMap<Name, (ModuleId, Option<ExternCrateId>)> {
+    crate_local_def_map(db, krate).local.extern_prelude.clone()
 }
 
 /// Contains the results of (early) name resolution.
