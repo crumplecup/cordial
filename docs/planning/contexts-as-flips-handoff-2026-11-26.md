@@ -48,6 +48,27 @@ What the record showed:
 
 Still open, by size: cold `evidence/prime_described` 129 s and `load/workspace_into_database` 70.7 s (no children; the next record needs them split before they can be worked on), the 2.9 M executions of a cold run (233 k macro expansions, 234 k id maps, 229 k macro args), cold `analysing_ra_ap_hir_def` 21 s to 46 s (unexplained), contexts 50 s and leaves 34 s and inventories 35 s in the incremental run, which the skip not firing explains in part.
 
+### What a change to the manifest, a file or the workspace runs again (`tests/change_classes.rs`)
+
+A package of 24 files and 48 functions, saved, then changed; what is made of a function (`direct_facts`, `resolved`, `function_evidence`, `persisted_evidence`, `fn_sig_for_fn`, `trait_environment_query`, `FunctionSignature::of_`) counted beside a run that changed nothing (7).
+
+| Change | Before | After | What it was |
+|---|---|---|---|
+| an unused feature added | 155 | 7 | `extra_data` (features, name, version) rewritten, and `direct_facts` read the crate's display name through it |
+| an unused dependency added | 254 | 14 (the new crate's own function) | `data` (dependencies) is one input that every read of a crate's edition, origin or root file depended on; `local_def_map` read as a whole; the lang crate found by walking dependencies; the trait solver read the dependency closure |
+| a package added to the workspace | 62 | 14 (the new package's own function) | `file_at` read the whole set of local roots to order its probes |
+| a file moved or renamed | not counted | 20 more, and the same at 12 and 36 files | its own functions, and what reads them |
+
+The fix is the same each time: the thing read is a persisted query of one field or one name (`crate_edition`, `crate_origin`, `crate_root_file`, `crate_extra_attrs`, `crate_display_name`, `Crate::lang_crate`, `extern_prelude_lookup`, `file_at_path`, `crates_with_trait_impls`), so that what ran again to the same answer stops there. **A cut-off only exists at a persisted query**: a non-persisted tracked function that reads `data` makes every persisted memo above it depend on `data`. To find such a reader, `RUST_LOG=salsa::own_edges=debug` says, for a saved memo, which ingredients its own edges are (a `data` there is the reader), and `salsa::input_read=debug` (extend its field test from `cfg_options` to the field) says which query read it.
+
+The expectations of `hir_def`'s incremental tests gained `crate_root_file`, `crate_edition`, `crate_extra_attrs` (the first run's new queries), and lost a `file_item_tree_query` that no longer runs when a crate's data is written. `cfg_atoms` expects no re-collection of impls by a flip that gates a function, and has a test that a flip gating an impl changes what is collected. The `hir_ty` unit tests do not compile in this fork (89 errors, `with_position`), so they were not run.
+
+Not done: a dependency that has impls (any real one) still makes every body that reads the impls in scope run again, which is right in principle (the new crate's impls may apply) and could be keyed by trait; and the class of changes to `Cargo.lock` (a version bump of a dependency) was not probed.
+
+### Derived functions
+
+A struct with eight derives has seven methods written nowhere, and `functions_in` counts them: cordial primes 60,009 functions for about 10,800 written `fn` items. `prime.workspace_kinds.{written,generated}` and `{written,generated}_micros` in the next record say how many and what each kind cost. If the generated are most of the 129 s, what is asked of them (the evidence of a body that is a template) is the question, and it is Erik's to decide whether the call graph needs them.
+
 ## What to read in the next record, by change
 
 | Change | Read | Compare with |
