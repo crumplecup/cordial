@@ -209,6 +209,14 @@ pub fn deep_verifications_by_ingredient() -> std::collections::HashMap<&'static 
     counted
 }
 
+static STALE_BY_CAUSE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(&'static str, &'static str), u64>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// How many memos this process found out of date, by the query of the memo and the query or input whose change did it.
+pub fn stale_by_cause() -> std::collections::HashMap<(&'static str, &'static str), u64> {
+    STALE_BY_CAUSE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
 /// How many memos this process has deep-verified (found out of date or not by walking their
 /// dependencies) and how many dependencies those had: the time a restored run spends
 /// re-validating what was saved, which no executed query accounts for.
@@ -230,6 +238,11 @@ pub fn persisted_executions() -> u64 {
 /// is found, so that a log holds the answer to whatever is asked of it afterwards (the keys are
 /// those of the structs, to be joined with a table of what they are).
 pub(crate) fn stale_event(zalsa: &Zalsa, edge: QueryEdge, memo: crate::key::DatabaseKeyIndex) {
+    // Counted for the run as well, by the query that was found out of date and the kind of input or query whose change did it: a log of every one
+    // is a log of every one, and what a run needs to say is which causes there were and how many each made.
+    let memo_name = zalsa.lookup_ingredient(memo.ingredient_index()).debug_name();
+    let changed_name = if edge.is_watermark() { "<watermark>" } else { zalsa.lookup_ingredient(edge.key().ingredient_index()).debug_name() };
+    *STALE_BY_CAUSE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry((memo_name, changed_name)).or_default() += 1;
     ::tracing::debug!(
         target: "salsa::stale",
         memo = zalsa.lookup_ingredient(memo.ingredient_index()).debug_name(),

@@ -120,3 +120,39 @@ fn what_an_edit_to_a_leaf_file_runs_again_does_not_grow_with_the_files_nothing_i
 fn what_an_edit_to_the_root_file_runs_again_does_not_grow_with_the_files_nothing_in_it_reaches() -> Result<()> {
     grows_with_the_files("src/lib.rs")
 }
+
+/// A run says, for each region, which kinds of memo it found out of date and what changed under them: the question that a run which does more than it
+/// should leaves, and which the executed queries do not answer.
+#[test]
+fn a_run_after_an_edit_says_what_made_its_memos_out_of_date() -> Result<()> {
+    cordial::init_tracing();
+    let root = workspace(4)?;
+    let state = tempfile::tempdir().into_diagnostic()?;
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
+    let options = SemanticCargoOptions::default().with_cfg_planning(CfgPlanning::Explicit);
+    let paths = paths(root.path(), 4);
+    let project = || -> Result<()> {
+        SourceDatabase::load_saved(root.path(), &options, Some(saved.clone()))
+            .into_diagnostic()?
+            .project(&CrateTarget::new("host", root.path()), &paths)
+            .into_diagnostic()?;
+        Ok(())
+    };
+    project()?;
+    let mut text = std::fs::read_to_string(root.path().join("src/m0.rs")).into_diagnostic()?;
+    text.push_str("\npub const EDIT: u32 = 1;\n");
+    std::fs::write(root.path().join("src/m0.rs"), text).into_diagnostic()?;
+    let store = cordial::StoreLayout::from_root(root.path().join("store"), "specimen".to_owned());
+    cordial::write_run_metrics(&store).into_diagnostic()?;
+    let before = cordial::read_run_metrics(&store);
+    project()?;
+    cordial::write_run_metrics(&store).into_diagnostic()?;
+    let after = cordial::read_run_metrics(&store);
+    let said: Vec<&String> = after
+        .values()
+        .keys()
+        .filter(|name| name.starts_with("stale.") && name.ends_with(".memos") && after.values().get(*name) != before.values().get(*name))
+        .collect();
+    assert!(said.iter().any(|name| name.contains("direct_facts_contents")), "the file that was edited is what made its memos out of date: {said:?}");
+    Ok(())
+}

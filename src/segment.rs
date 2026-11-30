@@ -47,6 +47,7 @@ pub struct Segment {
     writes_before: HashMap<&'static str, u64>,
     outcomes_before: (u64, u64),
     unchanged_before: HashMap<&'static str, u64>,
+    stale_before: HashMap<(&'static str, &'static str), u64>,
 }
 
 impl Segment {
@@ -73,6 +74,7 @@ impl Segment {
             writes_before: salsa::input_writes(),
             outcomes_before: salsa::deep_verification_outcomes(),
             unchanged_before: salsa::deep_unchanged_by_ingredient(),
+            stale_before: salsa::stale_by_cause(),
         }
     }
 
@@ -124,6 +126,25 @@ impl Segment {
             .map(|(name, memos, edges)| format!("{name}={memos}/{edges}"))
             .collect::<Vec<_>>()
             .join(" ")
+    }
+}
+
+/// How many causes of a memo being out of date a region says, the most memos first.
+const STALE_CAUSES: usize = 12;
+
+impl Segment {
+    /// What made memos out of date in this region: the query of the memo and the query or input that changed, with how many.
+    fn stale_causes(&self) -> Vec<(&'static str, &'static str, u64)> {
+        let mut more: Vec<(&'static str, &'static str, u64)> = salsa::stale_by_cause()
+            .into_iter()
+            .filter_map(|((memo, changed), count)| {
+                let more = count.saturating_sub(self.stale_before.get(&(memo, changed)).copied().unwrap_or_default());
+                (more > 0).then_some((memo, changed, more))
+            })
+            .collect();
+        more.sort_by_key(|(memo, changed, count)| (std::cmp::Reverse(*count), *memo, *changed));
+        more.truncate(STALE_CAUSES);
+        more
     }
 }
 
@@ -208,6 +229,17 @@ impl Drop for Segment {
                     memos,
                     edges,
                     "what a region verified, of one kind of query"
+                );
+            }
+        }
+        // What made memos out of date in a region of the first two levels: the cause is the query that was found out of date and what changed under it.
+        if self.path.matches('/').count() <= 1 {
+            for (memo, changed, memos) in self.stale_causes() {
+                tracing::info!(
+                    target: "cordial::stale",
+                    what = %format!("{} {memo} <- {changed}", self.path),
+                    memos,
+                    "memos of a kind found out of date, by what changed under them"
                 );
             }
         }
