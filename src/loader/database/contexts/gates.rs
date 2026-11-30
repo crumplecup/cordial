@@ -33,6 +33,80 @@ pub(super) struct CfgHost {
     pub(super) defined: BTreeSet<String>,
 }
 
+/// What a `cfg_attr` adds when its predicate holds.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum AttrAdded {
+    /// A derive of these traits, by the last name of each path.
+    Derive(Vec<String>),
+    /// Another attribute, by the last name of its path.
+    Attribute(String),
+}
+
+/// A `cfg_attr`: the atoms its predicate names, and what it adds.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct CfgAttrEffect {
+    pub(super) atoms: BTreeSet<String>,
+    pub(super) added: Vec<AttrAdded>,
+}
+
+/// The parts of `text` that are between commas that are not inside a bracket or a string.
+fn split_top_level(text: &str) -> Vec<&str> {
+    let (mut parts, mut depth, mut in_string, mut escaped, mut start) = (Vec::new(), 0_i32, false, false, 0);
+    for (at, character) in text.char_indices() {
+        if in_string {
+            match (escaped, character) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match character {
+            '"' => in_string = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(&text[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+/// The last name of a path as written: `serde::Serialize` is `Serialize`.
+fn last_name(path: &str) -> &str {
+    path.trim().rsplit("::").next().unwrap_or("").trim()
+}
+
+/// What the attributes of a `cfg_attr(predicate, attributes..)` written as `text` are, past the predicate.
+fn attributes_added(text: &str) -> Vec<AttrAdded> {
+    let Some(open) = text.find('(') else { return Vec::new() };
+    let Some(close) = text.rfind(')') else { return Vec::new() };
+    if close <= open {
+        return Vec::new();
+    }
+    split_top_level(&text[open + 1..close])
+        .into_iter()
+        .skip(1)
+        .map(str::trim)
+        .filter(|attribute| !attribute.is_empty())
+        .map(|attribute| {
+            let name_end = attribute.find('(').unwrap_or(attribute.len());
+            let name = last_name(&attribute[..name_end]);
+            if name == "derive" {
+                let inner = attribute.get(name_end + 1..attribute.rfind(')').unwrap_or(attribute.len())).unwrap_or("");
+                AttrAdded::Derive(split_top_level(inner).into_iter().map(last_name).filter(|name| !name.is_empty()).map(str::to_owned).collect())
+            } else {
+                AttrAdded::Attribute(name.to_owned())
+            }
+        })
+        .collect()
+}
+
 /// What a file's attributes say about its gates.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct FileGates {
@@ -42,8 +116,8 @@ pub(super) struct FileGates {
     pub(super) cfg_hosts: Vec<CfgHost>,
     /// Every cfg atom a `cfg` or `cfg_attr` predicate in the file names, as a context key spells it.
     pub(super) atoms: BTreeSet<String>,
-    /// The atoms a `cfg_attr` predicate names: what an attribute adds, a derive for one, makes items that no gate has.
-    pub(super) cfg_attr_atoms: BTreeSet<String>,
+    /// What each `cfg_attr` adds when its predicate holds: a derive adds items that no gate has, and what calls them names them.
+    pub(super) cfg_attr_effects: Vec<CfgAttrEffect>,
     /// The names of the macros a file defines, when it writes `cfg` inside a macro's tokens: what a macro makes under a cfg is no
     /// gate of the file that calls it, and the calls are known by the macro's name.
     pub(super) cfg_macros: BTreeSet<String>,
@@ -74,15 +148,13 @@ impl FileGates {
             opaque: text.contains("cfg!") || text.contains("include!") || text.contains("#[path"),
             ..Self::default()
         };
-        for predicate in tree
-            .syntax()
-            .descendants()
-            .filter_map(ast::CfgAttrMeta::cast)
-            .filter_map(|meta| meta.cfg_predicate())
-        {
+        for meta in tree.syntax().descendants().filter_map(ast::CfgAttrMeta::cast) {
+            let Some(predicate) = meta.cfg_predicate() else { continue };
             let predicate = CfgExpr::parse_from_ast(predicate);
-            spell_atoms(&predicate, &mut gates.atoms);
-            spell_atoms(&predicate, &mut gates.cfg_attr_atoms);
+            let mut atoms = BTreeSet::new();
+            spell_atoms(&predicate, &mut atoms);
+            gates.atoms.extend(atoms.iter().cloned());
+            gates.cfg_attr_effects.push(CfgAttrEffect { atoms, added: attributes_added(&meta.syntax().text().to_string()) });
         }
         // A `cfg` written in the tokens of a macro (its body, or what a call is given) is read when the macro is expanded: no gate says
         // so, and what the file makes is not what it says. The file is read in every context, and what calls its macros is too.

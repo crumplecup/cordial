@@ -56,6 +56,24 @@ pub(super) fn host_names(host: &SyntaxNode, reach: Reach) -> BTreeSet<String> {
 fn defined_names(host: &SyntaxNode) -> BTreeSet<String> {
     use ra_ap_syntax::SyntaxKind;
     let mut names: BTreeSet<String> = BTreeSet::new();
+    // What other code reaches of a gated module is the module's own name: what is inside is reached through it, and a file that does not say
+    // the name does not reach it (the contents of a `#[cfg(test)] mod tests` are all names, and the commonest of them are in every file). A macro
+    // that is defined inside is reached by its own name too, since `macro_use` and `macro_export` take it out of the module. A gated function is
+    // reached by its name, and not by the items inside its body.
+    if let Some(module) = ast::Module::cast(host.clone()) {
+        names.extend(module.name().map(|name| name.text().to_string()));
+        names.extend(
+            host.descendants()
+                .filter(|node| node.kind() == SyntaxKind::MACRO_RULES)
+                .filter_map(|node| node.children().find_map(ast::Name::cast))
+                .map(|name| name.text().to_string()),
+        );
+        return names;
+    }
+    if let Some(function) = ast::Fn::cast(host.clone()) {
+        names.extend(function.name().map(|name| name.text().to_string()));
+        return names;
+    }
     // What is named in the header of an `impl` (the type and the trait it is for) or in a `use`.
     if let Some(implementation) = ast::Impl::cast(host.clone()) {
         for part in [

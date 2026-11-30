@@ -150,9 +150,15 @@ fn reading_only_the_files_a_context_reaches_says_what_reading_them_all_says() ->
 
 /// How many files a run skipped, and what the walk of the files it read verified.
 fn skipped(skipping: bool) -> Result<(u64, u64)> {
+    let (skipped_files, verified, _) = skipped_with(skipping, &[])?;
+    Ok((skipped_files, verified))
+}
+
+/// The same, with files of the shapes that are asked for beside the plain ones, and the record of the run.
+fn skipped_with(skipping: bool, shapes: &[(&str, &str)]) -> Result<(u64, u64, std::collections::BTreeMap<String, u64>)> {
     cordial::skip_unreached_files(skipping);
     let project_dir = tempfile::tempdir().into_diagnostic()?;
-    let mut extra = Vec::new();
+    let mut extra: Vec<(&str, &str)> = shapes.to_vec();
     let plain: Vec<(String, String)> = (2..42).map(|n| (format!("src/plain{n}.rs"), format!("pub fn p{n}() -> u8 {{ {n} }}\npub fn q{n}() -> u8 {{ p{n}() }}\n"))).collect();
     for (path, text) in &plain {
         extra.push((path.as_str(), text.as_str()));
@@ -166,7 +172,11 @@ fn skipped(skipping: bool) -> Result<(u64, u64)> {
     cordial::write_run_metrics(&store).into_diagnostic()?;
     let metrics = cordial::read_run_metrics(&store);
     let value = |name: &str| metrics.values().get(name).copied().unwrap_or(0);
-    Ok((value("semantic.contexts.skipped_files"), value("segment.projection_contexts_context_harvest.verified_memos")))
+    Ok((
+        value("semantic.contexts.skipped_files"),
+        value("segment.projection_contexts_context_harvest.verified_memos"),
+        metrics.values().iter().map(|(name, count)| (name.clone(), *count)).collect(),
+    ))
 }
 
 #[test]
@@ -182,5 +192,45 @@ fn a_file_no_flipped_gate_reaches_is_not_read_in_the_context() -> Result<()> {
         verified * 3 <= verified_all,
         "skipping them is a walk of fewer memos: {verified} against {verified_all} when every file is read"
     );
+    Ok(())
+}
+
+/// A derive of a trait whose methods are known adds those methods and nothing else: the files that mention one are read, and the rest are
+/// skipped. It is not a reason to read every file of every crate, which is what any `cfg_attr` on an atom of a context was (cordial has
+/// dozens: serde derives, `tracing::instrument`, derives of kani's `Arbitrary`), and the skip did not fire once on cordial itself.
+#[test]
+fn a_known_derive_on_an_atom_of_the_context_does_not_read_every_file() -> Result<()> {
+    cordial::init_tracing();
+    let (skipped_files, _, record) = skipped_with(true, DERIVED)?;
+    let value = |name: &str| record.get(name).copied().unwrap_or(0);
+    assert_eq!(value("semantic.relevance.everything"), 0, "a derive of Clone reads the files that name its methods: {:?}", record.iter().filter(|(name, _)| name.contains("relevance")).collect::<Vec<_>>());
+    assert!(skipped_files >= 40, "the files that hold nothing a gate or a derive reaches are skipped: {skipped_files}");
+    Ok(())
+}
+
+/// A derive that is not known can add anything, and every file is read.
+#[test]
+fn a_derive_that_is_not_known_on_an_atom_of_the_context_reads_every_file() -> Result<()> {
+    cordial::init_tracing();
+    let unknown: &[(&str, &str)] = &[("src/unknown.rs", "#[cfg_attr(kani, derive(SomethingNobodyKnows))]\npub struct Odd(pub u8);\n")];
+    let (skipped_files, _, record) = skipped_with(true, unknown)?;
+    let value = |name: &str| record.get(name).copied().unwrap_or(0);
+    assert!(value("semantic.relevance.unknown_derives") >= 1, "the derive that is not known is said: {:?}", record.iter().filter(|(name, _)| name.contains("relevance")).collect::<Vec<_>>());
+    assert_eq!(skipped_files, 0, "every file is read: {skipped_files}");
+    Ok(())
+}
+
+/// What other code reaches of a gated module is the module's name, and not every name that is inside it: a file that says a name that
+/// a gated module has inside it (the commonest are `new` and `fmt`) does not reach the module, and is not read for it.
+#[test]
+fn a_file_that_says_a_name_that_is_only_inside_a_gated_module_is_not_read() -> Result<()> {
+    cordial::init_tracing();
+    let inside: &[(&str, &str)] = &[
+        ("src/modded.rs", "#[cfg(kani)]\nmod proofs {\n    pub fn name_only_inside() -> u8 { 1 }\n}\n"),
+        ("src/same_name.rs", "pub fn name_only_inside() -> u8 { 2 }\npub fn uses_it() -> u8 { name_only_inside() }\n"),
+    ];
+    let (skipped_files, _, record) = skipped_with(true, inside)?;
+    // The 40 plain files, the two of the shapes that no gate reaches, and the file that has a function of that name of its own.
+    assert!(skipped_files >= 43, "{skipped_files} files skipped, of which the one with the name is one: {:?}", record.iter().filter(|(name, _)| name.contains("relevance")).collect::<Vec<_>>());
     Ok(())
 }

@@ -12,7 +12,7 @@
 //! or when a context was asked to resolve its attributes. A gate on a glob `use` reads everything. Any `cfg_attr` on an atom the context changes, anywhere, reads everything: what
 //! a derive adds is a method that code calling it never names.
 
-use super::gates::gates_of;
+use super::gates::{AttrAdded, gates_of};
 use crate::SemanticContextKey;
 use ra_ap_hir::{Crate, attach_db};
 use ra_ap_ide_db::RootDatabase;
@@ -34,6 +34,42 @@ fn has_a_source_root(db: &RootDatabase, file: FileId) -> bool {
     ra_ap_ide_db::base_db::SourceDatabase::try_file_source_root(db, file).is_some()
 }
 
+/// The methods a derive adds, for the derives whose methods are known: what calls one names it. `None` for a derive that is not known, which
+/// can add anything.
+fn derived_methods(name: &str) -> Option<&'static [&'static str]> {
+    Some(match name {
+        "Debug" | "Display" => &["fmt"],
+        "Clone" => &["clone", "clone_from"],
+        "Copy" | "Eq" => &[],
+        "PartialEq" => &["eq", "ne"],
+        "Hash" => &["hash", "hash_slice"],
+        "PartialOrd" => &["partial_cmp", "lt", "le", "gt", "ge"],
+        "Ord" => &["cmp", "max", "min", "clamp"],
+        "Default" => &["default"],
+        "Serialize" => &["serialize"],
+        "Deserialize" => &["deserialize"],
+        "Arbitrary" => &["any", "any_where"],
+        "Error" => &["source", "description", "cause", "fmt"],
+        "From" => &["from"],
+        "Into" => &["into"],
+        "Deref" => &["deref"],
+        "DerefMut" => &["deref_mut"],
+        "AsRef" => &["as_ref"],
+        _ => return None,
+    })
+}
+
+/// Whether an attribute that a `cfg_attr` adds makes nothing that other code calls: a lint, documentation, a hint to the compiler, the
+/// attribute that wraps a function in a span, or the helper of a derive.
+fn adds_nothing_to_call(name: &str) -> bool {
+    matches!(
+        name,
+        "allow" | "warn" | "deny" | "forbid" | "expect" | "doc" | "inline" | "track_caller" | "must_use" | "cold" | "rustfmt_skip" | "skip"
+            | "deprecated" | "instrument" | "test" | "no_mangle" | "repr" | "global_allocator" | "automatically_derived" | "serde" | "default"
+            | "error" | "display" | "source"
+    )
+}
+
 /// What a context can change, by file.
 #[derive(Debug, Default)]
 pub(super) struct Relevance {
@@ -43,6 +79,14 @@ pub(super) struct Relevance {
     held: BTreeSet<FileId>,
     /// The names a changed gate defines or shows, and the macros that make things under a cfg.
     names: BTreeSet<String>,
+    /// How many derives and attribute macros a `cfg_attr` on an atom of the context adds that are not known to add nothing that other code
+    /// calls: each makes every file read.
+    unknown_derives: u32,
+    unknown_attributes: u32,
+    /// Whether a gate on an atom of the context is on a glob `use`.
+    glob_gate: bool,
+    /// How many files had no gates to read.
+    no_gates: u32,
     /// The files whose gates were looked at: those of the crates' modules, as the planning of contexts reads them. A file that is not
     /// one of them is read: its gates are not asked for here, since a file the planning did not read has none saved to take.
     considered: BTreeSet<FileId>,
@@ -83,29 +127,50 @@ impl Relevance {
             let Some(gates) = gates_of(db, file) else {
                 // What is not known of a file is what any of it could say.
                 relevance.everything = true;
-                return relevance;
+                relevance.no_gates += 1;
+                continue;
             };
             relevance.names.extend(gates.cfg_macros.iter().cloned());
             if gates.opaque || !gates.atoms.is_disjoint(&atoms) {
                 relevance.held.insert(file);
             }
-            if !gates.cfg_attr_atoms.is_disjoint(&atoms) {
-                relevance.everything = true;
+            for effect in gates.cfg_attr_effects.iter().filter(|effect| !effect.atoms.is_disjoint(&atoms)) {
+                for added in &effect.added {
+                    match added {
+                        // What a derive adds is methods, and what calls one names it: the names of the methods of the derives that are known.
+                        AttrAdded::Derive(traits) => {
+                            for name in traits {
+                                match derived_methods(name) {
+                                    Some(methods) => relevance.names.extend(methods.iter().map(|method| (*method).to_owned())),
+                                    None => relevance.unknown_derives += 1,
+                                }
+                            }
+                        }
+                        AttrAdded::Attribute(name) if !adds_nothing_to_call(name) => relevance.unknown_attributes += 1,
+                        AttrAdded::Attribute(_) => {}
+                    }
+                }
             }
             if !gates.atoms.is_disjoint(&atoms) {
                 // What a gate gives other code is the names it defines: the items, fields, variants and methods inside it, what an `impl`
                 // is for and a `use` binds. Not what it writes: a gated function that returns `u8` does not make every file that says `u8` a
                 // file it reaches. A glob brings in names it does not say.
+                relevance.glob_gate |= gates.binds_unnamed;
                 relevance.everything |= gates.binds_unnamed;
                 for host in &gates.cfg_hosts {
                     relevance.names.extend(host.defined.iter().cloned());
                 }
             }
         }
+        relevance.everything |= relevance.unknown_derives > 0 || relevance.unknown_attributes > 0;
         tracing::info!(
             target: "cordial::semantic::relevance",
             %context,
             everything = u64::from(relevance.everything),
+            unknown_derives = u64::from(relevance.unknown_derives),
+            unknown_attributes = u64::from(relevance.unknown_attributes),
+            glob_gates = u64::from(relevance.glob_gate),
+            files_without_gates = u64::from(relevance.no_gates),
             held_files = relevance.held.len() as u64,
             considered_files = considered as u64,
             names = relevance.names.len() as u64,
