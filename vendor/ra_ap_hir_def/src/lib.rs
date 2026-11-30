@@ -1637,3 +1637,38 @@ pub fn include_macro_invoc(
         .filter_map(|(_, &invoc)| invoc.loc(db).include_file_id(db, invoc).map(|x| (invoc, x)))
         .collect()
 }
+
+/// Whether `krate`'s map has a module for `file`, or has one for the file that includes it.
+fn crate_has_file(db: &dyn SourceDatabase, krate: Crate, file: base_db::FileId) -> bool {
+    // The modules of the file in the crate, from the query of that file and crate: not the crate's map, which a flip of the cfg changes.
+    if !nameres::modules_in_file_of(db, krate, file).is_empty() {
+        return true;
+    }
+    include_macro_invoc(db, krate).iter().filter(|(_, included)| included.file_id(db) == file).any(|(call, _)| {
+        let including = call.loc(db).kind.file_id().original_file(db).file_id(db);
+        !nameres::modules_in_file_of(db, krate, including).is_empty()
+    })
+}
+
+/// The first crate of the source root of `file` that has the file as a module (or that includes it), which is what a reader that takes the
+/// first of the crates a file is in needs.
+///
+/// A query of its own, persisted: what asks it depends on this answer and not on the list of the crates of the root, which is longer by a
+/// crate for each test target that is added to a package (cordial has 359). A crate that is added after the first that has the file leaves
+/// the answer as it was, and what asked about the file is not asked again.
+#[salsa::tracked(persist, returns(copy))]
+pub fn first_crate_with_file(db: &dyn SourceDatabase, key: base_db::FileKey) -> Option<Crate> {
+    let file = *key.file(db);
+    // A file that is a crate's root is that crate's, and is not asked of the crates before it.
+    if let Some(krate) = base_db::crate_rooted_at(db, file)
+        && crate_has_file(db, krate, file)
+    {
+        return Some(krate);
+    }
+    base_db::relevant_crates(db, file).iter().copied().find(|&krate| crate_has_file(db, krate, file))
+}
+
+/// [`first_crate_with_file`] for a file.
+pub fn first_crate_of_file(db: &dyn SourceDatabase, file: base_db::FileId) -> Option<Crate> {
+    first_crate_with_file(db, base_db::FileKey::new(db, file))
+}

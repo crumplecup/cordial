@@ -1286,6 +1286,12 @@ pub struct FileInCrateLt {
     pub file: FileId,
 }
 
+/// The modules of the finished map of `krate` that are in `file`, read from the query of the file and the crate and not from the map: what asks
+/// depends on this list, which a flip of the cfg or an edit of another file leaves as it was, and not on the map as a whole, which they do not.
+pub fn modules_in_file_of(db: &dyn SourceDatabase, krate: Crate, file: FileId) -> Vec<ModuleId> {
+    crate_modules_in_file(db, FileInCrateLt::new(db, krate, file)).clone()
+}
+
 /// The modules of a crate's finished map that are in a file, by where each comes from. The same list when modules
 /// are added or dropped in other files, so what asks for the modules of one file does not run again for them.
 #[salsa::tracked(returns(ref), persist)]

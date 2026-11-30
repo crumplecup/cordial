@@ -378,24 +378,18 @@ fn module_path_of(
     path: &Path,
     src: &Path,
 ) -> String {
-    let modules: Vec<_> = sema.file_to_module_defs(file).collect();
-    if modules.len() > 1 {
-        // The module tree of each crate that holds the file has a module for it: the first is the
-        // one whose path this is, and which crate that is is said.
+    // The first crate that has the file gives its module: the others are not asked, which would make what is made of this (the items of a
+    // file) depend on the modules of each crate the file is in, 359 for a file that every integration test includes.
+    let first = sema.file_to_module_def(file);
+    if ra_ap_ide_db::base_db::file_shares_root(db, file) {
         tracing::debug!(
             target: "cordial::semantic::crates",
             file = file.index(),
-            modules = modules.len(),
-            crates = ?modules
-                .iter()
-                .map(|module| super::edition::crate_label(db, module.krate(db).base()))
-                .collect::<Vec<_>>(),
-            "a file has a module in several crates: the first gives its path"
+            first = ?first.map(|module| super::edition::crate_label(db, module.krate(db).base())),
+            "a file is in a source root of several crates: the first that has it gives its path"
         );
     }
-    modules
-        .into_iter()
-        .next()
+    first
         .map(|module| {
             module
                 .path_to_root(db)

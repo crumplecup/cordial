@@ -40,3 +40,44 @@ pub fn path_in_root(db: &dyn SourceDatabase, key: RootFileKey) -> Option<VfsPath
     let input = db.source_root(SourceRootId(*key.root(db)));
     input.source_root(db).path_for_file(&key.file(db)).cloned()
 }
+
+/// A file, for the queries that say something of the crates of its source root.
+#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, persist)]
+pub struct FileKey {
+    pub file: FileId,
+}
+
+/// A file and a crate.
+#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, persist)]
+pub struct FileCrateKey {
+    pub file: FileId,
+    pub krate: crate::Crate,
+}
+
+/// The crate whose root file is `file`, if one is.
+///
+/// What asks which crates a file is in depends on the list of every crate of its source root, and a package with a test target for each of
+/// its tests (cordial has 359) gains a crate to the list for each new one: the list is not what it was, and everything that read it, the
+/// facts of every function of the package, is asked again. What these queries answer is what a reader needs of the list, so that a
+/// crate that is added changes none of them for the files it is not about, and what asked them stops there.
+///
+/// Persisted, so that what is saved of what asked depends on this answer and not on the table it is read from.
+#[salsa::tracked(persist, returns(copy))]
+pub fn crate_rooted_at_file(db: &dyn SourceDatabase, key: FileKey) -> Option<crate::Crate> {
+    let file = key.file(db);
+    let table = crate::root_files(db, crate::AllCrates::get(db));
+    let at = table.binary_search_by_key(&file.index(), |(root, _)| *root).ok()?;
+    Some(table[at].1)
+}
+
+/// Whether the source root of `file` holds more than one crate: whether the description of what is in the file names its crate.
+#[salsa::tracked(persist, returns(copy))]
+pub fn file_shares_root(db: &dyn SourceDatabase, key: FileKey) -> bool {
+    crate::relevant_crates(db, *key.file(db)).len() >= 2
+}
+
+/// Whether the source root of `file` holds `krate`.
+#[salsa::tracked(persist, returns(copy))]
+pub fn root_has_crate(db: &dyn SourceDatabase, key: FileCrateKey) -> bool {
+    crate::relevant_crates(db, *key.file(db)).contains(key.krate(db))
+}

@@ -33,19 +33,22 @@ pub(super) fn crate_name(db: &RootDatabase, krate: ra_ap_ide_db::base_db::Crate)
 #[instrument(level = "trace", skip(db))]
 #[hotpath::measure]
 pub(super) fn edition_of(db: &RootDatabase, file: FileId) -> EditionedFileId {
-    let crates = relevant_crates(db, file);
-    if crates.len() > 1 {
+    // The first crate that has the file, as a query of its own: what asks for the edition depends on that crate and not on the list of every
+    // crate of the file's source root, which is longer by one for each test target that is added.
+    let first = ra_ap_hir_def::first_crate_of_file(db, file)
+        // A file no crate has is the edition of the first crate of its source root, as it was.
+        .or_else(|| relevant_crates(db, file).first().copied());
+    if ra_ap_ide_db::base_db::file_shares_root(db, file) {
         // A file of several crates (a cfg context names the files it does not change as the
         // original's): which crate is first decides the edition, so which it is is said.
         tracing::debug!(
             target: "cordial::semantic::crates",
             file = file.index(),
-            crates = crates.len(),
-            first = %crates.first().map_or_else(String::new, |krate| crate_label(db, *krate)),
-            "a file is in several crates: the first gives its edition"
+            first = %first.map_or_else(String::new, |krate| crate_label(db, krate)),
+            "a file is in a source root of several crates: the first that has it gives its edition"
         );
     }
-    match crates.first() {
+    match first {
         Some(krate) => EditionedFileId::new(db, file, krate.data(db).edition),
         None => EditionedFileId::current_edition(db, file),
     }

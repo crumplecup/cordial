@@ -52,7 +52,7 @@ fn saved(tests: usize, query: &str) -> Result<(u64, u64)> {
 fn a_function_in_a_file_that_many_crates_include_depends_on_the_first_of_them() -> Result<()> {
     cordial::init_tracing();
     // The lookup of a definition, and what is read of a function's own body, are saved apart: both read the crates a file is in.
-    for query in ["resolved", "direct_facts"] {
+    for query in ["resolved", "direct_facts", "file_items"] {
         // What a run counted is what it and the runs before it did: each run's own is the difference.
         let (a, b, c) = (2, 5, 8);
         let (own_a, memos_a) = saved(a, query)?;

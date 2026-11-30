@@ -437,7 +437,7 @@ fn find_definition<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Opt
         if site.chain.is_empty() && site.member.is_none() && site.krate.is_empty() {
             return None;
         }
-        let in_file = ra_ap_ide_db::base_db::relevant_crates(root, file);
+        let in_file = || ra_ap_ide_db::base_db::relevant_crates(root, file);
         // A file in several crates (every integration test that includes a library's sources) has a description that
         // names the crate that defines it: only that crate's index can hold the definition, and asking the others makes
         // a saved lookup for each of them, which nothing will ever read. The crate is the one whose root file is the path the
@@ -445,13 +445,13 @@ fn find_definition<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Opt
         // (360 of them for a test of cordial): that is the data and the path of each, saved as a dependency of the lookup.
         // No crate that has the file is the named one: then it is none of them, as the comparison of the paths found.
         let searched: Vec<ra_ap_ide_db::base_db::Crate> = if site.krate.is_empty() {
-            in_file.to_vec()
+            in_file().to_vec()
         } else {
             [true, false]
                 .into_iter()
                 .find_map(|real| file_at(root, &PathText { real, text: site.krate.clone() }))
                 .and_then(|root_file| ra_ap_ide_db::base_db::crate_rooted_at(root, root_file))
-                .filter(|krate| in_file.contains(krate))
+                .filter(|krate| ra_ap_ide_db::base_db::root_has_crate(root, file, *krate))
                 .into_iter()
                 .collect()
         };
@@ -757,7 +757,7 @@ pub(super) fn site_of(db: &RootDatabase, definition: ModuleDef) -> Option<DefSit
 /// The root file of the crate `definition` is in, when `file` is in several crates.
 #[instrument(level = "trace", skip(db, definition))]
 fn shared_file_crate(db: &RootDatabase, definition: ModuleDef, file: FileId) -> Option<String> {
-    if ra_ap_ide_db::base_db::relevant_crates(db, file).len() < 2 {
+    if !ra_ap_ide_db::base_db::file_shares_root(db, file) {
         return None;
     }
     let krate = definition.module(db)?.krate(db);
@@ -792,7 +792,7 @@ fn derived_site(db: &RootDatabase, function: ra_ap_hir::Function) -> Option<DefS
         .file_id
         .original_file_respecting_includes(db)
         .file_id(db);
-    if ra_ap_ide_db::base_db::relevant_crates(db, file).contains(&own) {
+    if ra_ap_ide_db::base_db::root_has_crate(db, file, own) {
         return None;
     }
     let ra_ap_hir::AssocItemContainer::Impl(implementation) =

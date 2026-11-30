@@ -9,7 +9,7 @@ extern crate rustc_driver as _;
 
 pub use salsa;
 pub use cfg_atoms::{CfgAtomKey, CrateCfg, cfg_atom_enabled};
-pub use root_lookups::{RootFileKey, RootPathKey, file_in_root, path_in_root};
+pub use root_lookups::{FileCrateKey, FileKey, RootFileKey, RootPathKey, file_in_root, path_in_root};
 use span::TextSize;
 
 mod cfg_atoms;
@@ -693,26 +693,33 @@ pub fn source_root_crates(db: &dyn SourceDatabase, id: SourceRootId) -> &[Crate]
     source_root_crates(db, InternedSourceRootId::new(db, id))
 }
 
-/// The crate whose root file is `file`, if one is.
-///
-/// A source root holds every crate whose root file is in it, and a package with a test target for each of its tests (cordial has 359) is one
-/// root of 360 crates for each of its files: finding which of them a test file is the root of is asking each. The table of root files is one
-/// persisted query, so what asks it depends on one edge and not on the data of every crate, and an answer is a search of a sorted list.
+/// The crates of the project by the file each is rooted at, sorted by file, as one persisted query: what reads it depends on one edge and not
+/// on the data of every crate. A file that is the root of several crates (the same sources under two cfgs) is the first of them.
+#[salsa::tracked(returns(deref), persist)]
+fn root_files(db: &dyn SourceDatabase, all: AllCrates) -> Box<[(u32, Crate)]> {
+    let _ = all;
+    let mut table: Vec<(u32, Crate)> =
+        AllCrates::get(db).crates(db).iter().map(|&krate| (krate.data(db).root_file_id.index(), krate)).collect();
+    table.sort_by_key(|(file, _)| *file);
+    table.dedup_by_key(|(file, _)| *file);
+    table.into()
+}
+
+/// The crate whose root file is `file`, if one is. A source root holds every crate whose root file is in it, and a package with a test
+/// target for each of its tests (cordial has 359) is one root of 360 crates for each of its files: finding which of them a test file is
+/// the root of is asking each. This is a lookup, in a query of its own so that what asks depends on this answer.
 pub fn crate_rooted_at(db: &dyn SourceDatabase, file: FileId) -> Option<Crate> {
-    #[salsa::tracked(returns(deref), persist)]
-    fn root_files(db: &dyn SourceDatabase, all: AllCrates) -> Box<[(u32, Crate)]> {
-        let _ = all;
-        let mut table: Vec<(u32, Crate)> =
-            AllCrates::get(db).crates(db).iter().map(|&krate| (krate.data(db).root_file_id.index(), krate)).collect();
-        // A file that is the root of several crates (the same sources under two cfgs) is the first of them, as the search of a source
-        // root finds it.
-        table.sort_by_key(|(file, _)| *file);
-        table.dedup_by_key(|(file, _)| *file);
-        table.into()
-    }
-    let table = root_files(db, AllCrates::get(db));
-    let at = table.binary_search_by_key(&file.index(), |(root, _)| *root).ok()?;
-    Some(table[at].1)
+    root_lookups::crate_rooted_at_file(db, root_lookups::FileKey::new(db, file))
+}
+
+/// Whether `file`'s source root holds more than one crate.
+pub fn file_shares_root(db: &dyn SourceDatabase, file: FileId) -> bool {
+    root_lookups::file_shares_root(db, root_lookups::FileKey::new(db, file))
+}
+
+/// Whether `file`'s source root holds `krate`.
+pub fn root_has_crate(db: &dyn SourceDatabase, file: FileId, krate: Crate) -> bool {
+    root_lookups::root_has_crate(db, root_lookups::FileCrateKey::new(db, file, krate))
 }
 
 pub fn relevant_crates(db: &dyn SourceDatabase, file_id: FileId) -> &[Crate] {

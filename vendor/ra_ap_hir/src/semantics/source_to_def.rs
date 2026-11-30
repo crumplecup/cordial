@@ -98,7 +98,7 @@ use hir_def::{
     },
     expr_store::{Body, ExpressionStore},
     hir::{BindingId, Expr, LabelId},
-    nameres::{block_def_map, crate_def_map},
+    nameres::block_def_map,
 };
 use hir_expand::{
     EditionedFileId, ExpansionInfo, HirFileId, InMacroFile, MacroCallId, attrs::AttrId,
@@ -218,18 +218,11 @@ impl<'db> SourceToDefCtx<'db, '_> {
         if let Some(first) = self.cache.file_to_first_def_cache.get(&file) {
             return *first;
         }
-        // A file that is a crate's root is that crate's: the crates of its source root are not asked one after another to find which, as a
-        // package of 359 test targets has 360 of them for each of its files.
-        let mut first = base_db::crate_rooted_at(self.db, file)
+        // The first crate that has the file, asked as a query of its own: what asks depends on that answer and not on the list of the crates
+        // of the file's source root, which gets a crate for each test target that is added (cordial has 359), and the crates are not asked
+        // one after another to find it.
+        let first = hir_def::first_crate_of_file(self.db, file)
             .and_then(|crate_id| self.modules_of_file_in(crate_id, file).first().copied());
-        if first.is_none() {
-            for &crate_id in relevant_crates(self.db, file) {
-                first = self.modules_of_file_in(crate_id, file).first().copied();
-                if first.is_some() {
-                    break;
-                }
-            }
-        }
         self.cache.file_to_first_def_cache.insert(file, first);
         first
     }
@@ -237,8 +230,9 @@ impl<'db> SourceToDefCtx<'db, '_> {
     /// The modules `file` is in the crate `crate_id`: those of the crate's map, or when it has none, those of the files that include it.
     fn modules_of_file_in(&mut self, crate_id: base_db::Crate, file: FileId) -> SmallVec<[ModuleId; 1]> {
         // Note: `mod` declarations in block modules cannot be supported here
-        let crate_def_map = crate_def_map(self.db, crate_id);
-        let modules = |file| crate_def_map.modules_for_file(self.db, file);
+        // From the query of the file and the crate, which a change of the crate's map that is not about this file leaves as it was: reading
+        // the map would make what asked depend on all of it.
+        let modules = |file| hir_def::nameres::modules_in_file_of(self.db, crate_id, file);
         let mut mods: SmallVec<[ModuleId; 1]> = SmallVec::new();
         mods.extend(modules(file));
         if mods.is_empty() {
