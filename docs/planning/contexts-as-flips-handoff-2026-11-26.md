@@ -30,6 +30,24 @@ Probed and held by a test: an edit to one file (`edit_reuse`, `restore_scaling`)
 
 A run that reads fewer files is only better if it says the same. Both records so far agree on what the contexts found: `semantic.contexts.kept` (functions whose facts a context changes) is 656 in the cold run and 68 in the incremental one, and `semantic.contexts.new_here` (functions only a context has) is 587 and 3; `semantic.contexts.functions` is 3,982 and 3,998 cold (16 more with the code added between the records). The next record must have `kept` and `new_here` equal to these (and `functions` within the code added since). A `kept` below 656 is a function the skip did not read that a context changes: the first thing to look at, with `semantic.relevance.*` and `semantic.contexts.skipped_*`.
 
+### The third record (81e13840): cold 456.2 s, warm 29.3 s, incremental 197.2 s
+
+| State | fa64e972 | 85a614f0 | 81e13840 |
+|---|---|---|---|
+| cold | 460.6 | 518.7 | 456.2 |
+| warm | 38.7 | 42.9 | 29.3 |
+| incremental | 231.4 | 332.9 | 197.2 |
+
+What the record showed:
+- **Restore**: decode 93.0 s to 8.9 s, edges expanded 39.3 M to 6.3 M, `direct_facts` 9.5 s to 1.9 s, load 133.9 s to 38.6 s (the files were cached, so waits were near zero; the prefetch ran concurrently, 8.9 s). The 1,100 edges a memo and the buffered, compressed reads did it.
+- **Save**: cold bytes written 1.04 GB to 732 MB raw and 114 MB stored; save 46.2 s to 28.2 s.
+- **Soundness oracle held**: `kept` 656 / 68 and `new_here` 587 / 3, as in the earlier records.
+- **The skip of files a context cannot change did not fire** (`skipped_files` 0 in both runs): `semantic.relevance.everything` was 1 in every context, because any `cfg_attr` on an atom of a context read everything, and cordial has dozens (serde derives, `tracing::instrument`, kani's `Arbitrary`), and a gated module defined every name inside it (1,895 names, the commonest in every file). Fixed (`a101ce9d`): a `cfg_attr` reads everything only for a derive or attribute macro that is not known; a gated module is its own name.
+- **A cost I added**: `crate_modules_in_file` ran 251,553 times in the incremental run (303,399 cold): the first crate that has a file was found by asking each crate of its source root, 51,815 (crate, file) pairs for 2,772 files, about 19 each, each run again by every flip. Fixed (`c7d76f29`): a table of which crates have which files, one persisted query, and the crate nearest the file first when several have it.
+- **Not ours, and fixed anyway**: `setup_crate_targets` was 2.2 s then 16.8 s: it is `cargo metadata`, which a run asked about twenty times (six in one `open` of a one-file project), 6.1 s each for cordial and 1.0 s with `--offline`. One kept, offline-first answer for each kind of question (`ed972d7f`). The record has no number for how many calls a run makes; the next one's `setup_crate_targets` and the phases that were 6 s heavier than they look will say.
+
+Still open, by size: cold `evidence/prime_described` 129 s and `load/workspace_into_database` 70.7 s (no children; the next record needs them split before they can be worked on), the 2.9 M executions of a cold run (233 k macro expansions, 234 k id maps, 229 k macro args), cold `analysing_ra_ap_hir_def` 21 s to 46 s (unexplained), contexts 50 s and leaves 34 s and inventories 35 s in the incremental run, which the skip not firing explains in part.
+
 ## What to read in the next record, by change
 
 | Change | Read | Compare with |
