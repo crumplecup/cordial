@@ -16,7 +16,7 @@ The record of 85a614f0 (cold 518.7 s, warm 42.9 s, incremental 332.9 s) was slow
 
 Still open, in order of size: the executions of an incremental run that are not persisted (192 k macro expansions and 191 k id maps, 39 k bodies, 51 k inference results: the record's `segment_executed.*`), most of which came from the harvest and its aftermath and are to be read again; decode CPU of `direct_facts` and `resolved` (6 KB an entry, 140 us); one file a segment for restore (4.5 k files, 3 ms of seek each cold).
 
-Read in the next record: `semantic.contexts.skipped_files` and `skipped_functions`, `semantic.relevance.{considered_files,held_files,everything,names}`, `segment.projection_contexts_context_harvest.verified_memos`, `segment_executed.projection_contexts_*` and `projection_finish_flips_*` against 243 k and 106 k, `cache.{file_wait_micros,prefetch_micros,chunk_bytes_stored,micros_compressing}` per segment, and `semantic.contexts.restore.*` for the one pass that is left.
+Read in the next record: `semantic.contexts.skipped_files` and `skipped_functions`, `semantic.relevance.{considered_files,held_files,everything,names}`, `segment.projection_contexts_context_harvest.verified_memos`, `segment_executed.projection_contexts_*` and `projection_finish_flips_*` against 243 k and 106 k, `cache.prefetch_micros`, `cache.<segment>.{file_wait_micros,edges}` per segment, and `cache.chunks.{chunk_bytes_stored,micros_compressing}`, and `semantic.contexts.restore.*` for the one pass that is left.
 
 ### Later the same day: what one reference could rerun
 
@@ -25,6 +25,10 @@ The record had said where time went; the real saved state said why two segments 
 The larger hazard found by asking what else reads a wide list: every one of those lookups depended on the value of `source_root_crates(root)`, the list of all 360 crates. Adding one test file adds a crate, and `tests/new_crate_reuse.rs` showed a restored run after it running 921 persisted queries for 24 files where a run that changed nothing ran 26: the facts of every function of the package. The readers now ask per-file persisted queries (`crate_rooted_at_file`, `file_shares_root`, `root_has_crate`, `first_crate_with_file`) whose answers stay equal when a crate is appended; the run after adding a target runs what is made of a function as often as the run that changed nothing. About 25 cheap per-file answers are asked again once, which is where the change stops.
 
 Probed and held by a test: an edit to one file (`edit_reuse`, `restore_scaling`), a flip (`flip_scaling`, `flip_relevance`), a test target added (`new_crate_reuse`), a file in many crates (`file_in_many_crates`). Not probed: a dependency added or removed in Cargo.toml, a file renamed or moved, a feature changed in Cargo.toml, a package added to the workspace. Each is a fixture of this shape (restore, change, count what ran of the heavy queries against a run that changed nothing).
+
+### The check that the skip dropped nothing
+
+A run that reads fewer files is only better if it says the same. Both records so far agree on what the contexts found: `semantic.contexts.kept` (functions whose facts a context changes) is 656 in the cold run and 68 in the incremental one, and `semantic.contexts.new_here` (functions only a context has) is 587 and 3; `semantic.contexts.functions` is 3,982 and 3,998 cold (16 more with the code added between the records). The next record must have `kept` and `new_here` equal to these (and `functions` within the code added since). A `kept` below 656 is a function the skip did not read that a context changes: the first thing to look at, with `semantic.relevance.*` and `semantic.contexts.skipped_*`.
 
 ## What to read in the next record, by change
 
