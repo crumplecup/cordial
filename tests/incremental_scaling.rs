@@ -215,6 +215,9 @@ fn a_run_says_what_each_cfg_context_cost() -> Result<()> {
     let each = |what: &str| -> usize {
         after.values().keys().filter(|name| name.starts_with("context_cost.") && name.ends_with(what) && !before.values().contains_key(*name)).count()
     };
+    let mut causes: Vec<(&String, u64)> = after.values().iter().filter(|(name, _)| name.starts_with("stale.") && name.ends_with(".memos")).map(|(name, count)| (name, *count)).collect();
+    causes.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    tracing::info!(target: "cordial::specimen", causes = ?causes.iter().take(14).collect::<Vec<_>>(), "what made memos out of date while the contexts were analysed");
     assert!(each("harvested_ms") >= ATOMS.len(), "each context says its stages: {:?}", after.values().keys().filter(|name| name.starts_with("context_cost.")).take(6).collect::<Vec<_>>());
     assert!(each("executed") >= ATOMS.len() && each("verified_edges") >= ATOMS.len() && each("held_files") >= ATOMS.len(), "and what it ran, verified and holds");
     Ok(())
