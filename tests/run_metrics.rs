@@ -354,7 +354,7 @@ fn what_a_run_needed_again_of_what_it_let_go_of_is_kept_for_the_next_run() {
 /// The cold run's `analysing ra_ap_hir_def` took 26.1 s, which is the projection of one target, and the regions of a run are named by
 /// their label alone, so the projections of every target were one number. An outermost region is also kept under the target it was for.
 #[test]
-fn an_outermost_region_is_kept_for_each_target_it_was_for_and_an_inner_one_is_not() {
+fn the_first_two_levels_of_regions_are_kept_for_each_target_they_were_for_and_a_deeper_one_is_not() {
     let subscriber =
         tracing_subscriber::registry().with(MetricsLayer.with_filter(metrics_filter()));
     tracing::subscriber::with_default(subscriber, || {
@@ -362,6 +362,7 @@ fn an_outermost_region_is_kept_for_each_target_it_was_for_and_an_inner_one_is_no
             let _scope = cordial::Segment::scope(target);
             let _projection = cordial::Segment::begin("projection");
             let _inside = cordial::Segment::begin("evidence");
+            let _deeper = cordial::Segment::begin("prime");
         }
     });
     let root = tempfile::tempdir().expect("a directory");
@@ -370,11 +371,15 @@ fn an_outermost_region_is_kept_for_each_target_it_was_for_and_an_inner_one_is_no
     let metrics = cordial::read_run_metrics(&store);
     let names: Vec<&String> = metrics.values().keys().filter(|name| name.starts_with("target_region.")).collect();
     assert!(
+        names.iter().any(|name| name.starts_with("target_region.ra_ap_hir_def_projection_evidence.")),
+        "a region of the second level is its own number for each target, which is where a target's time is told apart: {names:?}"
+    );
+    assert!(
         names.iter().any(|name| name.starts_with("target_region.ra_ap_hir_def_projection.")),
         "the projection for each target is its own number: {names:?}"
     );
     assert!(names.iter().any(|name| name.starts_with("target_region.cordial_projection.")), "{names:?}");
-    assert!(!names.iter().any(|name| name.contains("evidence")), "a region inside another is not kept for the target: {names:?}");
+    assert!(!names.iter().any(|name| name.contains("prime")), "a region below the second level is not kept for the target: {names:?}");
 }
 
 /// The incremental run rebuilt about 492,000 values of three kinds of query in three stages, and the record could not say how many in which: what a region

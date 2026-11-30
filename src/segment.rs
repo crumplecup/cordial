@@ -222,7 +222,8 @@ impl Drop for Segment {
                 );
             }
         }
-        if !self.path.contains('/') {
+        // The regions of the first two levels too: a target's projection that took twice as long is a region of it that did, and the label alone adds the targets up.
+        if self.path.matches('/').count() <= 1 {
             tracing::info!(
                 target: "cordial::target_region",
                 label = %format!("{scope} {}", self.path),
