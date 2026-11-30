@@ -18,6 +18,14 @@ Still open, in order of size: the executions of an incremental run that are not 
 
 Read in the next record: `semantic.contexts.skipped_files` and `skipped_functions`, `semantic.relevance.{considered_files,held_files,everything,names}`, `segment.projection_contexts_context_harvest.verified_memos`, `segment_executed.projection_contexts_*` and `projection_finish_flips_*` against 243 k and 106 k, `cache.{file_wait_micros,prefetch_micros,chunk_bytes_stored,micros_compressing}` per segment, and `semantic.contexts.restore.*` for the one pass that is left.
 
+### Later the same day: what one reference could rerun
+
+The record had said where time went; the real saved state said why two segments were big. A `resolved` or `direct_facts` memo kept about 1,100 edges of its own: three persisted queries for each of the 359 crates its file is in (cordial's package is one source root of 360 crates, a test target for each test). Decode is 130 ns an edge, so those two segments were 36 million edges of the 29 s. Three readers asked every crate where the first would do (the module of a file, the edition, the crate a description names), and `module_path_of` did the same for `file_items` (83 KB values, 1,116 edges a memo). Held by `tests/file_in_many_crates.rs` (the saved edges of a memo do not grow with how many crates include the file, for `resolved`, `direct_facts` and `file_items`; and the lookup in a crate's own root file reads one crate), each with the old scan back making it fail.
+
+The larger hazard found by asking what else reads a wide list: every one of those lookups depended on the value of `source_root_crates(root)`, the list of all 360 crates. Adding one test file adds a crate, and `tests/new_crate_reuse.rs` showed a restored run after it running 921 persisted queries for 24 files where a run that changed nothing ran 26: the facts of every function of the package. The readers now ask per-file persisted queries (`crate_rooted_at_file`, `file_shares_root`, `root_has_crate`, `first_crate_with_file`) whose answers stay equal when a crate is appended; the run after adding a target runs what is made of a function as often as the run that changed nothing. About 25 cheap per-file answers are asked again once, which is where the change stops.
+
+Probed and held by a test: an edit to one file (`edit_reuse`, `restore_scaling`), a flip (`flip_scaling`, `flip_relevance`), a test target added (`new_crate_reuse`), a file in many crates (`file_in_many_crates`). Not probed: a dependency added or removed in Cargo.toml, a file renamed or moved, a feature changed in Cargo.toml, a package added to the workspace. Each is a fixture of this shape (restore, change, count what ran of the heavy queries against a run that changed nothing).
+
 ## What to read in the next record, by change
 
 | Change | Read | Compare with |
