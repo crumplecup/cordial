@@ -32,8 +32,11 @@ fn workspace(files: usize) -> Result<tempfile::TempDir> {
     Ok(root)
 }
 
+/// What a run of a project of some files says: the memos verified, by kind of query, what the passes after a flip examined, and what they marked by query.
+type Measured = (u64, std::collections::BTreeMap<&'static str, u64>, u64, std::collections::BTreeMap<String, u64>);
+
 /// How many memos salsa verified in a run that flips `kani` over a workspace of `files` files.
-fn verified_by_a_flip(files: usize) -> Result<(u64, std::collections::BTreeMap<&'static str, u64>, u64)> {
+fn verified_by_a_flip(files: usize) -> Result<Measured> {
     cordial::certify_flips(true);
     let root = workspace(files)?;
     let state = tempfile::tempdir().into_diagnostic()?;
@@ -74,14 +77,21 @@ fn verified_by_a_flip(files: usize) -> Result<(u64, std::collections::BTreeMap<&
         .iter()
         .map(|step| value(&format!("semantic.contexts.{step}.certified_memos")) + value(&format!("semantic.contexts.{step}.certify_left_memos")))
         .sum();
-    Ok((salsa::deep_verifications().0 - before.0, by_kind, examined))
+    // What the passes marked, by query: the run adds to the record of the one before it, which is taken from it by the caller.
+    let marked: std::collections::BTreeMap<String, u64> = metrics
+        .values()
+        .iter()
+        .filter(|(name, _)| name.starts_with("certify_certified.") && name.ends_with(".memos"))
+        .map(|(name, count)| (name.clone(), *count))
+        .collect();
+    Ok((salsa::deep_verifications().0 - before.0, by_kind, examined, marked))
 }
 
 #[test]
 fn what_a_flip_verifies_does_not_grow_with_the_files_it_cannot_reach() -> Result<()> {
     cordial::init_tracing();
     let (few, many) = (5, 45);
-    let ((at_few, kinds_few, examined_few), (at_many, kinds_many, examined_many)) = (verified_by_a_flip(few)?, verified_by_a_flip(many)?);
+    let ((at_few, kinds_few, examined_few, marked_few), (at_many, kinds_many, examined_many, marked_many)) = (verified_by_a_flip(few)?, verified_by_a_flip(many)?);
     let per_file = (at_many.saturating_sub(at_few)) as f64 / (many - few) as f64;
     // What grows, by kind of query, for each file.
     let mut growth: Vec<(&str, f64)> = kinds_many
@@ -97,10 +107,19 @@ fn what_a_flip_verifies_does_not_grow_with_the_files_it_cannot_reach() -> Result
     );
     // Sparing verification by looking at every memo instead is not sparing the flip: the pass that does it must not grow with the files
     // the flip cannot reach either.
-    let examined_per_file = examined_many.saturating_sub(examined_few) as f64 / (many - few) as f64;
+    // The record of a run has the runs before it in it: what the second examined is what both did less what the first did.
+    let (first_run, second_run) = (examined_few, examined_many.saturating_sub(examined_few));
+    let examined_per_file = second_run.saturating_sub(first_run) as f64 / (many - few) as f64;
+    // The second run's record has the first's in it: what it marked of a query is the difference.
+    let mut marked_growth: Vec<(f64, &str)> = marked_many
+        .iter()
+        .map(|(name, count)| ((count.saturating_sub(2 * marked_few.get(name).copied().unwrap_or(0))) as f64 / (many - few) as f64, name.as_str()))
+        .filter(|(more, _)| *more >= 0.5)
+        .collect();
+    marked_growth.sort_by(|a, b| b.0.total_cmp(&a.0));
     assert!(
         examined_per_file <= 2.0,
-        "the passes after a flip examined {examined_few} memos over {few} files and {examined_many} over {many}: {examined_per_file:.1} more for each file that holds nothing the flip reaches"
+        "the passes after a flip examined {first_run} memos over {few} files and {second_run} over {many}: {examined_per_file:.1} more for each file that holds nothing the flip reaches; marked, by query, for each file: {marked_growth:?}"
     );
     Ok(())
 }

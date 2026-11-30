@@ -429,14 +429,13 @@ fn certification_over_restored_memos_changes_no_answer_and_no_query_that_runs() 
     assert!(saved.verified_with < saved.verified_without, "not vacuous: certification spared walking: {saved:?}");
 }
 
-/// What certification costs a memo. It replaces a walk of every memo after a write, which is what the walk costs; a pass that cost more than the
-/// walk it spares would be no use. A graph of many queries over a few inputs, one unrelated write, and one pass.
-#[test]
-fn a_pass_over_many_memos_costs_little_for_each() {
-    const NODES: usize = 20_000;
+/// What certification costs a memo: the pass is linear in the memos. It replaces a walk of every memo after a write, which is what the walk costs; a
+/// pass whose cost for each memo grows with how many there are would be no use. A graph of many queries over a few inputs, one unrelated write, and
+/// one pass, at two sizes: the cost of a memo is about the same for four times as many, whatever else the machine is doing.
+fn pass_over(nodes: usize) -> salsa::CertifyReport {
     let mut random = Sequence(7);
     let mut program = Program::default();
-    for node in 0..NODES {
+    for node in 0..nodes {
         let mut reads = vec![Read::Cell(random.below(CELLS))];
         if node > 0 {
             reads.push(Read::Node(random.below(node.min(40)).max(node.saturating_sub(40)), false));
@@ -451,19 +450,30 @@ fn a_pass_over_many_memos_costs_little_for_each() {
     KEYED.with(|keyed| *keyed.borrow_mut() = [0; KEYS]);
     let mut subject = Subject::new();
     // Deep chains are read from the bottom up, as a program of queries is built.
-    for node in 0..NODES {
+    for node in 0..nodes {
         subject.read(node, false);
     }
     // A write nothing reads: every memo is out of date by durability, and none by what it read.
     subject.db.synthetic_write(Durability::LOW);
-    let report = salsa::Database::certify_unchanged_memos(&mut subject.db);
-    let per_edge = report.micros as f64 * 1000.0 / report.edges.max(1) as f64;
-    let per_memo = report.micros as f64 * 1000.0 / report.memos.max(1) as f64;
+    salsa::Database::certify_unchanged_memos(&mut subject.db)
+}
+
+#[test]
+fn a_pass_over_many_memos_costs_about_the_same_for_each_whatever_their_number() {
+    let (few, many) = (5_000, 20_000);
+    // Best of three at each size, so that a moment of a busy machine does not decide it.
+    let cost = |nodes: usize| {
+        (0..3)
+            .map(|_| {
+                let report = pass_over(nodes);
+                assert!(report.certified as usize >= nodes, "every memo is shown valid: {report:?}");
+                report.micros as f64 * 1000.0 / report.memos.max(1) as f64
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    let (small, large) = (cost(few), cost(many));
     assert!(
-        report.certified as usize >= NODES && per_memo <= 2000.0,
-        "certification of {} memos ({} edges) took {} µs: {per_memo:.0} ns a memo, {per_edge:.0} ns an edge; {report:?}",
-        report.memos,
-        report.edges,
-        report.micros
+        large <= small * 3.0 + 200.0,
+        "a memo cost {small:.0} ns among {few} and {large:.0} ns among {many}: the pass is not linear in the memos"
     );
 }

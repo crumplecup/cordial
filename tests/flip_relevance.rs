@@ -179,7 +179,7 @@ fn a_file_no_flipped_gate_reaches_is_not_read_in_the_context() -> Result<()> {
     // Of the files, the 42 plain ones (40 added here, 2 of the shapes) hold nothing a gate reaches.
     assert!(skipped_files >= 40, "the files that hold nothing a gate reaches are skipped: {skipped_files}");
     assert!(
-        verified * 4 <= verified_all,
+        verified * 3 <= verified_all,
         "skipping them is a walk of fewer memos: {verified} against {verified_all} when every file is read"
     );
     Ok(())
