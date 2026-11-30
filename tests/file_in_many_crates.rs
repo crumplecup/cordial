@@ -30,7 +30,7 @@ fn workspace(tests: usize) -> Result<tempfile::TempDir> {
 }
 
 /// How many edges the saved lookups of definitions keep of their own, and how many lookups there are, as a run of the project saved them.
-fn saved(tests: usize) -> Result<(u64, u64)> {
+fn saved(tests: usize, query: &str) -> Result<(u64, u64)> {
     let root = workspace(tests)?;
     let state = tempfile::tempdir().into_diagnostic()?;
     let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
@@ -45,29 +45,32 @@ fn saved(tests: usize) -> Result<(u64, u64)> {
     cordial::write_run_metrics(&store).into_diagnostic()?;
     let after = cordial::read_run_metrics(&store);
     let counted = |name: &str| after.values().get(name).copied().unwrap_or(0).saturating_sub(before.values().get(name).copied().unwrap_or(0));
-    Ok((counted("persistence.resolved.own_edges"), counted("persistence.resolved.memos")))
+    Ok((counted(&format!("persistence.{query}.own_edges")), counted(&format!("persistence.{query}.memos"))))
 }
 
 #[test]
 fn a_function_in_a_file_that_many_crates_include_depends_on_the_first_of_them() -> Result<()> {
     cordial::init_tracing();
-    // What a run counted is what it and the runs before it did: each run's own is the difference.
-    let (a, b, c) = (2, 5, 8);
-    let (own_a, memos_a) = saved(a)?;
-    let (own_ab, memos_ab) = saved(b)?;
-    let (own_abc, memos_abc) = saved(c)?;
-    let (own_b, memos_b) = (own_ab - own_a, memos_ab - memos_a);
-    let (own_c, memos_c) = (own_abc - own_ab, memos_abc - memos_ab);
-    assert!(memos_a > 0 && memos_b > 0 && memos_c > 0, "not vacuous: {memos_a}, {memos_b} and {memos_c} lookups were saved");
-    // What a crate adds is its entry point and the lookups of the support file under its name: the same whatever the other crates are, when a
-    // lookup depends on the first crate that has the file. When it depends on each, adding the ninth costs more than the third.
-    let per_crate = |own: u64, from: usize, to: usize| own as f64 / (to - from) as f64;
-    let (second, third) = (per_crate(own_b, a, b), per_crate(own_c, b, c));
-    tracing::info!(target: "cordial::specimen", second, third, "what a crate adds to the saved lookups, going from a few crates to more");
-    assert!(
-        third <= second * 1.05,
-        "own/memos a={own_a}/{memos_a} b={own_b}/{memos_b} c={own_c}/{memos_c}; a crate adds {second:.1} edges to the saved lookups going from {a} to {b} crates and {third:.1} going from {b} to {c}: each saved lookup depends on every crate"
-    );
+    // The lookup of a definition, and what is read of a function's own body, are saved apart: both read the crates a file is in.
+    for query in ["resolved", "direct_facts"] {
+        // What a run counted is what it and the runs before it did: each run's own is the difference.
+        let (a, b, c) = (2, 5, 8);
+        let (own_a, memos_a) = saved(a, query)?;
+        let (own_ab, memos_ab) = saved(b, query)?;
+        let (own_abc, memos_abc) = saved(c, query)?;
+        let (own_b, memos_b) = (own_ab - own_a, memos_ab - memos_a);
+        let (own_c, memos_c) = (own_abc - own_ab, memos_abc - memos_ab);
+        assert!(memos_a > 0 && memos_b > 0 && memos_c > 0, "{query}: not vacuous: {memos_a}, {memos_b} and {memos_c} saved");
+        // What a crate adds is its entry point and the memos of the support file under its name: the same whatever the other crates are, when a
+        // memo depends on the first crate that has the file. When it depends on each, adding the ninth costs more than the third.
+        let per_crate = |own: u64, from: usize, to: usize| own as f64 / (to - from) as f64;
+        let (second, third) = (per_crate(own_b, a, b), per_crate(own_c, b, c));
+        tracing::info!(target: "cordial::specimen", query, second, third, "what a crate adds to the saved memos, going from a few crates to more");
+        assert!(
+            third <= second * 1.05,
+            "{query}: own/memos a={own_a}/{memos_a} b={own_b}/{memos_b} c={own_c}/{memos_c}; a crate adds {second:.1} edges going from {a} to {b} crates and {third:.1} going from {b} to {c}: each saved memo depends on every crate"
+        );
+    }
     Ok(())
 }
 
