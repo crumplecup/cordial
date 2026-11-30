@@ -549,8 +549,35 @@ pub fn with_incoherent_inherent_impls<'db>(
     let _p = tracing::info_span!("incoherent_inherent_impls").entered();
     let crates = crates_containing_incoherent_inherent_impls(db, krate);
     for &krate in crates {
-        let impls = InherentImpls::for_crate(db, krate);
-        callback(impls.for_self_ty(self_ty));
+        crate_inherent_impls_for_type(db, krate, self_ty, &mut callback);
+    }
+}
+
+/// A crate and a type, for the query that says which inherent impls the crate has for the type. One value that does not expire, so that what a saved state
+/// holds of the query is this: the type is written as a saved state writes it.
+#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, persist)]
+struct InherentForType {
+    #[returns(copy)]
+    krate: Crate,
+    #[returns(ref)]
+    ty: saved::SavedSimplified,
+}
+
+/// The inherent impls `krate` has for a type: the one thing of the crate's index that asking about the type depends on. A body that calls a method on a type
+/// asked the whole index of the crate for it, and so ran again when an impl of any other type was added or gated; the answer here is the same then.
+#[salsa::tracked(returns(ref), persist)]
+fn inherent_impls_of_type(db: &dyn HirDatabase, key: InherentForType) -> Box<[ImplId]> {
+    match key.ty(db).to::<serde::de::value::Error>() {
+        Ok(self_ty) => InherentImpls::for_crate(db, key.krate(db)).for_self_ty(&self_ty).into(),
+        Err(_) => Box::default(),
+    }
+}
+
+/// The impls of the crate for the type, from the query of the type when the type has a form a saved state can hold and from the index when it has not.
+fn crate_inherent_impls_for_type<'db>(db: &'db dyn HirDatabase, krate: Crate, self_ty: &SimplifiedType<'db>, callback: &mut dyn FnMut(&[ImplId])) {
+    match saved::SavedSimplified::of::<serde::de::value::Error>(self_ty) {
+        Ok(ty) => callback(inherent_impls_of_type(db, InherentForType::new(db, krate, ty))),
+        Err(_) => callback(InherentImpls::for_crate(db, krate).for_self_ty(self_ty)),
     }
 }
 
@@ -663,6 +690,22 @@ impl<'db> InherentImpls<'db> {
         blocks.filter_map(|block| Self::for_block(db, block).as_deref()).for_each(&mut *for_each);
         for_each(Self::for_crate(db, krate));
     }
+
+    /// [`Self::for_each_crate_and_block`] for the impls of one type: the crate's are asked of the query of the type, which is what a body that calls a
+    /// method on the type depends on, and not of the index of every type the crate has an impl for.
+    pub fn for_each_crate_and_block_for_type(
+        db: &'db dyn HirDatabase,
+        krate: Crate,
+        block: Option<BlockIdLt<'db>>,
+        self_ty: &SimplifiedType<'db>,
+        for_each: &mut dyn FnMut(&[ImplId]),
+    ) {
+        let blocks = std::iter::successors(block, |block| block.module(db).block(db));
+        for impls in blocks.filter_map(|block| Self::for_block(db, block).as_deref()) {
+            for_each(impls.for_self_ty(self_ty));
+        }
+        crate_inherent_impls_for_type(db, krate, self_ty, for_each);
+    }
 }
 
 #[derive(Debug, PartialEq, SalsaValue)]
@@ -719,6 +762,44 @@ fn crates_with_trait_impls(db: &dyn HirDatabase, krate: Crate) -> Box<[Crate]> {
     krate.transitive_deps(db).into_iter().filter(|&dep| !trait_impls_for_crate(db, dep).map.is_empty()).collect()
 }
 
+/// A crate, a trait and a type, for the query that says which impls of the trait the crate has for the type.
+#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, persist)]
+struct TraitImplsForType {
+    #[returns(copy)]
+    krate: Crate,
+    #[returns(copy)]
+    trait_: TraitId,
+    #[returns(ref)]
+    ty: saved::SavedSimplified,
+}
+
+/// A crate and a trait, for the query that says which blanket impls of the trait the crate has.
+#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, persist)]
+struct BlanketImplsOfTrait {
+    #[returns(copy)]
+    krate: Crate,
+    #[returns(copy)]
+    trait_: TraitId,
+}
+
+/// The impls of a trait that a crate has for a type, as a query of the crate, the trait and the type: what the solver asks, and so what a body that needs
+/// the impls of a trait for a type depends on, and not on the index of every trait of the crate, which a flip that gates a derive of another trait changes.
+#[salsa::tracked(returns(ref), persist)]
+fn trait_impls_for_type(db: &dyn HirDatabase, key: TraitImplsForType) -> (Box<[ImplId]>, Box<[BuiltinDeriveImplId]>) {
+    match key.ty(db).to::<serde::de::value::Error>() {
+        Ok(self_ty) => {
+            let (regular, derived) = trait_impls_for_crate(db, key.krate(db)).for_trait_and_self_ty(key.trait_(db), &self_ty);
+            (regular.into(), derived.into())
+        }
+        Err(_) => Default::default(),
+    }
+}
+
+#[salsa::tracked(returns(ref), persist)]
+fn blanket_trait_impls(db: &dyn HirDatabase, key: BlanketImplsOfTrait) -> Box<[ImplId]> {
+    trait_impls_for_crate(db, key.krate(db)).blanket_impls(key.trait_(db)).into()
+}
+
 #[salsa::tracked]
 impl<'db> TraitImpls<'db> {
     pub fn for_crate(db: &'db dyn HirDatabase, krate: Crate) -> &'db Arc<TraitImpls<'db>> {
@@ -735,11 +816,6 @@ impl<'db> TraitImpls<'db> {
         let block_def_map = block_def_map(db, block);
         let result = Self::collect_def_map(db, block_def_map);
         if result.map.is_empty() { None } else { Some(Box::new(result)) }
-    }
-
-    #[salsa::tracked(returns(deref))]
-    pub fn for_crate_and_deps(db: &'db dyn HirDatabase, krate: Crate) -> Box<[Arc<Self>]> {
-        crates_with_trait_impls(db, krate).iter().map(|&dep| Self::for_crate(db, dep).clone()).collect()
     }
 }
 
@@ -875,33 +951,47 @@ impl<'db> TraitImpls<'db> {
         }
     }
 
-    pub fn for_each_crate_and_block<R: VisitorResult>(
+    /// The blanket impls of `trait_` of the crate, its dependencies and the blocks, one persisted answer for each crate.
+    pub fn for_each_blanket_impls<R: VisitorResult>(
         db: &'db dyn HirDatabase,
         krate: Crate,
         block: Option<BlockIdLt<'db>>,
-        for_each: &mut dyn FnMut(&TraitImpls<'db>) -> R,
+        trait_: TraitId,
+        for_each: &mut dyn FnMut(&[ImplId]) -> R,
     ) -> R {
         let blocks = std::iter::successors(block, |block| block.module(db).block(db));
         for impl_ in blocks.filter_map(|block| Self::for_block(db, block)) {
-            try_visit!(for_each(impl_));
+            try_visit!(for_each(impl_.blanket_impls(trait_)));
         }
-        for impl_ in Self::for_crate_and_deps(db, krate) {
-            try_visit!(for_each(impl_));
+        for &dep in crates_with_trait_impls(db, krate) {
+            try_visit!(for_each(blanket_trait_impls(db, BlanketImplsOfTrait::new(db, dep, trait_))));
         }
         R::output()
     }
 
-    /// Like [`Self::for_each_crate_and_block()`], but takes in account two blocks, one for a trait and one for a self type.
-    pub fn for_each_crate_and_block_trait_and_type<R: VisitorResult>(
+    /// The impls of `trait_` for `self_ty` of the crate, its dependencies and the blocks of the trait and of the type. The crates' are one persisted answer
+    /// for each crate, so that what asks depends on the impls of that trait for that type and not on every impl the crate has.
+    pub fn for_each_trait_and_type<R: VisitorResult>(
         db: &'db dyn HirDatabase,
         krate: Crate,
         type_block: Option<BlockIdLt<'db>>,
         trait_block: Option<BlockIdLt<'db>>,
-        for_each: &mut dyn FnMut(&TraitImpls<'db>) -> R,
+        trait_: TraitId,
+        self_ty: &SimplifiedType<'db>,
+        for_each: &mut dyn FnMut(&[ImplId], &[BuiltinDeriveImplId]) -> R,
     ) -> R {
-        let in_self_and_deps = TraitImpls::for_crate_and_deps(db, krate);
-        for impl_ in in_self_and_deps {
-            try_visit!(for_each(impl_));
+        let saved = saved::SavedSimplified::of::<serde::de::value::Error>(self_ty).ok();
+        for &dep in crates_with_trait_impls(db, krate) {
+            match &saved {
+                Some(ty) => {
+                    let (regular, derived) = trait_impls_for_type(db, TraitImplsForType::new(db, dep, trait_, ty.clone()));
+                    try_visit!(for_each(regular, derived));
+                }
+                None => {
+                    let (regular, derived) = Self::for_crate(db, dep).for_trait_and_self_ty(trait_, self_ty);
+                    try_visit!(for_each(regular, derived));
+                }
+            }
         }
 
         // We must not provide duplicate impls to the solver. Therefore we work with the following strategy:
@@ -924,14 +1014,17 @@ impl<'db> TraitImpls<'db> {
             for impl_ in
                 blocks_iter(trait_block).filter_map(|block| TraitImpls::for_block(db, block))
             {
-                try_visit!(for_each(impl_));
+                let (regular, derived) = impl_.for_trait_and_self_ty(trait_, self_ty);
+                try_visit!(for_each(regular, derived));
             }
         } else {
             for impl_ in for_each_block(trait_block, type_block) {
-                try_visit!(for_each(impl_));
+                let (regular, derived) = impl_.for_trait_and_self_ty(trait_, self_ty);
+                try_visit!(for_each(regular, derived));
             }
             for impl_ in for_each_block(type_block, trait_block) {
-                try_visit!(for_each(impl_));
+                let (regular, derived) = impl_.for_trait_and_self_ty(trait_, self_ty);
+                try_visit!(for_each(regular, derived));
             }
         }
         R::output()

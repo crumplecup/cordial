@@ -1982,3 +1982,46 @@ fn a_query_can_say_what_it_has_read_so_far() {
     );
     assert!(salsa::current_query_inputs().is_empty(), "outside any query there is nothing it has read");
 }
+
+/// The bodies that were inferred again after `flipped` was written, by function, for a crate of `files`.
+fn inferred_again_by_flipping(files: &[(&str, &str)], flipped: &CfgOptions) -> usize {
+    let executed = Runs::default();
+    let subscriber = tracing_subscriber::registry().with(executed.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        let (mut db, krate) = crate_of(files, CfgOptions::default());
+        infer_bodies(&db, krate);
+        let before = executed.now();
+        krate.set_cfg_options(&mut db).to(flipped.clone());
+        infer_bodies(&db, krate);
+        the_inference_that_ran(&executed.since(&before))
+    })
+}
+
+const TRAITS_AND_TYPES: &str = "pub struct A;\npub struct B;\n\
+    pub trait One { fn one(&self) -> u8; }\npub trait Two { fn two(&self) -> u8; }\n\
+    impl One for A { fn one(&self) -> u8 { 1 } }\nimpl Two for B { fn two(&self) -> u8 { 2 } }\n\
+    pub fn asks_one_of_a(a: &A) -> u8 { a.one() }\npub fn asks_two_of_b(b: &B) -> u8 { b.two() }\n";
+
+/// An impl that a flip adds is read by the bodies that ask for the impls of that trait for that type, and by no other: the solver is asked for the impls of a trait for
+/// a type, and what it depends on is that answer and not the index of every impl of the crate, which any impl that is added changes.
+#[test]
+fn a_flip_that_gates_an_impl_of_a_trait_for_a_type_infers_only_the_bodies_that_ask_for_it() {
+    let _serial = SERIAL.lock().unwrap();
+    let gated = format!("{TRAITS_AND_TYPES}#[cfg(feature = \"a\")]\nimpl Two for A {{ fn two(&self) -> u8 {{ 3 }} }}\npub fn asks_two_of_a(a: &A) -> u8 {{ a.two() }}\n");
+    let ran = inferred_again_by_flipping(&[("lib.rs", &gated)], &atoms(&["a"]));
+    // `asks_two_of_a` finds the impl the atom adds. The other three bodies ask for other impls: One for A, Two for B, and nothing else.
+    assert_eq!(ran, 1, "only the body that asks for the impl the atom adds is inferred again");
+}
+
+/// The same for the inherent impls of a type: a flip that adds a method to `A` is read by the bodies that call a method on `A`.
+#[test]
+fn a_flip_that_gates_an_inherent_impl_of_a_type_infers_only_the_bodies_that_call_methods_on_it() {
+    let _serial = SERIAL.lock().unwrap();
+    let gated = format!(
+        "{TRAITS_AND_TYPES}impl B {{ pub fn plain(&self) -> u8 {{ 4 }} }}\n#[cfg(feature = \"a\")]\nimpl A {{ pub fn extra(&self) -> u8 {{ 5 }} }}\n\
+         pub fn calls_extra(a: &A) -> u8 {{ a.extra() }}\npub fn calls_plain(b: &B) -> u8 {{ b.plain() }}\n"
+    );
+    let ran = inferred_again_by_flipping(&[("lib.rs", &gated)], &atoms(&["a"]));
+    // The two bodies that call a method on `A` (`one`, which could have been an inherent method of `A`, and `extra`): the two that call methods on `B` are not.
+    assert_eq!(ran, 2, "only the bodies that call a method on the type the atom adds a method to are inferred again");
+}

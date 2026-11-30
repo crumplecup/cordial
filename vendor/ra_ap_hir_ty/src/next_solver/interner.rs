@@ -1664,14 +1664,14 @@ impl<'db> Interner for DbInterner<'db> {
                 };
                 module.block(self.db)
             });
-            TraitImpls::for_each_crate_and_block_trait_and_type(
+            TraitImpls::for_each_trait_and_type(
                 self.db,
                 krate,
                 type_block,
                 trait_block,
-                &mut |impls| {
-                    let (regular_impls, builtin_derive_impls) =
-                        impls.for_trait_and_self_ty(trait_def_id.0, &simp);
+                trait_def_id.0,
+                &simp,
+                &mut |regular_impls, builtin_derive_impls| {
                     for &impl_ in regular_impls {
                         try_visit!(f(impl_.into()));
                     }
@@ -1791,8 +1791,8 @@ impl<'db> Interner for DbInterner<'db> {
         };
         let block = trait_def_id.0.loc(self.db).container.block(self.db);
 
-        TraitImpls::for_each_crate_and_block(self.db, krate, block, &mut |impls| {
-            for &impl_ in impls.blanket_impls(trait_def_id.0) {
+        TraitImpls::for_each_blanket_impls(self.db, krate, block, trait_def_id.0, &mut |impls| {
+            for &impl_ in impls {
                 try_visit!(f(impl_.into()));
             }
             R::output()

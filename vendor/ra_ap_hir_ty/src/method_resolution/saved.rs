@@ -21,8 +21,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use super::{InherentImpls, OneTraitImpls, TraitImpls};
 use crate::next_solver::{Ctor, SimplifiedType, SolverDefId};
 
-#[derive(Serialize, Deserialize)]
-enum SavedDef {
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub(super) enum SavedDef {
     Adt(AdtId),
     Const(ConstId),
     Function(FunctionId),
@@ -80,8 +80,8 @@ impl SavedDef {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-enum SavedSimplified {
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub(super) enum SavedSimplified {
     Bool,
     Char,
     Int(SavedInt),
@@ -107,8 +107,8 @@ enum SavedSimplified {
     Error,
 }
 
-#[derive(Serialize, Deserialize)]
-enum SavedInt {
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub(super) enum SavedInt {
     Isize,
     I8,
     I16,
@@ -117,8 +117,8 @@ enum SavedInt {
     I128,
 }
 
-#[derive(Serialize, Deserialize)]
-enum SavedUint {
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub(super) enum SavedUint {
     Usize,
     U8,
     U16,
@@ -127,8 +127,8 @@ enum SavedUint {
     U128,
 }
 
-#[derive(Serialize, Deserialize)]
-enum SavedFloat {
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub(super) enum SavedFloat {
     F16,
     F32,
     F64,
@@ -215,7 +215,7 @@ fn mutability(is_mut: bool) -> rustc_ast_ir::Mutability {
 }
 
 impl SavedSimplified {
-    fn of<E: serde::ser::Error>(ty: &SimplifiedType<'_>) -> Result<Self, E> {
+    pub(super) fn of<E: serde::ser::Error>(ty: &SimplifiedType<'_>) -> Result<Self, E> {
         Ok(match ty {
             SimplifiedType::Bool => Self::Bool,
             SimplifiedType::Char => Self::Char,
@@ -243,7 +243,7 @@ impl SavedSimplified {
         })
     }
 
-    fn to<'db, E: serde::de::Error>(&self) -> Result<SimplifiedType<'db>, E> {
+    pub(super) fn to<'db, E: serde::de::Error>(&self) -> Result<SimplifiedType<'db>, E> {
         let arity = |arity: u64| {
             usize::try_from(arity).map_err(|_| E::custom("an arity that is not a number here"))
         };

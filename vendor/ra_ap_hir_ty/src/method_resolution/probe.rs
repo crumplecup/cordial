@@ -999,12 +999,13 @@ impl<'a, 'db, Choice: ProbeChoice<'db>> ProbeContext<'a, 'db, Choice> {
         let Some(module) = simplified_type_module(self.db(), self_ty) else {
             return;
         };
-        InherentImpls::for_each_crate_and_block(
+        InherentImpls::for_each_crate_and_block_for_type(
             self.db(),
             module.krate(self.db()),
             module.block(self.db()),
+            self_ty,
             &mut |impls| {
-                for &impl_def_id in impls.for_self_ty(self_ty) {
+                for &impl_def_id in impls {
                     self.assemble_inherent_impl_probe(impl_def_id, receiver_steps);
                 }
             },
