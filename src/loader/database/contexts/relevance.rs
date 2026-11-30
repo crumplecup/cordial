@@ -66,7 +66,7 @@ fn adds_nothing_to_call(name: &str) -> bool {
         name,
         "allow" | "warn" | "deny" | "forbid" | "expect" | "doc" | "inline" | "track_caller" | "must_use" | "cold" | "rustfmt_skip" | "skip"
             | "deprecated" | "instrument" | "test" | "no_mangle" | "repr" | "global_allocator" | "automatically_derived" | "serde" | "default"
-            | "error" | "display" | "source"
+            | "error" | "display" | "source" | "feature"
     )
 }
 

@@ -69,6 +69,7 @@ const NOTES: &[&str] = &[
     "reasons",
     "stage",
     "phase",
+    "built_units",
 ];
 
 /// What a run said about itself.

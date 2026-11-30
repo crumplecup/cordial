@@ -208,6 +208,19 @@ fn a_known_derive_on_an_atom_of_the_context_does_not_read_every_file() -> Result
     Ok(())
 }
 
+/// `#![cfg_attr(feature = "in-rust-tree", feature(rustc_private))]` is at the top of every rust-analyzer crate cordial holds: it turns a compiler
+/// feature on and adds no call, and the skip did not fire on cordial because a context's atoms had one.
+#[test]
+fn a_cfg_attr_that_turns_a_compiler_feature_on_does_not_read_every_file() -> Result<()> {
+    cordial::init_tracing();
+    let features: &[(&str, &str)] = &[("src/compiler_feature.rs", "#[cfg_attr(kani, feature(rustc_private))]\npub struct Plain(pub u8);\n")];
+    let (skipped_files, _, record) = skipped_with(true, features)?;
+    let value = |name: &str| record.get(name).copied().unwrap_or(0);
+    assert_eq!(value("semantic.relevance.unknown_attributes"), 0, "{:?}", record.iter().filter(|(name, _)| name.contains("relevance")).collect::<Vec<_>>());
+    assert!(skipped_files >= 40, "the files nothing reaches are skipped: {skipped_files}");
+    Ok(())
+}
+
 /// A derive that is not known can add anything, and every file is read.
 #[test]
 fn a_derive_that_is_not_known_on_an_atom_of_the_context_reads_every_file() -> Result<()> {

@@ -346,6 +346,21 @@ pub fn cargo_doc_units(output: &str) -> (u64, u64) {
     (fresh, built)
 }
 
+/// The names of the units `cargo doc` built, from its JSON messages: which ones it did not find fresh is what says why it took what it did.
+#[must_use]
+pub fn cargo_doc_built(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .filter(|line| line.contains("\"reason\":\"compiler-artifact\"") && line.contains("\"fresh\":false"))
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|message| {
+            let target = message.get("target")?;
+            let kind = target.get("kind")?.get(0)?.as_str()?;
+            Some(format!("{} ({kind})", target.get("name")?.as_str()?))
+        })
+        .collect()
+}
+
 /// The toolchain `cargo doc` runs under, named the same whoever started the run. What cargo remembers of a build depends on whether
 /// `RUSTUP_TOOLCHAIN` is set: rustup's `cargo` sets it and the toolchain's own does not, so a run started one way and then another
 /// built nine units again each time. A cargo in a toolchain's directory names that toolchain; rustup's proxy runs the one the
@@ -415,6 +430,7 @@ fn run_cargo_doc(
         crate_name,
         units_fresh = fresh,
         units_built = built,
+        built_units = ?cargo_doc_built(&String::from_utf8_lossy(&output.stdout)),
         cargo_doc_micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
         "cargo doc: the units it found fresh and the units it built"
     );
