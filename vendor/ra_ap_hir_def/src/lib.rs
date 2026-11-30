@@ -1638,34 +1638,54 @@ pub fn include_macro_invoc(
         .collect()
 }
 
-/// Whether `krate`'s map has a module for `file`, or has one for the file that includes it.
-fn crate_has_file(db: &dyn SourceDatabase, krate: Crate, file: base_db::FileId) -> bool {
-    // The modules of the file in the crate, from the query of that file and crate: not the crate's map, which a flip of the cfg changes.
-    if !nameres::modules_in_file_of(db, krate, file).is_empty() {
-        return true;
+/// A key for the query that holds the owners of every file: the one value there is.
+#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, persist)]
+pub struct OwnersKey {
+    pub unit: u32,
+}
+
+/// Every file and each crate that has a module in it (or that has the file by `include!` from one that has), as one list sorted by file.
+///
+/// Which crates have a file is found by looking it up here, and not by asking each crate of the file's source root: a file that no crate has
+/// (a stray, or one that is not a module of anything) can only be found out by asking all of them, which for a package with a test target for
+/// each of its tests is 360 asks of a (crate, file) pair for each such file, each of them a memo that a flip of any crate's cfg runs again.
+/// Persisted, so that what asks depends on this list and not on the cells of every crate that it is made from.
+#[salsa::tracked(returns(deref), persist)]
+fn module_file_owners(db: &dyn SourceDatabase, _key: OwnersKey) -> Box<[(u32, Crate)]> {
+    let mut owners: Vec<(u32, Crate)> = Vec::new();
+    for &krate in base_db::all_crates(db).iter() {
+        let files: std::collections::BTreeSet<base_db::FileId> = nameres::module_files_of(db, krate).into_iter().collect();
+        owners.extend(files.iter().map(|file| (file.index(), krate)));
+        for (call, included) in include_macro_invoc(db, krate).iter() {
+            let including = call.loc(db).kind.file_id().original_file(db).file_id(db);
+            if files.contains(&including) {
+                owners.push((included.file_id(db).index(), krate));
+            }
+        }
     }
-    include_macro_invoc(db, krate).iter().filter(|(_, included)| included.file_id(db) == file).any(|(call, _)| {
-        let including = call.loc(db).kind.file_id().original_file(db).file_id(db);
-        !nameres::modules_in_file_of(db, krate, including).is_empty()
-    })
+    owners.sort_by_key(|(file, krate)| (*file, salsa::plumbing::AsId::as_id(krate).as_bits()));
+    owners.dedup();
+    owners.into()
 }
 
 /// The first crate of the source root of `file` that has the file as a module (or that includes it), which is what a reader that takes the
 /// first of the crates a file is in needs.
 ///
 /// A query of its own, persisted: what asks it depends on this answer and not on the list of the crates of the root, which is longer by a
-/// crate for each test target that is added to a package (cordial has 359). A crate that is added after the first that has the file leaves
+/// crate for each test target that is added to a package (cordial has 346). A crate that is added after the first that has the file leaves
 /// the answer as it was, and what asked about the file is not asked again.
 #[salsa::tracked(persist, returns(copy))]
 pub fn first_crate_with_file(db: &dyn SourceDatabase, key: base_db::FileKey) -> Option<Crate> {
     let file = *key.file(db);
-    // A file that is a crate's root is that crate's, and is not asked of the crates before it.
-    if let Some(krate) = base_db::crate_rooted_at(db, file)
-        && crate_has_file(db, krate, file)
-    {
-        return Some(krate);
+    let table = module_file_owners(db, OwnersKey::new(db, 0));
+    let start = table.partition_point(|(owned, _)| *owned < file.index());
+    let owners: Vec<Crate> = table[start..].iter().take_while(|(owned, _)| *owned == file.index()).map(|(_, krate)| *krate).collect();
+    match owners.as_slice() {
+        [] => None,
+        [only] => base_db::relevant_crates(db, file).contains(only).then_some(*only),
+        // Of the crates that have it, the first of those of the file's source root, those whose root file is above it first.
+        _ => base_db::crates_nearest_first(db, file).into_iter().find(|krate| owners.contains(krate)),
     }
-    base_db::relevant_crates(db, file).iter().copied().find(|&krate| crate_has_file(db, krate, file))
 }
 
 /// [`first_crate_with_file`] for a file.

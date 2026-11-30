@@ -1286,6 +1286,12 @@ pub struct FileInCrateLt {
     pub file: FileId,
 }
 
+/// The files that the modules of the finished map of `krate` come from, with the files they include as modules by `include!` left to the caller:
+/// read from each module's origin and nothing else of it.
+pub fn module_files_of(db: &dyn SourceDatabase, krate: Crate) -> Vec<FileId> {
+    crate_module_cells(db, krate).values().filter_map(|cell| cell.origin(db).file_id().map(|file| file.file_id(db))).collect()
+}
+
 /// The modules of the finished map of `krate` that are in `file`, read from the query of the file and the crate and not from the map: what asks
 /// depends on this list, which a flip of the cfg or an edit of another file leaves as it was, and not on the map as a whole, which they do not.
 pub fn modules_in_file_of(db: &dyn SourceDatabase, krate: Crate, file: FileId) -> Vec<ModuleId> {

@@ -722,6 +722,53 @@ pub fn root_has_crate(db: &dyn SourceDatabase, file: FileId, krate: Crate) -> bo
     root_lookups::root_has_crate(db, root_lookups::FileCrateKey::new(db, file, krate))
 }
 
+/// The directory of the root file of each crate, as text that ends in a slash, by the number of the crate: one persisted query, so that what
+/// orders the crates of a file by it depends on one edge and not on the data and the path of each.
+#[salsa::tracked(returns(deref), persist)]
+fn root_dirs(db: &dyn SourceDatabase, all: AllCrates) -> Box<[(u64, String)]> {
+    use salsa::plumbing::AsId as _;
+    let _ = all;
+    let mut dirs: Vec<(u64, String)> = AllCrates::get(db)
+        .crates(db)
+        .iter()
+        .filter_map(|&krate| {
+            let file = krate.data(db).root_file_id;
+            let root = db.file_source_root(file).source_root_id(db);
+            let dir = db.source_root(root).source_root(db).path_for_file(&file)?.parent()?;
+            Some((krate.as_id().as_bits(), format!("{dir}/")))
+        })
+        .collect();
+    dirs.sort();
+    dirs.into()
+}
+
+/// The crates of the source root of `file` with those whose root file is in a directory above the file first, in the order they have, and
+/// the rest after them. A package holds a library, binaries, examples and a test target for each of its tests (cordial's has 346 of those and
+/// 18 examples), and a file of `src` is in the library: asking the crates in turn asks every example that comes before it.
+pub fn crates_nearest_first(db: &dyn SourceDatabase, file: FileId) -> Vec<Crate> {
+    use salsa::plumbing::AsId as _;
+    let crates = relevant_crates(db, file);
+    if crates.len() < 2 {
+        return crates.to_vec();
+    }
+    let root = db.file_source_root(file).source_root_id(db);
+    let Some(path) = root_lookups::path_in_root(db, RootFileKey::new(db, root.0, file)).as_ref().map(ToString::to_string) else {
+        return crates.to_vec();
+    };
+    let dirs = root_dirs(db, AllCrates::get(db));
+    let (mut near, mut far) = (Vec::new(), Vec::new());
+    for &krate in crates {
+        let dir = dirs.binary_search_by_key(&krate.as_id().as_bits(), |(id, _)| *id).ok().map(|at| dirs[at].1.as_str());
+        if dir.is_some_and(|dir| path.starts_with(dir)) {
+            near.push(krate);
+        } else {
+            far.push(krate);
+        }
+    }
+    near.extend(far);
+    near
+}
+
 pub fn relevant_crates(db: &dyn SourceDatabase, file_id: FileId) -> &[Crate] {
     let _p = tracing::info_span!("relevant_crates").entered();
 
