@@ -44,12 +44,20 @@ fn workspace(files: usize) -> Result<tempfile::TempDir> {
         )?;
     }
     write(root.path(), "src/lib.rs", &library)?;
+    // A file that three test targets include, as cordial's tests include their support files: it is in four crates, and which is the first of them is
+    // something every function in it asks.
+    write(root.path(), "src/shared.rs", "pub fn shared_helper() -> u32 { 3 }\npub fn shared_user() -> u32 { shared_helper() + 1 }\n")?;
+    for target in 0..3 {
+        write(root.path(), &format!("tests/t{target}.rs"), "#[path = \"../src/shared.rs\"]\nmod shared;\n#[test]\nfn it_works() { let _ = shared::shared_user(); }\n")?;
+    }
     Ok(root)
 }
 
 fn paths(root: &Path, files: usize) -> Vec<PathBuf> {
     let mut paths = vec![root.join("src/lib.rs")];
     paths.push(root.join("src/ordinary_only.rs"));
+    paths.extend((0..3).map(|target| root.join(format!("tests/t{target}.rs"))));
+    paths.push(root.join("src/shared.rs"));
     paths.push(root.join("src/allows.rs"));
     paths.extend((0..files).map(|file| root.join(format!("src/m{file}.rs"))));
     paths

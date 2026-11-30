@@ -575,7 +575,11 @@ fn load_crate_graph_into_db(
     db.enable_proc_attr_macros();
 
     // wait until Vfs has loaded all roots
+    let (mut waiting, mut setting, mut messages, mut bytes) = (std::time::Duration::ZERO, std::time::Duration::ZERO, 0u64, 0u64);
+    let mut asked = std::time::Instant::now();
     for task in receiver {
+        waiting += asked.elapsed();
+        messages += 1;
         match task {
             vfs::loader::Message::Progress { n_done, .. } => {
                 if n_done == LoadingProgress::Finished {
@@ -585,12 +589,25 @@ fn load_crate_graph_into_db(
             vfs::loader::Message::Loaded { files } | vfs::loader::Message::Changed { files } => {
                 let _p =
                     tracing::info_span!("load_cargo::load_crate_craph/LoadedChanged").entered();
+                let started = std::time::Instant::now();
                 for (path, contents) in files {
+                    bytes += contents.as_ref().map_or(0, |contents| contents.len() as u64);
                     vfs.set_file_contents(path.into(), contents);
                 }
+                setting += started.elapsed();
             }
         }
+        asked = std::time::Instant::now();
     }
+    tracing::info!(
+        target: "cordial::load",
+        step = "folders received",
+        waiting_ms = u64::try_from(waiting.as_millis()).unwrap_or(u64::MAX),
+        setting_ms = u64::try_from(setting.as_millis()).unwrap_or(u64::MAX),
+        messages,
+        bytes,
+        "what the loader of the folders delivered, and what waiting for it and taking it cost"
+    );
     let changes = vfs.take_changes();
     for (_, file) in changes {
         if let vfs::Change::Create(v, _) | vfs::Change::Modify(v, _) = file.change
@@ -605,7 +622,14 @@ fn load_crate_graph_into_db(
     analysis_change.set_crate_graph(crate_graph);
     analysis_change.set_proc_macros(proc_macros);
 
+    let applying = std::time::Instant::now();
     db.apply_change(analysis_change);
+    tracing::info!(
+        target: "cordial::load",
+        step = "folders applied",
+        ms = u64::try_from(applying.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "the files, the source roots and the crate graph are written to the database"
+    );
 }
 
 fn expander_to_proc_macro(

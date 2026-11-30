@@ -10,7 +10,12 @@ fn files_under(directory: &std::path::Path, found: &mut Vec<std::path::PathBuf>)
     };
     for entry in entries.flatten() {
         let path = entry.path();
+        // What a build or a documentation scan of a vendored crate wrote in its own `target` is not what the crate is made of: it is made again by
+        // each run of the tool, and a fingerprint of it is a different engine for every run.
         if path.is_dir() {
+            if path.file_name().is_some_and(|name| name == "target") {
+                continue;
+            }
             files_under(&path, found);
         } else {
             found.push(path);
@@ -42,7 +47,22 @@ fn engine_fingerprint() -> String {
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed=vendor");
+    // The vendored crates, one entry at a time and not `vendor` as a whole: a scan of a vendored crate's documentation writes in its `target`, which made
+    // the directory newer than the last run of this script after each run of the tool, and the documentation of the tool itself was built again for it.
+    if let Ok(entries) = std::fs::read_dir("vendor") {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if let Ok(inside) = std::fs::read_dir(&path) {
+                    for item in inside.flatten().filter(|item| item.file_name() != "target") {
+                        println!("cargo:rerun-if-changed={}", item.path().display());
+                    }
+                }
+            } else {
+                println!("cargo:rerun-if-changed={}", path.display());
+            }
+        }
+    }
     println!("cargo:rerun-if-changed=Cargo.lock");
     println!(
         "cargo:rustc-env=CORDIAL_ENGINE_FINGERPRINT={}",
