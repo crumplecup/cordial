@@ -1294,6 +1294,14 @@ mod persistence {
                     continue;
                 };
                 own_edges += own.len() as u64;
+                if own.len() > 12 && ::tracing::enabled!(target: "salsa::own_edges", ::tracing::Level::DEBUG) {
+                    let mut by: std::collections::BTreeMap<&'static str, u64> = std::collections::BTreeMap::new();
+                    for edge in own.iter() {
+                        let name = if edge.is_watermark() { "<watermark>" } else { zalsa.lookup_ingredient(edge.key().ingredient_index()).debug_name() };
+                        *by.entry(name).or_default() += 1;
+                    }
+                    ::tracing::debug!(target: "salsa::own_edges", ingredient = C::DEBUG_NAME, edges = own.len() as u64, by = ?by, "what a saved memo keeps of its own, by ingredient");
+                }
                 for set in sets {
                     numbers.entry(Arc::as_ptr(set)).or_insert_with(|| {
                         for edge in flattener.edges_of(set) {

@@ -124,6 +124,8 @@ pub(super) struct SourceToDefCache<'db> {
     pub(super) dynmap_cache: FxHashMap<(ChildContainer, HirFileId), DynMap>,
     expansion_info_cache: FxHashMap<MacroCallId, ExpansionInfo<'db>>,
     pub(super) file_to_def_cache: FxHashMap<FileId, SmallVec<[ModuleId; 1]>>,
+    /// The first module of a file, asked for without asking every crate that has it.
+    file_to_first_def_cache: FxHashMap<FileId, Option<ModuleId>>,
     pub(super) included_file_cache: FxHashMap<EditionedFileId, Option<MacroCallId>>,
     /// Rootnode to HirFileId cache
     pub(super) root_to_file_cache: FxHashMap<SyntaxNode, HirFileId>,
@@ -193,39 +195,71 @@ pub(super) struct SourceToDefCtx<'db, 'cache> {
 impl<'db> SourceToDefCtx<'db, '_> {
     pub(super) fn file_to_def(&mut self, file: FileId) -> &SmallVec<[ModuleId; 1]> {
         let _p = tracing::info_span!("SourceToDefCtx::file_to_def").entered();
-        self.cache.file_to_def_cache.entry(file).or_insert_with(|| {
+        if !self.cache.file_to_def_cache.contains_key(&file) {
             let mut mods = SmallVec::new();
-
             for &crate_id in relevant_crates(self.db, file) {
-                // Note: `mod` declarations in block modules cannot be supported here
-                let crate_def_map = crate_def_map(self.db, crate_id);
-                let n_mods = mods.len();
-                let modules = |file| crate_def_map.modules_for_file(self.db, file);
-                mods.extend(modules(file));
-                if mods.len() == n_mods {
-                    mods.extend(
-                        hir_def::include_macro_invoc(self.db, crate_id)
-                            .iter()
-                            .filter(|&&(_, file_id)| file_id.file_id(self.db) == file)
-                            .flat_map(|&(macro_call_id, file_id)| {
-                                self.cache.included_file_cache.insert(file_id, Some(macro_call_id));
-                                modules(
-                                    macro_call_id
-                                        .lookup(self.db)
-                                        .kind
-                                        .file_id()
-                                        .original_file(self.db)
-                                        .file_id(self.db),
-                                )
-                            }),
-                    );
+                mods.extend(self.modules_of_file_in(crate_id, file));
+            }
+            // FIXME: detached file when `mods` is empty
+            self.cache.file_to_def_cache.insert(file, mods);
+        }
+        &self.cache.file_to_def_cache[&file]
+    }
+
+    /// The first module `file` is, which is what a caller that takes `.first()` of [`Self::file_to_def`] asks for: the crates are asked in
+    /// order and no more of them than the first that has the file. A file that many crates include (the support module of every
+    /// integration test) is asked of one, and what the answer is read from is that crate's tables and not all of theirs: three
+    /// persisted queries for each crate, a dependency of everything that was asked, saved, restored and verified with it.
+    pub(super) fn file_to_first_def(&mut self, file: FileId) -> Option<ModuleId> {
+        let _p = tracing::info_span!("SourceToDefCtx::file_to_first_def").entered();
+        if let Some(all) = self.cache.file_to_def_cache.get(&file) {
+            return all.first().copied();
+        }
+        if let Some(first) = self.cache.file_to_first_def_cache.get(&file) {
+            return *first;
+        }
+        // A file that is a crate's root is that crate's: the crates of its source root are not asked one after another to find which, as a
+        // package of 359 test targets has 360 of them for each of its files.
+        let mut first = base_db::crate_rooted_at(self.db, file)
+            .and_then(|crate_id| self.modules_of_file_in(crate_id, file).first().copied());
+        if first.is_none() {
+            for &crate_id in relevant_crates(self.db, file) {
+                first = self.modules_of_file_in(crate_id, file).first().copied();
+                if first.is_some() {
+                    break;
                 }
             }
-            if mods.is_empty() {
-                // FIXME: detached file
-            }
-            mods
-        })
+        }
+        self.cache.file_to_first_def_cache.insert(file, first);
+        first
+    }
+
+    /// The modules `file` is in the crate `crate_id`: those of the crate's map, or when it has none, those of the files that include it.
+    fn modules_of_file_in(&mut self, crate_id: base_db::Crate, file: FileId) -> SmallVec<[ModuleId; 1]> {
+        // Note: `mod` declarations in block modules cannot be supported here
+        let crate_def_map = crate_def_map(self.db, crate_id);
+        let modules = |file| crate_def_map.modules_for_file(self.db, file);
+        let mut mods: SmallVec<[ModuleId; 1]> = SmallVec::new();
+        mods.extend(modules(file));
+        if mods.is_empty() {
+            mods.extend(
+                hir_def::include_macro_invoc(self.db, crate_id)
+                    .iter()
+                    .filter(|&&(_, file_id)| file_id.file_id(self.db) == file)
+                    .flat_map(|&(macro_call_id, file_id)| {
+                        self.cache.included_file_cache.insert(file_id, Some(macro_call_id));
+                        modules(
+                            macro_call_id
+                                .lookup(self.db)
+                                .kind
+                                .file_id()
+                                .original_file(self.db)
+                                .file_id(self.db),
+                        )
+                    }),
+            );
+        }
+        mods
     }
 
     pub(super) fn module_to_def(&mut self, src: InFile<&ast::Module>) -> Option<ModuleId> {
@@ -245,7 +279,7 @@ impl<'db> SourceToDefCtx<'db, '_> {
             }
             None => {
                 let file_id = src.file_id.original_file(self.db);
-                self.file_to_def(file_id.file_id(self.db)).first().copied()
+                self.file_to_first_def(file_id.file_id(self.db))
             }
         }?;
 
@@ -258,7 +292,7 @@ impl<'db> SourceToDefCtx<'db, '_> {
     pub(super) fn source_file_to_def(&mut self, src: InFile<&ast::SourceFile>) -> Option<ModuleId> {
         let _p = tracing::info_span!("source_file_to_def").entered();
         let file_id = src.file_id.original_file(self.db);
-        self.file_to_def(file_id.file_id(self.db)).first().copied()
+        self.file_to_first_def(file_id.file_id(self.db))
     }
 
     /// The module of the crate's map that an item is written directly in: what an item is found from where it is written
@@ -581,10 +615,7 @@ impl<'db> SourceToDefCtx<'db, '_> {
             return Some(def);
         }
 
-        let def = self
-            .file_to_def(src.file_id.original_file(self.db).file_id(self.db))
-            .first()
-            .copied()?;
+        let def = self.file_to_first_def(src.file_id.original_file(self.db).file_id(self.db))?;
         Some(def.into())
     }
 

@@ -389,28 +389,46 @@ fn find_definition<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Opt
         return None;
     }
     let file = file_at(root, &site.path)?;
+    let reads = |step: &str| {
+        if tracing::enabled!(target: "cordial::semantic::resolve", tracing::Level::DEBUG) {
+            tracing::debug!(
+                target: "cordial::semantic::resolve",
+                step,
+                reads = salsa::current_query_inputs().iter().map(|(_, count)| *count).sum::<u64>(),
+                kinds = %salsa::current_query_inputs().iter().map(|(name, count)| format!("{name}={count}")).collect::<Vec<_>>().join(" "),
+                "what a lookup of a definition had read at a step of it"
+            );
+        }
+    };
+    reads("found the file");
     let direct = attach_db(root, || {
         let sema = Semantics::new(root);
         let tree = sema.parse(sema.attach_first_edition_opt(file)?);
+        reads("parsed it");
         let candidates: Vec<ModuleDef> = match site.chain.len() {
             // A function synthesized for a derive is written nowhere: only the index has it.
             _ if site.member.is_some() => Vec::new(),
             // A file in several crates holds one definition for each: the candidates are the
             // first crate's, and only the description (which names the crate) says whether this
             // is that one; the other crates' definitions are in their crates' indexes.
-            0 => node_at(root, file, &tree, &site.place)
-                .and_then(|owner| written_in_file(&sema, owner, site.kind))
-                .into_iter()
-                .collect(),
+            0 => {
+                let owner = node_at(root, file, &tree, &site.place);
+                reads("found the node");
+                let found = owner.and_then(|owner| written_in_file(&sema, owner, site.kind));
+                reads("found its definition");
+                found.into_iter().collect()
+            }
             // A function an attribute macro generated: the annotated function is
             // where the call is.
             1 if site.kind == KIND_FUNCTION => annotated_function(root, file, &sema, &tree, &site),
             _ => Vec::new(),
         };
         // Whatever was found must say it is this definition.
-        candidates
+        let found = candidates
             .into_iter()
-            .find(|candidate| describe(root, *candidate) == *descriptor)
+            .find(|candidate| describe(root, *candidate) == *descriptor);
+        reads("described it");
+        found
     });
     // Anything else a macro generated (a derive's methods, what two attribute macros wrapped,
     // what a `macro_rules!` call defined) has no text to read the definition from: it is in
@@ -419,15 +437,26 @@ fn find_definition<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Opt
         if site.chain.is_empty() && site.member.is_none() && site.krate.is_empty() {
             return None;
         }
-        ra_ap_ide_db::base_db::relevant_crates(root, file)
+        let in_file = ra_ap_ide_db::base_db::relevant_crates(root, file);
+        // A file in several crates (every integration test that includes a library's sources) has a description that
+        // names the crate that defines it: only that crate's index can hold the definition, and asking the others makes
+        // a saved lookup for each of them, which nothing will ever read. The crate is the one whose root file is the path the
+        // description names, which is a lookup and not a comparison of the root file of each crate of the file's source root
+        // (360 of them for a test of cordial): that is the data and the path of each, saved as a dependency of the lookup.
+        // No crate that has the file is the named one: then it is none of them, as the comparison of the paths found.
+        let searched: Vec<ra_ap_ide_db::base_db::Crate> = if site.krate.is_empty() {
+            in_file.to_vec()
+        } else {
+            [true, false]
+                .into_iter()
+                .find_map(|real| file_at(root, &PathText { real, text: site.krate.clone() }))
+                .and_then(|root_file| ra_ap_ide_db::base_db::crate_rooted_at(root, root_file))
+                .filter(|krate| in_file.contains(krate))
+                .into_iter()
+                .collect()
+        };
+        searched
             .iter()
-            // A file in several crates (every integration test that includes a library's sources) has a description that
-            // names the crate that defines it: only that crate's index can hold the definition, and asking the others makes
-            // a saved lookup for each of them, which nothing will ever read.
-            .filter(|krate| {
-                site.krate.is_empty()
-                    || path_of(root, krate.data(root).root_file_id).is_some_and(|path| path.text == site.krate)
-            })
             .find_map(|krate| {
                 // Said where the index of what a crate generated is consulted, and for which kind of crate: a library's index
                 // is every declaration the library makes.

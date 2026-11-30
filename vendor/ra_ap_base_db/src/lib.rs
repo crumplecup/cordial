@@ -693,6 +693,28 @@ pub fn source_root_crates(db: &dyn SourceDatabase, id: SourceRootId) -> &[Crate]
     source_root_crates(db, InternedSourceRootId::new(db, id))
 }
 
+/// The crate whose root file is `file`, if one is.
+///
+/// A source root holds every crate whose root file is in it, and a package with a test target for each of its tests (cordial has 359) is one
+/// root of 360 crates for each of its files: finding which of them a test file is the root of is asking each. The table of root files is one
+/// persisted query, so what asks it depends on one edge and not on the data of every crate, and an answer is a search of a sorted list.
+pub fn crate_rooted_at(db: &dyn SourceDatabase, file: FileId) -> Option<Crate> {
+    #[salsa::tracked(returns(deref), persist)]
+    fn root_files(db: &dyn SourceDatabase, all: AllCrates) -> Box<[(u32, Crate)]> {
+        let _ = all;
+        let mut table: Vec<(u32, Crate)> =
+            AllCrates::get(db).crates(db).iter().map(|&krate| (krate.data(db).root_file_id.index(), krate)).collect();
+        // A file that is the root of several crates (the same sources under two cfgs) is the first of them, as the search of a source
+        // root finds it.
+        table.sort_by_key(|(file, _)| *file);
+        table.dedup_by_key(|(file, _)| *file);
+        table.into()
+    }
+    let table = root_files(db, AllCrates::get(db));
+    let at = table.binary_search_by_key(&file.index(), |(root, _)| *root).ok()?;
+    Some(table[at].1)
+}
+
 pub fn relevant_crates(db: &dyn SourceDatabase, file_id: FileId) -> &[Crate] {
     let _p = tracing::info_span!("relevant_crates").entered();
 

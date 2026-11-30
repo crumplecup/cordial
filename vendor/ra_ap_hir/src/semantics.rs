@@ -380,7 +380,7 @@ impl<DB: HirDatabase + ?Sized> Semantics<'_, DB> {
     }
 
     pub fn file_to_module_def(&self, file: impl Into<FileId>) -> Option<Module> {
-        self.imp.file_to_module_defs(file.into()).next()
+        self.imp.file_to_first_module_def(file.into())
     }
 
     pub fn file_to_module_defs(&self, file: impl Into<FileId>) -> impl Iterator<Item = Module> {
@@ -388,7 +388,7 @@ impl<DB: HirDatabase + ?Sized> Semantics<'_, DB> {
     }
 
     pub fn hir_file_to_module_def(&self, file: impl Into<HirFileId>) -> Option<Module> {
-        self.imp.hir_file_to_module_defs(file.into()).next()
+        self.imp.hir_file_to_first_module_def(file.into())
     }
 
     pub fn hir_file_to_module_defs(
@@ -477,14 +477,14 @@ impl<'db> SemanticsImpl<'db> {
 
     /// If not crate is found for the file, try to return the last crate in topological order.
     pub fn first_crate(&self, file: FileId) -> Option<Crate> {
-        match self.file_to_module_defs(file).next() {
+        match self.file_to_first_module_def(file) {
             Some(module) => Some(module.krate(self.db)),
             None => all_crates(self.db).last().copied().map(Into::into),
         }
     }
 
     pub fn attach_first_edition_opt(&self, file: FileId) -> Option<EditionedFileId> {
-        let krate = self.file_to_module_defs(file).next()?.krate(self.db);
+        let krate = self.file_to_first_module_def(file)?.krate(self.db);
         Some(EditionedFileId::new(self.db, file, krate.edition(self.db)))
     }
 
@@ -513,7 +513,7 @@ impl<'db> SemanticsImpl<'db> {
     pub fn find_parent_file(&self, file_id: HirFileId) -> Option<InFile<SyntaxNode>> {
         match file_id {
             HirFileId::FileId(file_id) => {
-                let module = self.file_to_module_defs(file_id.file_id(self.db)).next()?;
+                let module = self.file_to_first_module_def(file_id.file_id(self.db))?;
                 let def_map = crate_def_map(self.db, module.krate(self.db).id);
                 match def_map.module_origin(self.db, module.id) {
                     ModuleOrigin::CrateRoot { .. } => None,
@@ -2129,6 +2129,16 @@ impl<'db> SemanticsImpl<'db> {
 
     fn file_to_module_defs(&self, file: FileId) -> impl Iterator<Item = Module> {
         self.with_ctx(|ctx| ctx.file_to_def(file).to_owned()).into_iter().map(Module::from)
+    }
+
+    /// The first module of the file, as the first of [`Self::file_to_module_defs`] but without asking every crate that has the file: of
+    /// those, the support module of every integration test is in all of them, and each answer is read from three tables of a crate.
+    fn file_to_first_module_def(&self, file: FileId) -> Option<Module> {
+        self.with_ctx(|ctx| ctx.file_to_first_def(file)).map(Module::from)
+    }
+
+    fn hir_file_to_first_module_def(&self, file: HirFileId) -> Option<Module> {
+        self.file_to_first_module_def(file.original_file_respecting_includes(self.db).file_id(self.db))
     }
 
     fn hir_file_to_module_defs(&self, file: HirFileId) -> impl Iterator<Item = Module> {
