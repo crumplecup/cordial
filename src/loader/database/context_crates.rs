@@ -210,8 +210,13 @@ pub(super) fn declared_in(db: &RootDatabase, krate: Crate) -> Vec<ModuleDef> {
 #[instrument(level = "debug", skip(db))]
 #[hotpath::measure]
 pub(super) fn modules_written_in(db: &RootDatabase, krate: ra_ap_ide_db::base_db::Crate, file: ra_ap_vfs::FileId) -> Vec<ra_ap_hir::Module> {
-    let mut modules: Vec<ra_ap_hir::Module> =
-        ra_ap_hir_def::nameres::modules_in_file_of(db, krate, file).into_iter().map(ra_ap_hir::Module::from).collect();
+    // The list is the same under every cfg (a flip does not run it again), so under one a module of it may not be in the map in force: gated modules are
+    // not asked about, and the map is not asked for what it does not have.
+    let mut modules: Vec<ra_ap_hir::Module> = ra_ap_hir_def::nameres::modules_in_file_of(db, krate, file)
+        .into_iter()
+        .filter(|id| id.def_map(db).try_module_data(db, *id).is_some())
+        .map(ra_ap_hir::Module::from)
+        .collect();
     let mut at = 0;
     while at < modules.len() {
         let inside: Vec<_> = modules[at]

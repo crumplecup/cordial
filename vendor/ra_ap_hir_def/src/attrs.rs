@@ -417,7 +417,13 @@ pub fn module_doc_macro_calls<'db>(
     module: crate::ModuleIdLt<'db>,
 ) -> Box<[(hir_expand::AstId<ast::MacroCall>, hir_expand::MacroCallId)]> {
     // SAFETY: the module is a module of this database, whose lifetime the query ties it to.
-    let owner = AttrDefId::ModuleId(unsafe { module.to_static() });
+    let module = unsafe { module.to_static() };
+    // A saved state has this for a module that the map in force does not have (a feature gates it, and the state is a context that turns the
+    // feature off): such a module has no documentation, and the map is not read for what it does not have.
+    if !module.def_map(db).has_module(db, module) {
+        return Box::default();
+    }
+    let owner = AttrDefId::ModuleId(module);
     AttrFlags::docs(db, owner).map(|docs| docs.macro_calls().collect()).unwrap_or_default()
 }
 

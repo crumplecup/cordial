@@ -22,8 +22,14 @@ fn write(root: &Path, path: &str, text: &str) -> Result<()> {
 /// A crate with a function only `kani` has, and one of `files` files of two functions that read no cfg, call one another, and use a macro and a derive.
 fn workspace(files: usize) -> Result<tempfile::TempDir> {
     let root = tempfile::tempdir().into_diagnostic()?;
-    write(root.path(), "Cargo.toml", "[package]\nname='host'\nversion='0.1.0'\nedition='2024'\n[workspace]\n")?;
+    write(root.path(), "Cargo.toml", "[package]\nname='host'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[features]\ndefault=['allows']\nallows=[]\n")?;
     let mut library = String::from("pub fn ordinary() {}\n");
+    // A module the first context does not have: the list of the modules of a file is the same under every cfg, and under that context this one is not in the map.
+    library.push_str("#[cfg(not(kani))]\npub mod ordinary_only;\n");
+    write(root.path(), "src/ordinary_only.rs", "#[derive(Debug, Clone)]\npub struct OrdinaryOnly(pub u32);\npub fn only_when_ordinary() -> u32 { 1 }\n")?;
+    // A module a feature gates, which one context has not: what is saved of it is verified in a state that does not have it.
+    library.push_str("#[cfg(feature = \"allows\")]\npub mod allows;\n");
+    write(root.path(), "src/allows.rs", "#[derive(Clone)]\npub struct Allowed(pub u32);\npub fn allowed() -> u32 { 2 }\n")?;
     for atom in ATOMS {
         library.push_str(&format!("#[cfg({atom})]\npub fn gated_by_{atom}() {{}}\n"));
     }
@@ -43,6 +49,8 @@ fn workspace(files: usize) -> Result<tempfile::TempDir> {
 
 fn paths(root: &Path, files: usize) -> Vec<PathBuf> {
     let mut paths = vec![root.join("src/lib.rs")];
+    paths.push(root.join("src/ordinary_only.rs"));
+    paths.push(root.join("src/allows.rs"));
     paths.extend((0..files).map(|file| root.join(format!("src/m{file}.rs"))));
     paths
 }
@@ -67,7 +75,9 @@ fn ran_after_an_edit(files: usize, edited: &str) -> Result<(BTreeMap<String, u64
     let state = tempfile::tempdir().into_diagnostic()?;
     let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     let options = SemanticCargoOptions::default()
-        .with_cfg_contexts(ATOMS.iter().map(|atom| SemanticContextKey::enabling([*atom])).collect())
+        .with_cfg_contexts(
+            ATOMS.iter().map(|atom| SemanticContextKey::enabling([*atom])).chain([SemanticContextKey::new(Vec::<String>::new(), ["feature=\"allows\""])]).collect(),
+        )
         .with_cfg_planning(CfgPlanning::Explicit);
     let paths = paths(root.path(), files);
     ran_in(root.path(), &options, &saved, &paths)?;
