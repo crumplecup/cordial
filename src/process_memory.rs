@@ -35,6 +35,22 @@ pub fn sample() -> Option<MemorySample> {
     Some(MemorySample::new(field("VmRSS")?, field("VmHWM")?))
 }
 
+/// The processor time this process has used so far, in milliseconds, user and system, of all its threads: what a phase that took this
+/// long on the clock was using the machine for. A phase that used eight times its wall time had every core busy, and one that used its wall
+/// time had one thread working and the rest waiting.
+///
+/// Read from `/proc/self/stat` in the unit the kernel reports it in (a hundredth of a second).
+#[instrument(level = "trace")]
+pub fn cpu_ms() -> Option<u64> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // The command is in parentheses and may hold spaces: what follows the last one is the fields from the third on.
+    let after = &stat[stat.rfind(')')? + 1..];
+    let mut fields = after.split_whitespace();
+    let user: u64 = fields.nth(11)?.parse().ok()?;
+    let system: u64 = fields.next()?.parse().ok()?;
+    Some((user + system) * 10)
+}
+
 /// What the machine has free to give this process and its children, in kibibytes
 /// (`MemAvailable`): the headroom that the process's own resident size does not show.
 #[instrument(level = "trace")]

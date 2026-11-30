@@ -61,6 +61,8 @@ fn the_record_of_a_run_that_saves_and_one_that_restores_says_what_the_changes_di
     // A context read only in the files it can change: how many it did not read, and what it considered.
     assert!(value("semantic.contexts.skipped_files").is_some_and(|files| files >= 1), "the files not read: {:?}", keys("skipped"));
     assert!(value("semantic.relevance.considered_files").is_some_and(|files| files >= FILES as u64), "the files considered: {:?}", keys("relevance"));
+    // Where the time of loading the workspace went, by step.
+    assert!(value("load.crate_graph.ms").is_some() && value("load.folders.ms").is_some(), "the steps of the load: {:?}", keys("load."));
     // The one pass that is left, after the restore, says what it did, and none says it of a flip.
     assert!(value("semantic.contexts.restore.certified_memos").is_some_and(|memos| memos > 0), "the restore pass: {:?}", keys("restore"));
     assert!(value("semantic.contexts.restore.certify_valid_by_durability").is_some(), "what the pass left to durability: {:?}", keys("durability"));

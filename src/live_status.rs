@@ -33,6 +33,8 @@ pub struct LiveStatus {
     phase: Mutex<String>,
     /// When the current phase began.
     phase_began: Mutex<Instant>,
+    /// The processor time the process had used when the current phase began, in milliseconds.
+    phase_cpu_began: Mutex<u64>,
     /// The queries executed since the phase began, by name.
     in_phase: Mutex<std::collections::HashMap<String, u64>>,
     /// The queries executed since the run began, by name: what a run that let go of values asks for again is told by.
@@ -55,6 +57,7 @@ impl LiveStatus {
             latest: Mutex::new(String::new()),
             phase: Mutex::new(String::new()),
             phase_began: Mutex::new(Instant::now()),
+            phase_cpu_began: Mutex::new(crate::process_memory::cpu_ms().unwrap_or(0)),
             in_phase: Mutex::new(std::collections::HashMap::new()),
             in_run: Mutex::new(std::collections::HashMap::new()),
             verified: Mutex::new((0, 0)),
@@ -77,7 +80,12 @@ impl LiveStatus {
             .phase_began
             .lock()
             .map_or_else(|_| Instant::now(), |mut began| std::mem::replace(&mut *began, Instant::now()));
-        Self::report_time(&ended, began.elapsed());
+        let cpu_now = crate::process_memory::cpu_ms().unwrap_or(0);
+        let cpu = self
+            .phase_cpu_began
+            .lock()
+            .map_or(0, |mut began| cpu_now.saturating_sub(std::mem::replace(&mut *began, cpu_now)));
+        Self::report_time(&ended, began.elapsed(), cpu);
         self.report_phase(&ended);
     }
 
@@ -86,13 +94,15 @@ impl LiveStatus {
     /// the name is what comes before the first `(` or `:`, and the contexts of a run are one phase. What came before the
     /// first phase is named, so that the phases and what is left add up to the run.
     #[instrument(level = "trace")]
-    fn report_time(ended: &str, elapsed: std::time::Duration) {
+    fn report_time(ended: &str, elapsed: std::time::Duration, cpu_ms: u64) {
         let name = ended.split(['(', ':']).next().unwrap_or_default().trim();
         let name = if name.is_empty() { "Before the first phase" } else { name };
         tracing::info!(
             target: "cordial::phase_time",
             phase = name,
             elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            // The processor time of all the threads in it: the time and the cores it used are what it can be compared by.
+            cpu_ms,
             "a phase of the run ended"
         );
     }

@@ -405,3 +405,32 @@ fn what_a_region_ran_is_kept_by_query_and_survives_the_end_of_a_phase() {
     assert_eq!(value("segment_executed.rebuilding_another_query.executions"), Some(1));
     assert_eq!(value("executed.reparse_expansion.executions"), Some(4), "the run's own totals, by query");
 }
+
+/// A phase says how much processor time it used as well as how long it took: a phase that was busy on a core and one that waited are different
+/// things to work on, and the clock alone does not tell them apart (60,009 functions in 129 s is 8 cores busy or one).
+#[test]
+fn a_phase_says_how_much_processor_time_it_used_beside_how_long_it_took() {
+    let subscriber = tracing_subscriber::registry().with(MetricsLayer.with_filter(metrics_filter()));
+    tracing::subscriber::with_default(subscriber, || {
+        let status = cordial::LiveStatus::global();
+        status.set_phase("Burning a core");
+        let started = std::time::Instant::now();
+        let mut sum = 0_u64;
+        while started.elapsed() < std::time::Duration::from_millis(250) {
+            sum = sum.wrapping_add(std::hint::black_box(sum) ^ 0x9e37);
+        }
+        std::hint::black_box(sum);
+        status.set_phase("Waiting");
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        status.set_phase("");
+    });
+    let root = tempfile::tempdir().expect("a directory");
+    let store = StoreLayout::from_root(root.path().to_path_buf(), "specimen".to_owned());
+    cordial::write_run_metrics(&store).expect("the metrics are written");
+    let metrics = cordial::read_run_metrics(&store);
+    let value = |name: &str| metrics.values().get(name).copied();
+    let burning = value("phase_time.burning_a_core.cpu_ms").expect("the busy phase says its processor time");
+    let waiting = value("phase_time.waiting.cpu_ms").expect("and the waiting one");
+    assert!(burning >= 150, "a phase that kept a core busy for 250 ms used {burning} ms of processor time");
+    assert!(waiting <= 100, "a phase that slept for 250 ms used {waiting} ms of processor time");
+}
