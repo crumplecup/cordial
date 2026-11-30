@@ -1985,6 +1985,21 @@ fn a_query_can_say_what_it_has_read_so_far() {
 
 /// The bodies that were inferred again after `flipped` was written, by function, for a crate of `files`.
 fn inferred_again_by_flipping(files: &[(&str, &str)], flipped: &CfgOptions) -> usize {
+    work_again_by_flipping(files, flipped).0
+}
+
+/// The per-function queries whose rerun is work for each body: what a function is made of before it is inferred, and what its inference asks.
+const PER_BODY: [&str; 6] = [
+    "Body::with_source_map_",
+    "FunctionSignature::with_source_map_",
+    "GenericPredicates::query_with_diagnostics_",
+    "ExprScopes::body_expr_scopes_",
+    "trait_environment_query",
+    "ExprScopes::sig_expr_scopes_",
+];
+
+/// The bodies inferred again after the flip, and how many of the other per-body queries ran again with them.
+fn work_again_by_flipping(files: &[(&str, &str)], flipped: &CfgOptions) -> (usize, usize) {
     let executed = Runs::default();
     let subscriber = tracing_subscriber::registry().with(executed.clone());
     tracing::subscriber::with_default(subscriber, || {
@@ -1993,7 +2008,8 @@ fn inferred_again_by_flipping(files: &[(&str, &str)], flipped: &CfgOptions) -> u
         let before = executed.now();
         krate.set_cfg_options(&mut db).to(flipped.clone());
         infer_bodies(&db, krate);
-        the_inference_that_ran(&executed.since(&before))
+        let ran = executed.since(&before);
+        (the_inference_that_ran(&ran), PER_BODY.iter().map(|name| ran.get(*name).copied().unwrap_or(0)).sum())
     })
 }
 
@@ -2073,9 +2089,13 @@ fn a_flip_that_gates_one_item_infers_again_only_what_asks_for_it() {
     let mut failures = Vec::new();
     for (kind, gated, expected) in cases {
         let text = format!("{UNRELATED}{gated}");
-        let ran = inferred_again_by_flipping(&[("lib.rs", &text)], &atoms(&["a"]));
+        let (ran, others) = work_again_by_flipping(&[("lib.rs", &text)], &atoms(&["a"]));
         if ran != *expected {
             failures.push(format!("{kind}: {ran} bodies inferred again, {expected} expected"));
+        }
+        // What a body is made of before it is inferred runs again for no body that nothing reaches.
+        if *expected == 0 && others != 0 {
+            failures.push(format!("{kind}: {others} of the queries that make a body ran again, and no body is inferred again"));
         }
     }
     assert!(failures.is_empty(), "a flip that gates an item runs again what does not ask for it: {failures:#?}");
