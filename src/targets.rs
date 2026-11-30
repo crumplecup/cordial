@@ -96,9 +96,7 @@ pub fn discover_run_crate_targets(
 #[instrument(level = "debug", err(level = "warn"))]
 #[hotpath::measure]
 fn workspace_targets(project_root: &Path) -> CordialResult<Vec<CrateTarget>> {
-    let metadata = cargo_metadata::MetadataCommand::new()
-        .current_dir(project_root)
-        .exec()
+    let metadata = crate::workspace_metadata(project_root, crate::MetadataKind::Default)
         .map_err(|err| CordialError::cargo_metadata(err))?;
 
     let mut targets = Vec::new();

@@ -72,9 +72,7 @@ fn load_registry_dump(path: &Path) -> CordialResult<Vec<ContractRecordDump>> {
 #[instrument(level = "debug")]
 #[hotpath::measure]
 fn workspace_has_amenable(workspace_root: &Path) -> bool {
-    cargo_metadata::MetadataCommand::new()
-        .current_dir(workspace_root)
-        .exec()
+    crate::workspace_metadata(workspace_root, crate::MetadataKind::Default)
         .ok()
         .is_some_and(|meta| {
             meta.packages

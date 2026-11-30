@@ -18,10 +18,7 @@ const DEP_SECTIONS: &[&str] = &["dependencies", "dev-dependencies", "build-depen
 pub fn scan_workspace_version_in_member(
     workspace_root: &Path,
 ) -> CordialResult<HashMap<String, Vec<AntipatternSiteRecord>>> {
-    let meta = match cargo_metadata::MetadataCommand::new()
-        .current_dir(workspace_root)
-        .exec()
-    {
+    let meta = match crate::workspace_metadata(workspace_root, crate::MetadataKind::Default) {
         Ok(meta) => meta,
         Err(_) => return Ok(HashMap::new()),
     };

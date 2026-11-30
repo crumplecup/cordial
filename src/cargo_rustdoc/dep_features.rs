@@ -49,9 +49,7 @@ pub fn member_dependency_package_name(
     member_crate_name: &str,
     crate_name: &str,
 ) -> CordialResult<String> {
-    let meta = cargo_metadata::MetadataCommand::new()
-        .manifest_path(reference_workspace.join("Cargo.toml"))
-        .exec()
+    let meta = crate::workspace_metadata(reference_workspace, crate::MetadataKind::Default)
         .map_err(|err| CordialError::cargo_metadata(err))?;
     let member_pkg = meta
         .packages
@@ -75,9 +73,7 @@ pub fn collect_member_dep_build_config(
     member_crate_name: &str,
     crate_name: &str,
 ) -> CordialResult<DepBuildConfig> {
-    let meta = cargo_metadata::MetadataCommand::new()
-        .manifest_path(reference_workspace.join("Cargo.toml"))
-        .exec()
+    let meta = crate::workspace_metadata(reference_workspace, crate::MetadataKind::Default)
         .map_err(|err| CordialError::cargo_metadata(err))?;
 
     let member_pkg = meta
@@ -126,10 +122,7 @@ pub fn collect_dep_serde_features(
     activated: &[&str],
     uses_default_features: bool,
 ) -> CordialResult<(Vec<String>, Vec<String>)> {
-    let meta = cargo_metadata::MetadataCommand::new()
-        .manifest_path(reference_workspace.join("Cargo.toml"))
-        .features(cargo_metadata::CargoOpt::AllFeatures)
-        .exec()
+    let meta = crate::workspace_metadata(reference_workspace, crate::MetadataKind::AllFeatures)
         .map_err(|err| CordialError::cargo_metadata(err))?;
 
     let normalized = crate_name.replace('-', "_");

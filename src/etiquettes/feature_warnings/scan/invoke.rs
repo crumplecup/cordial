@@ -15,11 +15,7 @@ use tracing::instrument;
 #[instrument(level = "debug")]
 #[hotpath::measure]
 fn private_features(crate_root: &Path, crate_name: &str) -> Vec<String> {
-    let Ok(metadata) = cargo_metadata::MetadataCommand::new()
-        .current_dir(crate_root)
-        .no_deps()
-        .exec()
-    else {
+    let Ok(metadata) = crate::workspace_metadata(crate_root, crate::MetadataKind::NoDependencies) else {
         return Vec::new();
     };
     metadata

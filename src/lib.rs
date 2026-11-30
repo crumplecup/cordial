@@ -4,6 +4,8 @@
 #[cfg(any(feature = "amenable_std", feature = "antipatterns"))]
 mod amenable_dump_registry;
 mod base_state;
+mod cargo_meta;
+pub use cargo_meta::{MetadataKind, workspace_metadata, workspace_metadata_using};
 #[cfg(feature = "rustdoc")]
 mod cargo_rustdoc;
 mod clean;
