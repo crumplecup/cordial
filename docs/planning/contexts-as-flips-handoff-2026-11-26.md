@@ -3,6 +3,21 @@
 Supersedes the status sections of `contexts-as-flips-handoff.md` (2026-11-25). Read `contexts-as-flips.md` for the plan and
 `CLAUDE.md` for the rules. This file is what a new agent needs to pick up the unfinished work without repeating this session.
 
+## Update (2026-11-30): what the second perf record said, and what changed because of it
+
+The record of 85a614f0 (cold 518.7 s, warm 42.9 s, incremental 332.9 s) was slower than the one before it (460.6, 38.7, 231.4). What it showed, and what was done:
+
+| Found | Evidence | Done |
+|---|---|---|
+| The passes at each flip cost 31 s (cold) and 19.6 s (incremental) and spared nothing | leaf verification fell by 3.07 M memos and `leaf_read` went 34.0 s to 36.9 s; the restore pass spared 3.2 s for 3.4 s | no pass at a flip; the restore pass stays (`82857ead`) |
+| The harvest read every function of every file in every context | in a crate of files no gate reaches, 31.8 memos walked for each file | a context reads only files its gates reach (`contexts/relevance.rs`, `f4c085ad`): 2.5 per file |
+| Restore decode 28.7 s to 93 s for the same bytes and code | the real 1.1 GB state read cold in 70 s serial, 0.4 s cached | files read ahead (`16c2d817`), chunks compressed 8.7x (`daea1257`): cold 26 s serial, 14 s ahead |
+| The pass examined every memo of the world | 761 memos for each file of a crate the flip cannot reach | the memos salsa's own durability check spares are left to it (`2413a75b`) |
+
+Still open, in order of size: the executions of an incremental run that are not persisted (192 k macro expansions and 191 k id maps, 39 k bodies, 51 k inference results: the record's `segment_executed.*`), most of which came from the harvest and its aftermath and are to be read again; decode CPU of `direct_facts` and `resolved` (6 KB an entry, 140 us); one file a segment for restore (4.5 k files, 3 ms of seek each cold).
+
+Read in the next record: `semantic.contexts.skipped_files` and `skipped_functions`, `semantic.relevance.{considered_files,held_files,everything,names}`, `segment.projection_contexts_context_harvest.verified_memos`, `segment_executed.projection_contexts_*` and `projection_finish_flips_*` against 243 k and 106 k, `cache.{file_wait_micros,prefetch_micros,chunk_bytes_stored,micros_compressing}` per segment, and `semantic.contexts.restore.*` for the one pass that is left.
+
 ## What to read in the next record, by change
 
 | Change | Read | Compare with |
