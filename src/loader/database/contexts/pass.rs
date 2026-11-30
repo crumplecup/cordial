@@ -303,6 +303,13 @@ impl SourceDatabase {
             let watch =
                 crate::process_memory::Watch::start(format!("cfg context {}", analysed.len() + 1));
             let stage = std::time::Instant::now();
+            // What the context can change what is read of, from the gates of the files: asked in the ordinary state, before the context's
+            // cfg is written, since the gates are a function of the text alone and what is first made while a cfg is flipped is not
+            // what a saved state keeps.
+            let relevance = {
+                let _relevance = crate::Segment::begin("relevance");
+                super::relevance::Relevance::of(&self.db, &context, &cfgs.cfgs().map(|(krate, _)| *krate).collect())
+            };
             let enter = crate::Segment::begin("enter");
             let added = self.flip_context(cfgs, &context);
             let entered = stage.elapsed();
@@ -328,6 +335,7 @@ impl SourceDatabase {
                 nodes,
                 context: &added,
                 unresolved: &unresolved,
+                relevance: &relevance,
             };
             let stage = std::time::Instant::now();
             let harvest = crate::Segment::begin("harvest");
@@ -569,6 +577,10 @@ impl SourceDatabase {
             // The functions the context's copy has, and those of them it kept full facts for
             // (the rest are only marked active): the share a context changes.
             let (mut functions, mut kept, mut new_here) = (0usize, 0usize, 0usize);
+            // What the context can change what is read of, so that a file it cannot is not read at all: of the files, and the functions
+            // in them that the ordinary build has too.
+            let relevance = files.relevance;
+            let (mut skipped_files, mut skipped_functions) = (0usize, 0usize);
             // Of the functions the context kept that the ordinary build has too: how many differ in each part of
             // their facts, and the first few named, so that the log says what a kept function changed.
             let mut differing: BTreeMap<crate::FactPart, usize> = BTreeMap::new();
@@ -598,6 +610,23 @@ impl SourceDatabase {
                 file_started = Some((path.as_ref(), functions));
                 // The context reads the files of the ordinary crates: the file is the ordinary build's.
                 let file = self.file_id(path)?;
+                if !files.unresolved.contains(path) && !relevance.reaches(&self.db, file) {
+                    // Nothing in it can differ: what is active in it is what the ordinary build has active, and no memo of a function
+                    // of it is read.
+                    skipped_files += 1;
+                    let tree = time.of(Reading::Parse, || sema.parse(sema.attach_first_edition(file)));
+                    for function in tree.syntax().descendants().filter_map(ast::Fn::cast) {
+                        let Some(node) = files.nodes.get(path, function.syntax().text_range()) else {
+                            continue;
+                        };
+                        if crate::IrView::semantic_function(graph, node)?.is_some() {
+                            push_activity(graph, node, index)?;
+                            functions += 1;
+                            skipped_functions += 1;
+                        }
+                    }
+                    continue;
+                }
                 self.say_the_crates_of_a_file(path, file, files.context);
                 if files.unresolved.contains(path) {
                     self.record_context_attributes(path, file, context, files.nodes, graph)?;
@@ -710,6 +739,8 @@ impl SourceDatabase {
                 functions,
                 new_here,
                 kept,
+                skipped_files,
+                skipped_functions,
                 differing = ?differing,
                 differing_together = ?differing_together,
                 identity_changes = ?identity_changes,
@@ -811,6 +842,8 @@ struct Files<'a> {
     /// The files whose attributes the ordinary build could not resolve, which a context that has a scope for them
     /// is asked to.
     unresolved: &'a BTreeSet<PathBuf>,
+    /// What the context can change what is read of, by file.
+    relevance: &'a super::relevance::Relevance,
 }
 
 /// Record that `node` is active in the context at `index`.

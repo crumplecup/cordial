@@ -25,6 +25,8 @@ mod leaves;
 mod merge;
 mod pass;
 mod plan;
+mod relevance;
+pub use relevance::skip_unreached_files;
 
 #[cfg(not(feature = "tracing"))]
 pub(super) use flip::FlipSession;

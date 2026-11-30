@@ -1,0 +1,186 @@
+//! A context is read in the files it can change, and in no others, and the analysis says what it says of reading them all.
+//!
+//! A flipped context was read in every function of every file of the crates it flips: a walk of all the memos of a file that no flipped gate
+//! reaches, 32 for each, in each context. Which files a context can change what is read of is known from the gates of the files alone (see
+//! `contexts::relevance`), and a file it cannot is not read. What this proves is that the files not read are those the context could not
+//! change: the same project, in shapes that a gate reaches by a name, a macro, a trait, a glob, an attribute and another crate, analysed
+//! with every file read and with the others skipped says the same of every function, cold, and restored after an edit. And that what is
+//! skipped is skipped: the files that hold nothing the context reaches are no memo walked.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use cordial::{
+    BasicQuery, CfgPlanning, CrateIr, CrateTarget, IrView, SavedState, SemanticCargoOptions, SemanticContextKey, SourceDatabase, StoreLayout,
+};
+use miette::{IntoDiagnostic, Result};
+
+/// The files of a crate and what each is for: a gate, what calls it by name, what a macro makes under a cfg and what calls the macro, a
+/// gated impl and what calls its method, a gated module a glob brings in, a `cfg_attr` that adds a derive, another crate's gate, and files
+/// that hold nothing a gate reaches.
+const FILES: &[(&str, &str)] = &[
+    ("src/lib.rs", "pub mod gated;\npub mod callers;\npub mod made;\npub mod uses_made;\npub mod shapes;\npub mod globbed;\npub mod across;\npub mod plain0;\npub mod plain1;\npub mod extra;\n#[cfg(kani)]\npub fn harness() {}\n"),
+    ("src/gated.rs", "#[cfg(kani)]\npub fn by_kani() -> u8 { 1 }\n#[cfg(not(kani))]\npub fn unless_kani() -> u8 { 2 }\n"),
+    ("src/callers.rs", "pub fn calls_it() -> u8 { crate::gated::by_kani() }\npub fn calls_the_other() -> u8 { crate::gated::unless_kani() }\n"),
+    ("src/made.rs", "#[macro_export]\nmacro_rules! made { ($name:ident) => { #[cfg(kani)] pub fn $name() -> u8 { 3 } }; }\n"),
+    ("src/uses_made.rs", "crate::made!(from_the_macro);\npub fn uses_it() -> u8 { from_the_macro() }\n"),
+    ("src/shapes.rs", "pub trait Speaks { fn speak(&self) -> u8; }\npub struct Dog;\n#[cfg(kani)]\nimpl Speaks for Dog { fn speak(&self) -> u8 { 4 } }\npub fn hears(dog: &Dog) -> u8 { dog.speak() }\n"),
+    ("src/globbed.rs", "use crate::extra::*;\npub fn from_the_glob() -> u8 { in_the_extra() }\n"),
+    ("src/across.rs", "pub fn from_the_dependency() -> u8 { dep::in_the_dependency() }\n"),
+    ("src/plain0.rs", "pub fn p0() -> u8 { 0 }\npub fn q0() -> u8 { p0() }\n"),
+    ("src/plain1.rs", "pub fn p1() -> u8 { 1 }\npub fn q1() -> u8 { p1() + crate::plain0::p0() }\n"),
+];
+
+/// A file whose `cfg_attr` adds a derive, and another that calls the method the derive adds without saying its name anywhere that a gate does.
+const DERIVED: &[(&str, &str)] = &[
+    ("src/derived.rs", "#[cfg_attr(kani, derive(Clone))]\npub struct Copyable(pub u8);\n"),
+    ("src/clones.rs", "pub fn clones(item: &crate::derived::Copyable) -> crate::derived::Copyable { item.clone() }\n"),
+];
+
+fn project(root: &Path, extra: &[(&str, &str)]) -> Result<Vec<PathBuf>> {
+    let write = |path: &str, text: &str| -> Result<()> {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().expect("a parent")).into_diagnostic()?;
+        std::fs::write(path, text).into_diagnostic()
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname='gated'\nversion='0.1.0'\nedition='2024'\n[workspace]\nmembers=['dep']\n[dependencies]\ndep={path='dep'}\n",
+    )?;
+    write("dep/Cargo.toml", "[package]\nname='dep'\nversion='0.1.0'\nedition='2024'\n")?;
+    write("dep/src/lib.rs", "#[cfg(kani)]\npub fn in_the_dependency() -> u8 { 5 }\n")?;
+    let mut paths = Vec::new();
+    for (path, text) in FILES.iter().chain(extra) {
+        write(path, text)?;
+        paths.push(root.join(path));
+    }
+    write("src/extra.rs", "#[cfg(kani)]\npub fn in_the_extra() -> u8 { 6 }\n")?;
+    paths.push(root.join("src/extra.rs"));
+    // What is not in the list of modules is added to it: the files of `extra` are modules too.
+    let modules: String = extra.iter().map(|(path, _)| format!("pub mod {};\n", path.trim_start_matches("src/").trim_end_matches(".rs"))).collect();
+    write("src/lib.rs", &format!("{}{modules}", FILES[0].1))?;
+    Ok(paths)
+}
+
+/// What the analysis says of each function, by name, without ids or places (ids are numbered as a run meets them, and an edit moves things).
+fn said(graph: &CrateIr) -> Result<BTreeMap<String, serde_json::Value>> {
+    fn plain(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                map.retain(|key, _| {
+                    !["definition", "range", "start", "end", "line", "column", "offset", "digest"].iter().any(|place| key.contains(place))
+                });
+                if let Some(serde_json::Value::Object(target)) = map.get_mut("target")
+                    && let Some(id) = target.get_mut("Function")
+                {
+                    *id = serde_json::Value::from(0);
+                }
+                map.values_mut().for_each(plain);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(plain),
+            _ => {}
+        }
+    }
+    let mut found = BTreeMap::new();
+    for node in graph.nodes_matching(&BasicQuery::items()) {
+        let Some(name) = node.weight().name().clone() else {
+            continue;
+        };
+        let mut value = serde_json::json!({
+            "facts": graph.semantic_function(node.id()).into_diagnostic().map(|facts| serde_json::to_value(facts).unwrap_or_default())?,
+            "contexts": graph
+                .semantic_context_functions(node.id())
+                .into_diagnostic()
+                .map(|entries| serde_json::to_value(entries).unwrap_or_default())?,
+        });
+        plain(&mut value);
+        found.insert(name, value);
+    }
+    Ok(found)
+}
+
+
+fn options() -> SemanticCargoOptions {
+    SemanticCargoOptions::default()
+        .with_cfg_contexts(vec![SemanticContextKey::enabling(["kani"])])
+        .with_cfg_planning(CfgPlanning::Explicit)
+}
+
+fn run(root: &Path, paths: &[PathBuf], saved: &SavedState) -> Result<BTreeMap<String, serde_json::Value>> {
+    let mut session = SourceDatabase::load_saved(root, &options(), Some(saved.clone())).into_diagnostic()?;
+    let graph = session.project(&CrateTarget::new("gated", root), paths).into_diagnostic()?;
+    said(&graph)
+}
+
+/// Two runs of one project: from nothing, and restored after an edit that adds a gated function and one that calls it.
+fn two_runs(skipping: bool, derived: bool) -> Result<[BTreeMap<String, serde_json::Value>; 2]> {
+    cordial::skip_unreached_files(skipping);
+    let project_dir = tempfile::tempdir().into_diagnostic()?;
+    let paths = project(project_dir.path(), if derived { DERIVED } else { &[] })?;
+    let state = tempfile::tempdir().into_diagnostic()?;
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
+    let cold = run(project_dir.path(), &paths, &saved)?;
+    std::fs::write(
+        project_dir.path().join("src/plain0.rs"),
+        "pub fn p0() -> u8 { 0 }\npub fn q0() -> u8 { p0() }\n#[cfg(kani)]\npub fn added() -> u8 { 7 }\npub fn calls_added() -> u8 { added() }\n",
+    )
+    .into_diagnostic()?;
+    let edited = run(project_dir.path(), &paths, &saved)?;
+    Ok([cold, edited])
+}
+
+#[test]
+fn reading_only_the_files_a_context_reaches_says_what_reading_them_all_says() -> Result<()> {
+    cordial::init_tracing();
+    for derived in [false, true] {
+        let all = two_runs(false, derived)?;
+        let some = two_runs(true, derived)?;
+        for (step, name) in ["from nothing", "restored after an edit"].iter().enumerate() {
+            assert!(all[step].len() > 10, "not vacuous: {name} found {} functions", all[step].len());
+            assert_eq!(some[step], all[step], "{name}, with a cfg_attr file: {derived}: what skipping the files a context cannot change says of the functions is not what reading them all does");
+        }
+        // The functions a gate reaches are analysed, not left out for what is skipped.
+        for name in ["by_kani", "calls_it", "uses_it", "hears", "from_the_glob", "from_the_dependency", "calls_added"] {
+            assert!(some[1].contains_key(name), "{name} is analysed: {:?}", some[1].keys().collect::<Vec<_>>());
+        }
+        assert_eq!(some[0].contains_key("clones"), derived, "the file with the cfg_attr is there when it is asked for");
+    }
+    Ok(())
+}
+
+/// How many files a run skipped, and what the walk of the files it read verified.
+fn skipped(skipping: bool) -> Result<(u64, u64)> {
+    cordial::skip_unreached_files(skipping);
+    let project_dir = tempfile::tempdir().into_diagnostic()?;
+    let mut extra = Vec::new();
+    let plain: Vec<(String, String)> = (2..42).map(|n| (format!("src/plain{n}.rs"), format!("pub fn p{n}() -> u8 {{ {n} }}\npub fn q{n}() -> u8 {{ p{n}() }}\n"))).collect();
+    for (path, text) in &plain {
+        extra.push((path.as_str(), text.as_str()));
+    }
+    let paths = project(project_dir.path(), &extra)?;
+    let state = tempfile::tempdir().into_diagnostic()?;
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
+    let mut session = SourceDatabase::load_saved(project_dir.path(), &options(), Some(saved)).into_diagnostic()?;
+    session.project(&CrateTarget::new("gated", project_dir.path()), &paths).into_diagnostic()?;
+    let store = StoreLayout::from_root(project_dir.path().join("store"), "specimen".to_owned());
+    cordial::write_run_metrics(&store).into_diagnostic()?;
+    let metrics = cordial::read_run_metrics(&store);
+    let value = |name: &str| metrics.values().get(name).copied().unwrap_or(0);
+    Ok((value("semantic.contexts.skipped_files"), value("segment.projection_contexts_context_harvest.verified_memos")))
+}
+
+#[test]
+fn a_file_no_flipped_gate_reaches_is_not_read_in_the_context() -> Result<()> {
+    cordial::init_tracing();
+    // The record of a run adds to the one before it in the process: the run that reads every file first, and what the other adds to it.
+    let (none_skipped, verified_all) = skipped(false)?;
+    let (skipped_after, verified_after) = skipped(true)?;
+    let (skipped_files, verified) = (skipped_after - none_skipped, verified_after - verified_all);
+    // Of the files, the 42 plain ones (40 added here, 2 of the shapes) hold nothing a gate reaches.
+    assert!(skipped_files >= 40, "the files that hold nothing a gate reaches are skipped: {skipped_files}");
+    assert!(
+        verified * 4 <= verified_all,
+        "skipping them is a walk of fewer memos: {verified} against {verified_all} when every file is read"
+    );
+    Ok(())
+}

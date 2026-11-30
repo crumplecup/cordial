@@ -42,6 +42,13 @@ pub(super) struct FileGates {
     pub(super) cfg_hosts: Vec<CfgHost>,
     /// Every cfg atom a `cfg` or `cfg_attr` predicate in the file names, as a context key spells it.
     pub(super) atoms: BTreeSet<String>,
+    /// The atoms a `cfg_attr` predicate names: what an attribute adds, a derive for one, makes items that no gate has.
+    pub(super) cfg_attr_atoms: BTreeSet<String>,
+    /// The names of the macros a file defines, when it writes `cfg` inside a macro's tokens: what a macro makes under a cfg is no
+    /// gate of the file that calls it, and the calls are known by the macro's name.
+    pub(super) cfg_macros: BTreeSet<String>,
+    /// Whether a gate is on a glob `use`, which brings in names that the file does not say.
+    pub(super) binds_unnamed: bool,
     /// Every identifier in the file's code, in a token tree as much as outside one: what it can mention. Not
     /// what is in a comment or a string.
     pub(super) idents: BTreeSet<String>,
@@ -73,7 +80,34 @@ impl FileGates {
             .filter_map(ast::CfgAttrMeta::cast)
             .filter_map(|meta| meta.cfg_predicate())
         {
-            spell_atoms(&CfgExpr::parse_from_ast(predicate), &mut gates.atoms);
+            let predicate = CfgExpr::parse_from_ast(predicate);
+            spell_atoms(&predicate, &mut gates.atoms);
+            spell_atoms(&predicate, &mut gates.cfg_attr_atoms);
+        }
+        // A `cfg` written in the tokens of a macro (its body, or what a call is given) is read when the macro is expanded: no gate says
+        // so, and what the file makes is not what it says. The file is read in every context, and what calls its macros is too.
+        let in_tokens = tree
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(ra_ap_syntax::NodeOrToken::into_token)
+            .any(|token| {
+                token.kind() == ra_ap_syntax::SyntaxKind::IDENT
+                    && matches!(token.text(), "cfg" | "cfg_attr")
+                    && token.parent_ancestors().any(|node| node.kind() == ra_ap_syntax::SyntaxKind::TOKEN_TREE)
+            });
+        if in_tokens {
+            gates.opaque = true;
+            gates.cfg_macros = tree
+                .syntax()
+                .descendants()
+                .filter(|node| node.kind() == ra_ap_syntax::SyntaxKind::MACRO_RULES)
+                .filter_map(|node| {
+                    node.children_with_tokens()
+                        .filter_map(ra_ap_syntax::NodeOrToken::into_node)
+                        .find_map(ast::Name::cast)
+                        .map(|name| name.text().to_string())
+                })
+                .collect();
         }
         for attr in tree.syntax().descendants().filter_map(ast::Attr::cast) {
             let Some(host) = attr.syntax().parent() else {
@@ -84,6 +118,11 @@ impl FileGates {
             gates.clause_sets.insert(clauses(&predicate, false));
             if !matches!(attr.meta(), Some(ast::Meta::CfgMeta(_))) {
                 continue;
+            }
+            if ast::Use::cast(host.clone()).is_some_and(|item| {
+                item.syntax().descendants().filter_map(ast::UseTree::cast).any(|tree| tree.star_token().is_some())
+            }) {
+                gates.binds_unnamed = true;
             }
             let (written, seen) = (
                 super::flips::host_names(&host, Reach::Written),
@@ -123,6 +162,11 @@ fn spell_atoms(expr: &CfgExpr, into: &mut BTreeSet<String>) {
 #[hotpath::measure]
 fn gates_in<'db>(db: &'db dyn SemanticDatabase, scope: ItemKey<'db>) -> FileGates {
     let root = db.root_database();
+    tracing::debug!(
+        target: "cordial::semantic::gates",
+        scope = %item_key::key_text(root, scope),
+        "the gates of a file are read from its text"
+    );
     attach_db(root, || {
         item_key::file_of_scope(root, &item_key::key_text(root, scope))
             .map_or_else(FileGates::default, |file| {
