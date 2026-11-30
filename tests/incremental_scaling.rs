@@ -10,6 +10,9 @@ use miette::{IntoDiagnostic, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// The atoms that a function of the crate is gated by, and that a context of the run turns on each: a run with several contexts, as cordial's is.
+const ATOMS: [&str; 4] = ["kani", "loom", "shuttle", "miri_like"];
+
 fn write(root: &Path, path: &str, text: &str) -> Result<()> {
     let path = root.join(path);
     std::fs::create_dir_all(path.parent().expect("a parent")).into_diagnostic()?;
@@ -20,7 +23,10 @@ fn write(root: &Path, path: &str, text: &str) -> Result<()> {
 fn workspace(files: usize) -> Result<tempfile::TempDir> {
     let root = tempfile::tempdir().into_diagnostic()?;
     write(root.path(), "Cargo.toml", "[package]\nname='host'\nversion='0.1.0'\nedition='2024'\n[workspace]\n")?;
-    let mut library = String::from("#[cfg(kani)]\npub fn harness() {}\npub fn ordinary() {}\n");
+    let mut library = String::from("pub fn ordinary() {}\n");
+    for atom in ATOMS {
+        library.push_str(&format!("#[cfg({atom})]\npub fn gated_by_{atom}() {{}}\n"));
+    }
     for file in 0..files {
         library.push_str(&format!("pub mod m{file};\n"));
         write(
@@ -61,7 +67,7 @@ fn ran_after_an_edit(files: usize, edited: &str) -> Result<(BTreeMap<String, u64
     let state = tempfile::tempdir().into_diagnostic()?;
     let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     let options = SemanticCargoOptions::default()
-        .with_cfg_contexts(vec![SemanticContextKey::enabling(["kani"])])
+        .with_cfg_contexts(ATOMS.iter().map(|atom| SemanticContextKey::enabling([*atom])).collect())
         .with_cfg_planning(CfgPlanning::Explicit);
     let paths = paths(root.path(), files);
     ran_in(root.path(), &options, &saved, &paths)?;
