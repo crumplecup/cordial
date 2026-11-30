@@ -45,7 +45,8 @@ fn reading_ahead_reads_every_file_of_a_state_and_changes_nothing_the_decoder_rea
     let mut chunks = ChunkDir::new(dir.path().join("none").join(CHUNKS), dir.path().join(CHUNKS)).expect("a directory");
     let saved = write_chunked(&table, &mut chunks, &[]).expect("a map is chunked");
     assert!(saved.chunks.len() > 8, "enough files for readers to share: {}", saved.chunks.len());
-    let bytes: u64 = saved.chunks.iter().map(|chunk| chunk.bytes).sum();
+    // The files are the chunks compressed: what is read of them is their own length.
+    let bytes: u64 = saved.chunks.iter().map(|chunk| if chunk.stored > 0 { chunk.stored } else { chunk.bytes }).sum();
 
     let ahead = Prefetch::start(&dir.path().join(CHUNKS), saved.chunks.iter());
     let reader = chunked_reader(&dir.path().join(CHUNKS), saved.entries, &saved.chunks).expect("chunks");

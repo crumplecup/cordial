@@ -141,18 +141,51 @@ fn a_chunk_that_was_cut_short_is_found_out_before_it_is_read() {
     let (saved, _) = save(&table(500), &dir.path().join("none"), dir.path());
     let victim = &saved.chunks[0];
     let path = dir.path().join(CHUNKS).join(&victim.hash);
+    // The file is the chunk compressed, and it is that length that is known of it.
+    let length = if victim.stored > 0 { victim.stored } else { victim.bytes };
+    assert!(victim.stored > 0 && victim.stored < victim.bytes, "the chunk is saved compressed: {} of {}", victim.stored, victim.bytes);
     std::fs::OpenOptions::new()
         .write(true)
         .open(&path)
         .expect("open")
-        .set_len(victim.bytes - 1)
+        .set_len(length - 1)
         .expect("truncate");
     let Err(error) = chunked_reader(&dir.path().join(CHUNKS), saved.entries, &saved.chunks) else {
         panic!("a short chunk is refused");
     };
     assert!(
         matches!(error, ChunkReadError::Length { found, expected, .. }
-            if found + 1 == expected && expected == victim.bytes),
+            if found + 1 == expected && expected == length),
         "{error}"
     );
+}
+
+/// A state from before chunks were compressed holds each as its own bytes, and its manifest says no length of a file but the chunk's.
+#[test]
+fn a_chunk_a_state_saved_before_they_were_compressed_still_reads() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let saved_table = table(5_000);
+    let (mut saved, _) = save(&saved_table, &dir.path().join("none"), dir.path());
+    for chunk in &mut saved.chunks {
+        let path = dir.path().join(CHUNKS).join(&chunk.hash);
+        let own = zstd::stream::decode_all(std::fs::File::open(&path).expect("open")).expect("a compressed chunk");
+        std::fs::write(&path, own).expect("written as it was");
+        chunk.stored = 0;
+    }
+    assert_eq!(read(dir.path(), &saved), saved_table);
+}
+
+/// A compressed chunk that was changed without changing its length is not read as what it holds.
+#[test]
+fn a_compressed_chunk_that_was_changed_is_found_out_when_it_is_read() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (saved, _) = save(&table(5_000), &dir.path().join("none"), dir.path());
+    let path = dir.path().join(CHUNKS).join(&saved.chunks[0].hash);
+    let mut bytes = std::fs::read(&path).expect("read");
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    std::fs::write(&path, bytes).expect("changed");
+    let reader = chunked_reader(&dir.path().join(CHUNKS), saved.entries, &saved.chunks).expect("the length is as it was");
+    let read = Table::deserialize(&mut rmp_serde::Deserializer::new(reader));
+    assert!(read.is_err(), "a changed chunk is an error, and not another map: {:?}", read.map(|table| table.len()));
 }

@@ -373,6 +373,8 @@ impl SavedState {
             micros_hashing = chunks.micros.hashing,
             micros_probing = chunks.micros.probing,
             micros_linking = chunks.micros.linking,
+            chunk_bytes_stored = chunks.bytes_stored,
+            micros_compressing = chunks.micros.compressing,
             micros_writing = chunks.micros.writing,
             micros_reusing = chunks.micros.reusing,
             "the chunks of the saved state"

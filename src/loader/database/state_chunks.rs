@@ -42,6 +42,9 @@ pub struct ChunkEntry {
     pub hash: String,
     /// How long the chunk is.
     pub bytes: u64,
+    /// How long its file is, when the file holds it compressed (none for a chunk that is its own bytes).
+    #[serde(default)]
+    pub stored: u64,
     /// How many entries the chunk has, the key of the first and a digest of their keys: how the chunk
     /// was cut, which a save that finds the entries as they were takes the chunk by (none for a state
     /// that did not say).
@@ -128,8 +131,10 @@ pub struct ChunkDir {
     pub linked: u64,
     /// How many chunks an earlier ingredient of this state had the same bytes as.
     pub repeated: u64,
-    /// How many bytes were written.
+    /// How many bytes were written (of the chunks, before they were compressed).
     pub bytes_written: u64,
+    /// How long the files of those that were written are, compressed.
+    pub bytes_stored: u64,
     /// How many bytes were linked and not written.
     pub bytes_linked: u64,
     /// How many chunks an ingredient left to the last state, entry by entry, without encoding their entries.
@@ -148,6 +153,8 @@ pub struct ChunkMicros {
     pub probing: u64,
     /// Linking or copying a chunk from the state before.
     pub linking: u64,
+    /// Compressing a chunk that no state had.
+    pub compressing: u64,
     /// Writing a chunk that no state had.
     pub writing: u64,
     /// Linking the chunks of an ingredient that was left to the state before.
@@ -171,6 +178,7 @@ impl ChunkDir {
             linked: 0,
             repeated: 0,
             bytes_written: 0,
+            bytes_stored: 0,
             bytes_linked: 0,
             taken: 0,
             micros: ChunkMicros::default(),
@@ -230,15 +238,15 @@ impl ChunkDir {
         true
     }
 
-    /// Put the chunk in the state: linked from the state before when that had it, written if not.
-    fn store(&mut self, hash: &str, bytes: &[u8]) -> std::io::Result<()> {
+    /// Put the chunk in the state: linked from the state before when that had it, written if not, compressed. How long its file is.
+    fn store(&mut self, hash: &str, bytes: &[u8]) -> std::io::Result<u64> {
         let target = self.current.join(hash);
         let length = bytes.len() as u64;
         let probing = std::time::Instant::now();
         if target.exists() {
             self.micros.probing += micros_since(probing);
             self.repeated += 1;
-            return Ok(());
+            return Ok(std::fs::metadata(&target)?.len());
         }
         // A copy when the filesystem cannot link, which is still no encoding or hashing to do again.
         let have = [Some(&self.previous), self.also.as_ref()]
@@ -254,16 +262,36 @@ impl ChunkDir {
             if linked {
                 self.linked += 1;
                 self.bytes_linked += length;
-                return Ok(());
+                return Ok(std::fs::metadata(&target)?.len());
             }
         }
+        let packing = std::time::Instant::now();
+        let packed = compress(bytes)?;
+        self.micros.compressing += micros_since(packing);
         let writing = std::time::Instant::now();
-        std::fs::write(&target, bytes)?;
+        std::fs::write(&target, &packed)?;
         self.micros.writing += micros_since(writing);
         self.written += 1;
         self.bytes_written += length;
-        Ok(())
+        self.bytes_stored += packed.len() as u64;
+        Ok(packed.len() as u64)
     }
+}
+
+/// The first bytes of a zstd frame: a chunk file that has them holds a compressed chunk, and one that does not is the chunk itself, as a state
+/// from before chunks were compressed has them. A chunk's own bytes begin with the text of a key, which is never these.
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+
+/// How hard a chunk is compressed: the state of cordial on itself is 1.1 GB that shrinks 8.7 times at this level, at 400 MB/s a thread,
+/// and the disk it is written to and read from is slower than that.
+const COMPRESSION_LEVEL: i32 = 1;
+
+/// `bytes` as a zstd frame that carries a checksum, so a file that is cut short or changed is found out when it is read.
+fn compress(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut encoder = zstd::stream::write::Encoder::new(Vec::with_capacity(bytes.len() / 4), COMPRESSION_LEVEL)?;
+    encoder.include_checksum(true)?;
+    std::io::Write::write_all(&mut encoder, bytes)?;
+    encoder.finish()
 }
 
 fn copy(from: &Path, to: &Path) -> bool {
@@ -485,7 +513,8 @@ impl MapChunks<'_> {
         let hashing = std::time::Instant::now();
         let hash = hex(&Sha256::digest(&self.chunk));
         self.store.micros.hashing += micros_since(hashing);
-        self.store
+        let stored = self
+            .store
             .store(&hash, &self.chunk)
             .map_err(|source| ChunkError::Store {
                 hash: hash.clone(),
@@ -494,6 +523,8 @@ impl MapChunks<'_> {
         self.done.chunks.push(ChunkEntry {
             hash,
             bytes: self.chunk.len() as u64,
+            // A file linked from a state before that wrote it as it was is its own length.
+            stored: if stored == self.chunk.len() as u64 { 0 } else { stored },
             entries: self.keys.len() as u64,
             first_key: self.keys.first().cloned().unwrap_or_default(),
             keys: salsa::key_digest(self.keys.iter().map(String::as_str)),
@@ -619,10 +650,12 @@ pub fn chunked_reader(
                 source,
             })?
             .len();
-        if found != chunk.bytes {
+        // The length of its file: its own, or compressed.
+        let expected = if chunk.stored > 0 { chunk.stored } else { chunk.bytes };
+        if found != expected {
             return Err(ChunkReadError::Length {
                 hash: chunk.hash.clone(),
-                expected: chunk.bytes,
+                expected,
                 found,
             });
         }
@@ -648,7 +681,7 @@ pub struct ChunkedReader {
     header: std::io::Cursor<Vec<u8>>,
     /// The chunks not yet opened, the next last.
     remaining: Vec<PathBuf>,
-    open: Option<std::fs::File>,
+    open: Option<Box<dyn Read + Send>>,
 }
 
 thread_local! {
@@ -681,6 +714,26 @@ impl Read for ChunkedReader {
     }
 }
 
+/// The bytes of a chunk file, decompressed when it holds a compressed chunk.
+fn open_chunk(path: &Path) -> std::io::Result<Box<dyn Read + Send>> {
+    let mut file = std::fs::File::open(path)?;
+    let mut magic = [0_u8; 4];
+    let mut have = 0;
+    while have < magic.len() {
+        let read = file.read(&mut magic[have..])?;
+        if read == 0 {
+            break;
+        }
+        have += read;
+    }
+    let head = std::io::Cursor::new(magic[..have].to_vec());
+    let whole = head.chain(file);
+    if have == magic.len() && magic == ZSTD_MAGIC {
+        return Ok(Box::new(zstd::stream::read::Decoder::new(whole)?));
+    }
+    Ok(Box::new(whole))
+}
+
 impl ChunkedReader {
     /// Bytes from the open chunk, opening the next when it is done: `None` when one was opened and there is more to ask, `Some(0)` at the end.
     fn read_file(&mut self, buffer: &mut [u8]) -> std::io::Result<Option<usize>> {
@@ -694,7 +747,7 @@ impl ChunkedReader {
         let Some(next) = self.remaining.pop() else {
             return Ok(Some(0));
         };
-        self.open = Some(std::fs::File::open(next)?);
+        self.open = Some(open_chunk(&next)?);
         Ok(None)
     }
 }
