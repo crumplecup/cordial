@@ -414,10 +414,14 @@ fn a_phase_says_how_much_processor_time_it_used_beside_how_long_it_took() {
     tracing::subscriber::with_default(subscriber, || {
         let status = cordial::LiveStatus::global();
         status.set_phase("Burning a core");
-        let started = std::time::Instant::now();
+        // Busy until the process has used the processor for it, and not for as long on the clock: a machine doing other things gives a thread
+        // less than all of its time, and the clock alone would end the loop having used little.
+        let (started, used) = (std::time::Instant::now(), cordial::cpu_ms_of_process().unwrap_or(0));
         let mut sum = 0_u64;
-        while started.elapsed() < std::time::Duration::from_millis(250) {
-            sum = sum.wrapping_add(std::hint::black_box(sum) ^ 0x9e37);
+        while cordial::cpu_ms_of_process().unwrap_or(0) < used + 200 && started.elapsed() < std::time::Duration::from_secs(20) {
+            for _ in 0..10_000 {
+                sum = sum.wrapping_add(std::hint::black_box(sum) ^ 0x9e37);
+            }
         }
         std::hint::black_box(sum);
         status.set_phase("Waiting");

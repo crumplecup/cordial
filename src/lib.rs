@@ -5,6 +5,7 @@
 mod amenable_dump_registry;
 mod base_state;
 mod cargo_meta;
+pub use process_memory::cpu_ms as cpu_ms_of_process;
 pub use cargo_meta::{MetadataKind, workspace_metadata, workspace_metadata_using};
 #[cfg(feature = "rustdoc")]
 mod cargo_rustdoc;
