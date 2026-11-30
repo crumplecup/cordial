@@ -67,9 +67,11 @@ pub(in crate::loader::database) struct FlipSession {
     pub(super) run: Option<FlipRun>,
 }
 
-/// When a flip shows the memos it could not have reached valid without running a query (see `certify_unchanged`): `RESTORED` (the default)
-/// for a run that restored a saved state, `ALWAYS`, or `NEVER`. A run that restored nothing has no saved verification to spare, and a
-/// pass over it cost 31 s of cordial's own cold run and saved none.
+/// When the memos that could not have been reached are shown valid without running a query (see `certify_unchanged`): `RESTORED` (the
+/// default) in the pass after a restore and in no pass of a flip, `ALWAYS` in every pass, or `NEVER`. The passes of a flip cost 31 s of
+/// cordial's own cold run and 19.6 s of its incremental one, and the verification they spared (3 million memos in the leaves) did not
+/// shorten the time of the leaves at all: a memo verified costs less than a memo examined to be certified, and what a flip costs is the
+/// queries it makes run again, not the memos it finds valid.
 static CERTIFY_FLIPS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(RESTORED);
 const RESTORED: u8 = 0;
 const ALWAYS: u8 = 1;
@@ -352,7 +354,7 @@ impl SourceDatabase {
         let wanted = match CERTIFY_FLIPS.load(std::sync::atomic::Ordering::Relaxed) {
             ALWAYS => true,
             NEVER => false,
-            _ => self.restored,
+            _ => step == "restore" && self.restored,
         };
         if !wanted {
             return;
@@ -371,6 +373,14 @@ impl SourceDatabase {
             certify_micros = certified.micros,
             "the memos a flip could not have reached were shown valid without running a query"
         );
+        for (query, memos) in &certified.certified_for {
+            tracing::info!(
+                target: "cordial::certify_certified",
+                label = %format!("{step} {query}"),
+                memos = *memos,
+                "memos of a query a pass showed valid and marked"
+            );
+        }
         for (left, memos) in &certified.left_for {
             tracing::info!(
                 target: "cordial::certify_left",

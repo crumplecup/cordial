@@ -53,6 +53,8 @@ pub struct CertifyReport {
     /// Which queries were left, and what they were left for: the kind of dependency that could not be shown unchanged, with how many
     /// memos of that query it kept. The most first.
     pub left_for: Vec<(String, u64)>,
+    /// Which queries were shown valid and marked, with how many memos of each: the most first. What a pass spends its time on.
+    pub certified_for: Vec<(String, u64)>,
 }
 
 thread_local! {
@@ -147,6 +149,8 @@ struct Pass<'z> {
     report: CertifyReport,
     /// Which queries were left for what, counted by ingredient index and kind of blocker, named when the report is made.
     left_for: FxHashMap<(crate::zalsa::IngredientIndex, Blocker), u64>,
+    /// How many memos of each query were shown valid and marked.
+    certified_for: FxHashMap<crate::zalsa::IngredientIndex, u64>,
 }
 
 /// Show every memo that can be shown valid without running anything, and mark it verified in the current revision.
@@ -180,6 +184,7 @@ pub(crate) unsafe fn certify(zalsa: &Zalsa, db: RawDatabase<'_>) -> CertifyRepor
             depth: 0,
             report: CertifyReport::default(),
             left_for: FxHashMap::default(),
+            certified_for: FxHashMap::default(),
         };
         for index in functions {
             let ingredient = zalsa.lookup_ingredient(index);
@@ -269,6 +274,7 @@ impl Pass<'_> {
         }
         view.mark(self.zalsa, key);
         self.report.certified += 1;
+        *self.certified_for.entry(key.ingredient_index()).or_default() += 1;
         self.standing.insert(key, Standing::Valid(view.changed_at));
         Some(view.changed_at)
     }
@@ -316,6 +322,14 @@ impl Pass<'_> {
         named.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         named.truncate(NAMED);
         self.report.left_for = named;
+        let mut marked: Vec<(String, u64)> = self
+            .certified_for
+            .iter()
+            .map(|(query, count)| (name_of(*query).to_owned(), *count))
+            .collect();
+        marked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        marked.truncate(NAMED);
+        self.report.certified_for = marked;
     }
 
     /// What kind of thing the dependencies on the ingredient at `index` are.
