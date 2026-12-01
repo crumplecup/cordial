@@ -3,6 +3,17 @@
 Supersedes the status sections of `contexts-as-flips-handoff.md` (2026-11-25). Read `contexts-as-flips.md` for the plan and
 `CLAUDE.md` for the rules. This file is what a new agent needs to pick up the unfinished work without repeating this session.
 
+## Update (2026-12-01, later): the blockers that are left, each as its smallest case
+
+`tests/known_blockers.rs` (not committed: each test fails now, for the reason it states, and goes in when it passes) has two. Both count executions by region of the run, from the run's own metrics (`segment_executed.<region>_<query>.executions`).
+
+1. **An edit to one file, in a process that took up the saved state, lowers the item tree of every file of the crate** (5 over 4 files, 17 over 16, in the `warm` region). The previous map is recovered from the cells as modules (`seed_from_cells`, `take_seed`) and says which names changed, but the map is collected from nothing: the reuse of unchanged modules (`Built`, `changed_files`, which compares the address of each file's item tree) belongs to a map made in the same process, and comparing needs the tree, which lowers it. That is the world-sized cost of an edit in a restored run. It wants a persisted stamp of each file's tree (a hash of its value, a query that verifies without running when the file and the atoms it read are as they were), and a `Built` made from the cells and the stamps.
+2. **The flip out lowers the item tree of every file the context reached again** (`finish_flips` region). What was forgotten of the flipped state, so that it is not saved, is made again for the ordinary build. Keeping the ordinary values through the flip (saving them first) is the fix and is a change to what is saved.
+
+Where cold amenable spent its item trees, from its metrics (`segment_executed.*_file_item_tree_query`): the ordinary build 78,499, the contexts 46,010, the flip out 3,665, the leaves 8,961. The flip in dominates there, and most of those trees are of expansions (a `HirFileId` is a macro file too), which a flipped atom changes.
+
+Not reproduced: `impl_self_ty_with_diagnostics` made out of date by a `keyed` read (3,754 in cold amenable, and 3,750 of `impl_trait_with_diagnostics` after it). The log of that run had counters and not the keys; it wants a fixture where a feature adds an item that an impl's self type is named through.
+
 ## Update (2026-12-01): what a run after an edit still re-reads in the files it reaches, from unit tests and not from a measurement
 
 `tests/reached_files_after_an_edit.rs` runs the same edit over 12 and over 36 files that a context reaches and the edit does not, and reads what grew (executions by query, in a process that took up the saved state). Each shape below is a test.
