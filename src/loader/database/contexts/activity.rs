@@ -16,7 +16,7 @@ pub(super) struct Activity {
     /// The contexts each function is active in, in the order they were said.
     said: HashMap<NodeId, Vec<u32>>,
     /// The functions of a file that the ordinary build has too, once the file was scanned for them.
-    ordinary_in: HashMap<PathBuf, Vec<NodeId>>,
+    ordinary_in: HashMap<PathBuf, Vec<(NodeId, crate::SemanticItemId)>>,
     /// What each context said of the functions whose facts it changes, in the order they were said: written like the activity, for the same reason.
     facts: HashMap<NodeId, Vec<SemanticContextFunction>>,
     /// How many times a function was said to be active, and how many files were scanned for their functions.
@@ -42,7 +42,7 @@ impl Activity {
     }
 
     /// Keep the functions of `path` that the ordinary build has, as found by a scan of the file.
-    pub(super) fn keep(&mut self, path: &Path, nodes: Vec<NodeId>) {
+    pub(super) fn keep(&mut self, path: &Path, nodes: Vec<(NodeId, crate::SemanticItemId)>) {
         self.scans += 1;
         self.ordinary_in.insert(path.to_path_buf(), nodes);
     }
@@ -52,11 +52,16 @@ impl Activity {
         let Some(nodes) = self.ordinary_in.get(path) else {
             return 0;
         };
-        for node in nodes {
+        for (node, _) in nodes {
             self.said.entry(*node).or_default().push(index);
         }
         self.pushes += nodes.len() as u64;
         nodes.len()
+    }
+
+    /// The functions of `path` that the ordinary build has, each by the identity its facts give it and by its node: what a call into the file is resolved to.
+    pub(super) fn definitions_in(&self, path: &Path) -> impl Iterator<Item = (crate::SemanticItemId, NodeId)> + '_ {
+        self.ordinary_in.get(path).into_iter().flatten().map(|(node, definition)| (*definition, *node))
     }
 
     /// Write what was said to the graph, adding to what a node has, and say what it took.

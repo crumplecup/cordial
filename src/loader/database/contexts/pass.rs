@@ -706,12 +706,14 @@ impl SourceDatabase {
                             let Some(node) = files.nodes.get(path, function.syntax().text_range()) else {
                                 continue;
                             };
-                            if crate::IrView::semantic_function(graph, node)?.is_some() {
-                                ordinary.push(node);
+                            if let Some(facts) = crate::IrView::semantic_function(graph, node)? {
+                                ordinary.push((node, *facts.definition()));
                             }
                         }
                         activity.keep(path, ordinary);
                     }
+                    // A call into the file from a function of a file the context reads is to a function the ordinary build has, whose definition the file gives and the context does not read.
+                    definitions.extend(activity.definitions_in(path));
                     let said = activity.push_file(path, index);
                     functions += said;
                     skipped_functions += said;
