@@ -1246,6 +1246,12 @@ pub struct MemoLayer {
     stale: Vec<(IngredientIndex, Vec<Id>)>,
 }
 
+impl std::fmt::Debug for MemoLayer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("MemoLayer").field("memos", &self.len()).finish()
+    }
+}
+
 impl MemoLayer {
     /// How many memos the layer holds.
     #[doc(hidden)]

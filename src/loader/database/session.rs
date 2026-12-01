@@ -41,6 +41,7 @@ impl SourceDatabase {
             persisted_at_save: salsa::persisted_executions(),
             kept_from_the_flips: 0,
             files_reached_by_the_flips: std::sync::atomic::AtomicU64::new(0),
+            flip_layer: std::sync::Mutex::new(None),
             spill: None,
             restored: false,
             resume_contexts: None,

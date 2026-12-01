@@ -338,7 +338,7 @@ fn the_context_pass_and_the_leaf_pass_are_one_flipped_session() -> Result<()> {
     let said = regions_of(SemanticContextKey::enabling(["test"]), &borrowed)?;
     let finishes: Vec<&str> =
         said.iter().map(|said| said.label.as_str()).filter(|label| label.ends_with("/finish_flips")).collect();
-    // The cfg is put back, what the flips changed forgotten and the maps settled once, when the last flip is done:
+    // The cfg is put back, what the flips replaced put back as it was and the maps settled once, when the last flip is done:
     // the flipped state the context pass leaves is the one the leaf pass starts from, and written over it.
     assert_eq!(finishes.len(), 1, "one finish for the whole flipped session: {finishes:?}");
     let leaf_flips = said.iter().filter(|said| said.label.ends_with("leaf/enter/flip_write")).count();
@@ -380,7 +380,7 @@ fn a_run_of_a_context_says_what_each_region_cost_and_each_stage_wrote_started_wa
         "projection/finish_flips",
         "projection/finish_flips/restore",
         "projection/finish_flips/forget_flipped",
-        "projection/finish_flips/forget_changed",
+        "projection/finish_flips/swap_back",
         "projection/finish_flips/settle_flipped",
         "projection/finish_flips/settle_flipped/settle",
         "projection/finish_flips/settle_flipped/settle/maps",

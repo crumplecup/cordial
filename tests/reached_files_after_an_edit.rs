@@ -232,3 +232,51 @@ fn what_only_the_context_makes_and_is_saved_is_not_made_again_by_the_run_after_i
     }
     Ok(())
 }
+
+/// What each region of the warm run executed of the queries named, as the run's metrics say it: the values after the run less the values after the cold one.
+fn executed_by_region(files: usize, shape: Shape, queries: &[&str]) -> Result<std::collections::BTreeMap<String, u64>> {
+    cordial::init_tracing();
+    let root = workspace(files, shape, "#[cfg_attr(not(kani), tracing::instrument)]")?;
+    let state = tempfile::tempdir().into_diagnostic()?;
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
+    let options = SemanticCargoOptions::default()
+        .with_cfg_contexts(vec![SemanticContextKey::enabling(["kani"])])
+        .with_cfg_planning(CfgPlanning::Explicit);
+    let mut paths: Vec<PathBuf> = vec![root.path().join("src/lib.rs")];
+    paths.extend((0..files).map(|file| root.path().join(format!("src/m{file}.rs"))));
+    let run = || -> Result<()> {
+        SourceDatabase::load_saved(root.path(), &options, Some(saved.clone()))
+            .into_diagnostic()?
+            .project(&CrateTarget::new("host", root.path()), &paths)
+            .into_diagnostic()
+            .map(|_| ())
+    };
+    run()?;
+    let store = cordial::StoreLayout::from_root(root.path().join("store"), "specimen".to_owned());
+    cordial::write_run_metrics(&store).into_diagnostic()?;
+    let cold = cordial::read_run_metrics(&store).values().clone();
+    let mut text = std::fs::read_to_string(root.path().join("src/m0.rs")).into_diagnostic()?;
+    text.push_str("\npub const EDIT: u32 = 1;\n");
+    std::fs::write(root.path().join("src/m0.rs"), text).into_diagnostic()?;
+    run()?;
+    cordial::write_run_metrics(&store).into_diagnostic()?;
+    let warm = cordial::read_run_metrics(&store).values().clone();
+    Ok(warm
+        .iter()
+        .filter(|(name, _)| name.starts_with("segment_executed.") && name.ends_with(".executions") && queries.iter().any(|query| name.contains(query)))
+        .map(|(name, count)| (name.clone(), count.saturating_sub(cold.get(name).copied().unwrap_or(0))))
+        .filter(|(_, count)| *count > 0)
+        .collect())
+}
+
+/// Putting the ordinary cfg back puts back the ordinary state's memos as they were, and does not lower again the item tree of each file the context reached: 4 files, and the
+/// flip out ran every one of their trees again.
+#[test]
+fn putting_the_ordinary_cfg_back_lowers_no_item_tree_again() -> Result<()> {
+    let by_region = executed_by_region(4, Shape::default(), &["file_item_tree_query"])?;
+    let lowered_when_it_flips_out: u64 = by_region.iter().filter(|(name, _)| name.contains("finish_flips")).map(|(_, count)| *count).sum();
+    let lowered_when_it_flips_in: u64 = by_region.iter().filter(|(name, _)| name.contains("projection_contexts_")).map(|(_, count)| *count).sum();
+    assert!(lowered_when_it_flips_in >= 4, "not vacuous: the flip in lowers the trees of the files it reaches: {by_region:?}");
+    assert_eq!(lowered_when_it_flips_out, 0, "the flip out lowers item trees again: {by_region:?}");
+    Ok(())
+}

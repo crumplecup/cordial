@@ -161,6 +161,8 @@ pub struct SourceDatabase {
     kept_from_the_flips: u64,
     // How many files the flips read (or were given the reading of): what verifying the state after them costs, for each of them.
     files_reached_by_the_flips: std::sync::atomic::AtomicU64,
+    // What the last pass of flips changed, as the memos it replaced and made, to be swapped back in when its flips are made again (see `finish_flips`).
+    flip_layer: std::sync::Mutex<Option<salsa::MemoLayer>>,
     // The file spilled values are in, once a run has spilled any.
     spill: Option<spill::Spilling>,
     // Whether the database was restored from a saved state.

@@ -304,6 +304,8 @@ impl SourceDatabase {
     pub(super) fn begin_flips(&mut self, cfgs: &LocalCfgs) -> Option<FlipRun> {
         let _begin = crate::Segment::begin("begin_flips");
         self.say_the_crates("ordinary", None);
+        // What the flips replace is kept as it was, so that the ordinary state is put back and not made again.
+        salsa::Database::record_memo_layer(&mut self.db);
         Some(FlipRun {
             start: self.revision(),
             ordinary: self.ordinary_state(cfgs),
@@ -407,7 +409,7 @@ impl SourceDatabase {
         self.restore_cfgs(cfgs);
         let only: Vec<salsa::Id> = run.only.into_iter().collect();
         self.forget_flipped(&only);
-        self.forget_changed_since(run.start);
+        self.swap_back_the_ordinary_state(run.start);
         self.settle_flipped_crates(cfgs);
         self.certify_unchanged("ordinary_back", "");
         self.say_the_crates("restored", None);
@@ -440,23 +442,24 @@ impl SourceDatabase {
             .join(" ")
     }
 
-    /// Forget what a flipped context changed: the value of a query that is not what it was before the flip is
-    /// the flipped state's, and is not verified or saved. A value that did not change is valid with the ordinary
-    /// cfg back and stays. What made tracked structs stays too, as it runs again as any query does.
+    /// Put back what the flips replaced, as it was: the ordinary state's memos go in their slots with their own headers, and what the flips had there (and what they made
+    /// that read what they changed) is kept as a layer. The atoms' queries run again and find the values they had, and what read them stays valid as it was.
     #[instrument(level = "debug", skip(self))]
-    pub(super) fn forget_changed_since(&mut self, revision: salsa::Revision) {
-        let _forget = crate::Segment::begin("forget_changed");
+    pub(super) fn swap_back_the_ordinary_state(&mut self, revision: salsa::Revision) {
+        let _swap = crate::Segment::begin("swap_back");
         let started = std::time::Instant::now();
         let before = self.revision();
-        let forgotten = salsa::Database::forget_memos_changed_after(&mut self.db, revision);
+        let layer = salsa::Database::end_memo_layer(&mut self.db);
+        let held = layer.len();
+        *self.flip_layer.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(layer);
         tracing::info!(
             target: "cordial::eviction",
-            forgotten,
+            held,
+            since = ?revision,
             revision_before = ?before,
             revision_after = ?self.revision(),
-            top = %Self::forgotten_top(),
             micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
-            "what a flipped context changed is forgotten"
+            "what the flips replaced is put back, and what they held is kept as a layer"
         );
     }
 
