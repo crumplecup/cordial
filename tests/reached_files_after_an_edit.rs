@@ -8,8 +8,8 @@ use cordial::{CfgPlanning, CrateTarget, SemanticCargoOptions, SemanticContextKey
 use miette::{IntoDiagnostic, Result};
 use std::path::PathBuf;
 
-/// A crate of `files` files, each with a function that `kani` makes not instrumented, one that calls it, and a type that `kani` makes not derive anything.
-fn workspace(files: usize, derived: bool, attribute: &str) -> Result<tempfile::TempDir> {
+/// A crate of `files` files, each with a function that `kani` makes not instrumented, one that calls it, and a type that `kani` makes not derive anything (nothing asks for what it derives).
+fn workspace(files: usize, derived: bool, asks: bool, attribute: &str) -> Result<tempfile::TempDir> {
     let root = tempfile::tempdir().into_diagnostic()?;
     let write = |path: &str, text: &str| -> Result<()> {
         let path = root.path().join(path);
@@ -18,6 +18,10 @@ fn workspace(files: usize, derived: bool, attribute: &str) -> Result<tempfile::T
     };
     write("Cargo.toml", "[package]\nname='host'\nversion='0.1.0'\nedition='2024'\n[workspace]\n")?;
     let mut library = String::from("#[cfg(kani)]\npub fn harness() {}\n");
+    // A crate with a trait impl that no context touches, as a crate of any size has: the derives are not its only ones.
+    if derived {
+        library.push_str("pub struct Plain;\nimpl Clone for Plain { fn clone(&self) -> Self { Plain } }\n");
+    }
     for file in 0..files {
         library.push_str(&format!("pub mod m{file};\n"));
         write(
@@ -25,7 +29,7 @@ fn workspace(files: usize, derived: bool, attribute: &str) -> Result<tempfile::T
             &format!(
                 "{attribute}\npub fn f{file}() -> u32 {{ g{file}() }}\n{attribute}\npub fn g{file}() -> u32 {{ {file} }}\n\
                  {}",
-                if derived { format!("#[cfg_attr(not(kani), derive(Clone, Debug, PartialEq))]\npub struct S{file}(pub u32);\npub fn copies{file}(s: &S{file}) -> bool {{ s == s }}\n") } else { String::new() }
+                if derived { format!("#[cfg_attr(not(kani), derive(Clone, Debug, PartialEq))]\npub struct S{file}(pub u32);\n{}", if asks { format!("pub fn copies{file}(s: &S{file}) -> bool {{ s == s }}\n") } else { String::new() }) } else { String::new() }
             ),
         )?;
     }
@@ -34,9 +38,9 @@ fn workspace(files: usize, derived: bool, attribute: &str) -> Result<tempfile::T
 }
 
 /// What the context ran in a run after an edit of `src/m0.rs`, over `files` files: the queries it executed, and the files it read.
-fn ran_after_an_edit(files: usize, derived: bool) -> Result<(u64, u64, u64, std::collections::BTreeMap<String, u64>)> {
+fn ran_after_an_edit(files: usize, derived: bool, asks: bool) -> Result<(u64, u64, u64, std::collections::BTreeMap<String, u64>)> {
     cordial::init_tracing();
-    let root = workspace(files, derived, "#[cfg_attr(not(kani), tracing::instrument)]")?;
+    let root = workspace(files, derived, asks, "#[cfg_attr(not(kani), tracing::instrument)]")?;
     let state = tempfile::tempdir().into_diagnostic()?;
     let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     let options = SemanticCargoOptions::default()
@@ -85,9 +89,9 @@ fn ran_after_an_edit(files: usize, derived: bool) -> Result<(u64, u64, u64, std:
 type Growth = (u64, u64, Vec<(i64, String)>);
 
 /// What a run after an edit to one file executes more of over 36 files than over 12, for a crate of the shape.
-fn growth(derived: bool) -> Result<Growth> {
-    let (small, _, _, small_ran) = ran_after_an_edit(12, derived)?;
-    let (large, _, _, large_ran) = ran_after_an_edit(36, derived)?;
+fn growth(derived: bool, asks: bool) -> Result<Growth> {
+    let (small, _, _, small_ran) = ran_after_an_edit(12, derived, asks)?;
+    let (large, _, _, large_ran) = ran_after_an_edit(36, derived, asks)?;
     let mut grew: Vec<(i64, String)> = large_ran.iter().map(|(name, count)| (*count as i64 - small_ran.get(name).copied().unwrap_or(0) as i64, name.clone())).filter(|(by, _)| *by > 0).collect();
     grew.sort_by_key(|(by, _)| std::cmp::Reverse(*by));
     tracing::info!(target: "cordial::specimen", derived, small, large, grew = ?grew.iter().take(12).collect::<Vec<_>>(), "what the context ran over 12 files and over 36, and which queries ran more");
@@ -98,9 +102,38 @@ fn growth(derived: bool) -> Result<Growth> {
 /// bodies or the inference of a function that the edit did not reach.
 #[test]
 fn an_attribute_that_nothing_calls_makes_a_context_run_nothing_again_in_files_the_edit_did_not_reach() -> Result<()> {
-    let (small, large, grew) = growth(false)?;
+    let (small, large, grew) = growth(false, false)?;
     // What runs again for each file that has the attribute is what reads the atom: its item tree, the flags of its attributes and the declarations of its module. Not the
     // signature, the predicates, the environment, the body and the inference of each function in it, which was 26 queries for each file.
     assert!(large <= small + (36 - 12) * 8, "the queries the context executes grow by more than the readers of the atom for each file the edit cannot reach: {small} over 12 files, {large} over 36: {grew:?}");
+    Ok(())
+}
+
+/// `#[cfg_attr(not(kani), derive(Clone, Debug, PartialEq))]` on a type that nothing asks for the impls of: the derive is removed by the context, and the functions beside the type
+/// in its file read nothing of what it derived.
+#[test]
+fn a_derive_that_nothing_asks_for_makes_a_context_run_nothing_again_in_the_functions_beside_it() -> Result<()> {
+    let (small, large, grew) = growth(true, false)?;
+    // What names a macro in an attribute is resolved from the scope that holds the item and not from inside it: from inside a function it is the function's signature and the
+    // scopes of its expressions that run, for every function in every file the context reaches.
+    for query in ["FunctionSignature", "ExprScopes", "StructSignature"] {
+        let more: i64 = grew.iter().filter(|(_, name)| name.starts_with(query)).map(|(by, _)| *by).sum();
+        assert_eq!(more, 0, "{query} runs again for items nothing asks about: {grew:?}");
+    }
+    assert!(large <= small + (36 - 12) * 8, "the queries the context executes grow by more than the readers of the atom for each file the edit cannot reach: {small} over 12 files, {large} over 36: {grew:?}");
+    Ok(())
+}
+
+/// The same derive, with a function that compares two values of the type, in a process that took up the saved state: what asks for the impls of the crate runs again when
+/// its impls changed, for the keys that changed and not for every key of the crate. Before the impls of the cells of a restored state were taken up, the process had none
+/// before them to say what changed against, said every key had, and the facts and the inference of every function that asked anything of the crate's impls ran again: 144 and 96
+/// more of them over 24 more files, and now what is left is the function that compares, once in the ordinary build and once in the context (48 and 48).
+#[test]
+fn a_restored_run_says_which_impls_changed_and_not_that_all_of_them_did() -> Result<()> {
+    let (_, _, grew) = growth(true, true)?;
+    let more = |query: &str| grew.iter().find(|(_, name)| name.starts_with(query)).map_or(0, |(by, _)| *by);
+    let files_more = 36 - 12;
+    assert!(more("direct_facts") <= files_more * 2, "the facts of functions that ask nothing of the impls run again for each file: {grew:?}");
+    assert!(more("InferenceResult") <= files_more * 2, "the inference of functions that ask nothing of the impls runs again for each file: {grew:?}");
     Ok(())
 }

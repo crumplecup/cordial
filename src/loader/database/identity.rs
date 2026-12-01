@@ -132,7 +132,11 @@ pub(crate) fn macro_resolution(
 ) -> AttributePathIdentity {
     // In inactive code the nearest scope may be an outer module. Its prelude is not evidence
     // of what a macro in the inactive module resolves to (a local macro may shadow it there).
-    let Some(around) = sema.scope(scope) else {
+    // An attribute on an item is written in the scope that holds the item, and not in the item's own: asking for the item's own makes the signature and the expression scopes
+    // of a function run, for a path that names a macro in the module around it.
+    let holder = scope.ancestors().find(|node| ast::Item::can_cast(node.kind())).and_then(|item| item.parent());
+    let resolved_from = holder.as_ref().unwrap_or(scope);
+    let Some(around) = sema.scope(resolved_from) else {
         say_instrument_unresolved(sema, scope, path, "the file has no scope in any crate's module tree", None);
         return AttributePathIdentity::NotInScope;
     };
@@ -175,7 +179,7 @@ pub(crate) fn macro_resolution(
         "resolving a macro path from a module"
     );
     let Some(definition) = sema
-        .resolve_mod_path(scope, &ModPath::from_segments(kind, segments))
+        .resolve_mod_path(resolved_from, &ModPath::from_segments(kind, segments))
         .and_then(|mut items| {
             items.find_map(|item| match item {
                 ItemInNs::Macros(definition) => Some(definition),
