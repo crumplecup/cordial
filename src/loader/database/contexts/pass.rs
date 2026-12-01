@@ -713,7 +713,7 @@ impl SourceDatabase {
                         if let Some((facts, called)) = &function.kept {
                             kept += 1;
                             calls.extend(called.iter().map(|target| (function.node, *target)));
-                            push_facts(graph, function.node, SemanticContextFunction::new(context.clone(), facts.clone()))?;
+                            activity.push_facts(function.node, SemanticContextFunction::new(context.clone(), facts.clone()));
                         }
                     }
                     continue;
@@ -817,13 +817,7 @@ impl SourceDatabase {
                         }
                     }
                     reading.push(FunctionReading { node, id, new, kept: Some((facts.clone(), called)) });
-                    time.of(Reading::Graph, || {
-                        push_facts(
-                            graph,
-                            node,
-                            SemanticContextFunction::new(context.clone(), facts),
-                        )
-                    })?;
+                    activity.push_facts(node, SemanticContextFunction::new(context.clone(), facts));
                 }
                 if let Some(reaching) = reaching {
                     results.keep(path, reaching, reading);
@@ -990,18 +984,3 @@ fn push_attributes(
     )
 }
 
-/// Add one context's facts to those already recorded on `node`.
-#[instrument(level = "trace", skip(graph, entry, node), err(level = "warn"))]
-fn push_facts(
-    graph: &mut CrateIr,
-    node: NodeId,
-    entry: SemanticContextFunction,
-) -> CordialResult<()> {
-    let mut entries = crate::IrView::semantic_context_functions(graph, node)?;
-    entries.push(entry);
-    graph.set_attr(
-        node,
-        crate::ATTR_SEMANTIC_CONTEXT_FUNCTIONS,
-        serde_json::to_value(entries)?,
-    )
-}

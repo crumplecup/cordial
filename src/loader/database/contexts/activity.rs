@@ -6,7 +6,7 @@
 //! The same goes for which functions a file has that the ordinary build has too: it is a fact of the file and not of the context, so a file
 //! a context cannot change is scanned for them once, and each later context takes the list.
 
-use crate::{CordialResult, CrateIr, NodeId};
+use crate::{CordialResult, CrateIr, NodeId, SemanticContextFunction};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -17,6 +17,8 @@ pub(super) struct Activity {
     said: HashMap<NodeId, Vec<u32>>,
     /// The functions of a file that the ordinary build has too, once the file was scanned for them.
     ordinary_in: HashMap<PathBuf, Vec<NodeId>>,
+    /// What each context said of the functions whose facts it changes, in the order they were said: written like the activity, for the same reason.
+    facts: HashMap<NodeId, Vec<SemanticContextFunction>>,
     /// How many times a function was said to be active, and how many files were scanned for their functions.
     pushes: u64,
     scans: u64,
@@ -27,6 +29,11 @@ impl Activity {
     pub(super) fn push(&mut self, node: NodeId, index: u32) {
         self.said.entry(node).or_default().push(index);
         self.pushes += 1;
+    }
+
+    /// Say what a context makes of the facts of `node`.
+    pub(super) fn push_facts(&mut self, node: NodeId, entry: SemanticContextFunction) {
+        self.facts.entry(node).or_default().push(entry);
     }
 
     /// Whether the functions of `path` that the ordinary build has are known.
@@ -65,8 +72,16 @@ impl Activity {
             active.extend(indexes);
             graph.set_attr(node, crate::ATTR_SEMANTIC_ACTIVITY, serde_json::to_value(active)?)?;
         }
+        let facts = std::mem::take(&mut self.facts);
+        let with_facts = facts.len() as u64;
+        for (node, said) in facts {
+            let mut entries = crate::IrView::semantic_context_functions(graph, node)?;
+            entries.extend(said);
+            graph.set_attr(node, crate::ATTR_SEMANTIC_CONTEXT_FUNCTIONS, serde_json::to_value(entries)?)?;
+        }
         tracing::info!(
             target: "cordial::semantic::activity",
+            with_facts,
             written = nodes,
             said = std::mem::take(&mut self.pushes),
             scans = self.scans,
