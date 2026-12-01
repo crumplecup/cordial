@@ -2285,8 +2285,12 @@ fn spilled_maps_reenter_without_collection_and_keep_module_identity() {
         assert_eq!(projections.get("local_def_map"), Some(&1));
         assert_eq!(executions.0.load(Ordering::SeqCst), 1);
         for round in 0..2 {
-            // The projections of a map are persisted, so what is regenerable and not persisted may be none: what is spilled is the persisted values.
-            fixture.db.drop_regenerable_values();
+            // What a map made and is not saved is dropped and made again when it is read. After the first round the
+            // projections of the map are saved too, so what reentry reads back is what was saved and none is regenerable.
+            let dropped = fixture.db.drop_regenerable_values();
+            if round == 0 {
+                assert!(dropped > 0, "what is regenerable is dropped before the spill");
+            }
             let report = fixture.db.spill_persisted();
             if round == 0 {
                 let owner = report
@@ -2366,26 +2370,36 @@ fn retiring_one_crate_preserves_dependency_maps_and_reenters_without_collection(
                     external_items(&fixture.db, krate);
                     ra_ap_hir_def::lang_item::lang_items(&fixture.db, krate);
                 }
+                assert_eq!(fixture.modules(), modules, "the restored map has the modules the saved one had");
                 // Persisted payloads restore as encoded bytes. Warm both sides so the
                 // retirement check below compares decoded resident values.
                 for &module in modules.iter().chain(&dependency_modules) {
                     native_module_payload(&fixture.db, module);
                 }
             }
+            // The maps a crate holds decoded, by name: what a read warmed and no more.
             let held_maps = |db: &mut RootDatabase, krate: Crate| {
-                let mut held = 0;
+                let mut held = std::collections::BTreeSet::new();
                 db.values_in_memory_for_inputs(
                     &[krate.as_id()],
                     false,
                     true,
                     &["crate_local_def_map", "external_def_map", "local_def_map"],
-                    &mut |_, count| held += count,
+                    &mut |name, count| {
+                        if count > 0 {
+                            held.insert(name);
+                        }
+                    },
                 );
                 held
             };
-            // Restored lang_items decodes its saved value without reading the owner or the local
-            // projection, which are persisted. Cold reads warm all three maps; restored reads warm one.
-            let shared_held = if restored { 1 } else { 3 };
+            // Cold reads warm all three maps. A restored run reads lang_items from its saved value and
+            // decodes the one projection that the read goes through, not the owner and not the local projection.
+            let shared_held: std::collections::BTreeSet<&str> = if restored {
+                ["external_def_map"].into()
+            } else {
+                ["crate_local_def_map", "external_def_map", "local_def_map"].into()
+            };
             assert_eq!(held_maps(&mut fixture.db, fixture.krate), shared_held);
             assert_eq!(held_maps(&mut fixture.db, dependency), shared_held);
             assert_eq!(executions.0.load(Ordering::SeqCst), 2);
@@ -2401,7 +2415,7 @@ fn retiring_one_crate_preserves_dependency_maps_and_reenters_without_collection(
                     .values_in_memory_for_inputs(&inputs, true, false, &[], &mut |_, _| {});
                 let report = fixture.db.spill_persisted_for_inputs(&inputs);
                 assert!(report.written + report.dropped_again > 0);
-                assert_eq!(held_maps(&mut fixture.db, fixture.krate), 0);
+                assert!(held_maps(&mut fixture.db, fixture.krate).is_empty());
                 assert_eq!(held_maps(&mut fixture.db, dependency), shared_held);
                 for (expected, modules) in [(0, &modules), (1, &dependency_modules)] {
                     for module in modules {
