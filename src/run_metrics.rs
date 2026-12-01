@@ -81,6 +81,48 @@ pub struct RunMetrics {
     /// Text that cannot be added up, the last of each.
     #[serde(default)]
     notes: BTreeMap<String, String>,
+    /// What each cfg context cost and did, one row for each, in the order they were analysed. Not counted by name, so that no limit on how many names a run
+    /// keeps (and no other event's names) can leave a context out.
+    #[serde(default)]
+    contexts: Vec<ContextRow>,
+}
+
+/// What one cfg context cost and did.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, derive_getters::Getters)]
+pub struct ContextRow {
+    /// Its place in the order they were analysed, from 1.
+    pub(crate) index: u64,
+    /// The context, as its atoms are written.
+    pub(crate) context: String,
+    /// How many files it reaches by an atom it changes, how many are read whatever a context changes, how many files there are, and whether it reads every file.
+    pub(crate) reached_files: u64,
+    pub(crate) files_read_always: u64,
+    pub(crate) files: u64,
+    pub(crate) everything: bool,
+    /// Of the files it reaches, how many it read, and how many it was given a reading of by an earlier context; how many different readings of files are kept after it.
+    pub(crate) files_read: u64,
+    pub(crate) files_given: u64,
+    pub(crate) readings_kept: u64,
+    /// Of the files whose observability it needed, how many it read and how many were in the inventory already.
+    pub(crate) observability_read: u64,
+    pub(crate) observability_given: u64,
+    /// What it ran, found out of date and verified, in queries, memos and edges.
+    pub(crate) executed: u64,
+    pub(crate) stale_memos: u64,
+    pub(crate) verified_memos: u64,
+    pub(crate) verified_edges: u64,
+    /// Where its time went, in milliseconds.
+    pub(crate) entered_ms: u64,
+    pub(crate) harvested_ms: u64,
+    pub(crate) observability_ms: u64,
+    pub(crate) finished_ms: u64,
+}
+
+/// Say what one context cost and did.
+pub fn record_context(row: ContextRow) {
+    if let Ok(mut current) = CURRENT.lock() {
+        current.contexts.push(row);
+    }
 }
 
 static CURRENT: LazyLock<Mutex<RunMetrics>> = LazyLock::new(|| Mutex::new(RunMetrics::default()));

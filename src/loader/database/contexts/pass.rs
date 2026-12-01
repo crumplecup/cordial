@@ -307,6 +307,8 @@ impl SourceDatabase {
             let executed_before = crate::LiveStatus::global().executed();
             let verified_before = salsa::deep_verifications();
             let stale_before: u64 = salsa::stale_by_cause().values().sum();
+            let (read_before, given_before) = (results.read, results.reused);
+            let (observed_before, observed_given_before) = (results.observed_new, results.observed_given);
             self.reporter.say(format!(
                 "Analysing cfg context {} ({} queued): {context}",
                 analysed.len() + 1,
@@ -433,6 +435,27 @@ impl SourceDatabase {
                 let text = context.to_string();
                 format!("{:03} {}", analysed.len(), text.chars().take(70).collect::<String>())
             };
+            crate::run_metrics::record_context(crate::run_metrics::ContextRow {
+                index: analysed.len() as u64,
+                context: context.to_string(),
+                reached_files: relevance.held_files() as u64,
+                files_read_always: relevance.files_read_always(),
+                files: relevance.files(),
+                everything: relevance.reads_everything(),
+                files_read: results.read - read_before,
+                files_given: results.reused - given_before,
+                readings_kept: results.kept_readings(),
+                observability_read: results.observed_new - observed_before,
+                observability_given: results.observed_given - observed_given_before,
+                executed: crate::LiveStatus::global().executed().saturating_sub(executed_before),
+                stale_memos: salsa::stale_by_cause().values().sum::<u64>().saturating_sub(stale_before),
+                verified_memos: verified_now.0.saturating_sub(verified_before.0),
+                verified_edges: verified_now.1.saturating_sub(verified_before.1),
+                entered_ms: entered.as_millis() as u64,
+                harvested_ms: harvested.as_millis() as u64,
+                observability_ms: merged.as_millis() as u64,
+                finished_ms: finished.as_millis() as u64,
+            });
             tracing::info!(
                 target: "cordial::context_cost",
                 what = %name,

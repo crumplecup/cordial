@@ -248,6 +248,8 @@ pub(super) struct Relevance {
     known: BTreeSet<FileId>,
     /// How many files hold a gate on an atom the context changes.
     held: usize,
+    /// How many files the index lists.
+    listed: u64,
 }
 
 impl Relevance {
@@ -269,6 +271,7 @@ impl Relevance {
         }
         relevance.known = index.known.clone();
         relevance.held = relevance.reached.len();
+        relevance.listed = index.listed as u64;
         tracing::info!(
             target: "cordial::semantic::relevance",
             %context,
@@ -280,6 +283,15 @@ impl Relevance {
             "what a context can change what is read of"
         );
         relevance
+    }
+
+    /// How many files are read whatever a context changes, and how many files the index lists.
+    pub(super) fn files_read_always(&self) -> u64 {
+        self.always.len() as u64
+    }
+
+    pub(super) fn files(&self) -> u64 {
+        self.listed
     }
 
     /// How many files the context reaches by an atom it changes.

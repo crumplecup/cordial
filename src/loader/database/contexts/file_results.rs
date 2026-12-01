@@ -37,6 +37,9 @@ pub(super) struct FileResults {
     kept: HashMap<(PathBuf, SemanticContextKey), Arc<Vec<FunctionReading>>>,
     /// The files whose observability is in the inventory already, by what of a context reaches each.
     observed: std::collections::HashSet<(PathBuf, SemanticContextKey)>,
+    /// How many files' observability was merged, and how many were in the inventory already.
+    pub(super) observed_new: u64,
+    pub(super) observed_given: u64,
     /// How many files were read, and how many were taken from an earlier reading.
     pub(super) read: u64,
     pub(super) reused: u64,
@@ -56,7 +59,18 @@ impl FileResults {
         if !REUSE.load(std::sync::atomic::Ordering::Relaxed) {
             return false;
         }
-        !self.observed.insert((path.to_path_buf(), reaching))
+        let given = !self.observed.insert((path.to_path_buf(), reaching));
+        if given {
+            self.observed_given += 1;
+        } else {
+            self.observed_new += 1;
+        }
+        given
+    }
+
+    /// How many different readings of files are kept.
+    pub(super) fn kept_readings(&self) -> u64 {
+        self.kept.len() as u64
     }
 
     /// Keep a reading.

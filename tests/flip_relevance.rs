@@ -275,8 +275,17 @@ fn run_overlapping(reusing: bool) -> Result<(BTreeMap<String, serde_json::Value>
     let graph = session.project(&CrateTarget::new("gated", project_dir.path()), &paths).into_diagnostic()?;
     cordial::write_run_metrics(&store).into_diagnostic()?;
     let after = cordial::read_run_metrics(&store);
-    let grew = |name: &str| after.values().get(name).copied().unwrap_or(0).saturating_sub(before.values().get(name).copied().unwrap_or(0));
-    Ok((said(&graph)?, grew("semantic.contexts.files_read"), grew("semantic.contexts.files_reused")))
+    // Each context says what it did, in a row of its own: not a sum, and not sampled.
+    let rows: Vec<_> = after.contexts().iter().skip(before.contexts().len()).cloned().collect();
+    assert_eq!(rows.len(), overlapping().cfg_contexts().len(), "a row for each context: {rows:?}");
+    assert!(rows.iter().enumerate().all(|(at, row)| *row.index() == at as u64 + 1), "in the order they were analysed: {rows:?}");
+    let (read, given): (u64, u64) = rows.iter().fold((0, 0), |sum, row| (sum.0 + row.files_read(), sum.1 + row.files_given()));
+    tracing::info!(target: "cordial::specimen", reusing, rows = ?rows.iter().map(|row| (row.context().as_str(), *row.reached_files(), *row.files_read(), *row.files_given(), *row.readings_kept(), *row.verified_memos(), *row.executed())).collect::<Vec<_>>(), "what each context did: (context, reached, read, given, kept, verified, executed)");
+    if reusing {
+        assert!(rows.iter().skip(1).any(|row| *row.files_given() > 0), "a later context is given a reading: {rows:?}");
+        assert!(rows.windows(2).all(|pair| pair[1].readings_kept() >= pair[0].readings_kept()), "the readings kept only grow: {rows:?}");
+    }
+    Ok((said(&graph)?, read, given))
 }
 
 #[test]
