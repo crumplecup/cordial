@@ -3512,3 +3512,132 @@ fn owner_classifier_capture_fixture() -> Result<(), Box<dyn std::error::Error>> 
     capture.finish(FinishReason::Normal)?;
     Ok(())
 }
+
+/// What a restored run reads after the maps it saved, as a reversible condition: the same fixture with something the checks below must see and with nothing.
+#[derive(Clone, Copy)]
+enum Afterwards {
+    /// A restored run asks for what `lang_items` asks.
+    NothingToSee,
+    /// A restored run also asks for the map's fingerprint, which reads the owner.
+    SomethingToCatch,
+}
+
+/// The maps a crate holds decoded, by name: what a read warmed and no more.
+fn held_map_names(db: &mut RootDatabase, krate: Crate) -> std::collections::BTreeSet<&'static str> {
+    let mut held = std::collections::BTreeSet::new();
+    db.values_in_memory_for_inputs(
+        &[krate.as_id()],
+        false,
+        true,
+        &["crate_local_def_map", "external_def_map", "local_def_map"],
+        &mut |name, count| {
+            if count > 0 {
+                held.insert(name);
+            }
+        },
+    );
+    held
+}
+
+fn maps_a_restored_run_holds(afterwards: Afterwards) -> std::collections::BTreeSet<&'static str> {
+    let _reset = ResetStore;
+    salsa::set_spill_store(Some(Arc::new(Store::default())));
+    let mut fixture = Fixture::new();
+    fixture.add_dependency();
+    let dependency = ra_ap_ide_db::base_db::all_crates(&fixture.db)
+        .iter()
+        .copied()
+        .find(|krate| *krate != fixture.krate)
+        .unwrap();
+    for krate in [dependency, fixture.krate] {
+        external_items(&fixture.db, krate);
+        ra_ap_hir_def::lang_item::lang_items(&fixture.db, krate);
+    }
+    fixture.restore();
+    for krate in [fixture.krate, dependency] {
+        external_items(&fixture.db, krate);
+        ra_ap_hir_def::lang_item::lang_items(&fixture.db, krate);
+    }
+    if let Afterwards::SomethingToCatch = afterwards {
+        def_map_fingerprint(&fixture.db, fixture.krate);
+    }
+    held_map_names(&mut fixture.db, fixture.krate)
+}
+
+#[test]
+fn a_check_of_the_maps_a_restored_run_decodes_sees_the_owner_decoded_and_is_quiet_when_it_is_not() {
+    let _fixture = FIXTURE.lock().unwrap();
+    let only_the_projection: std::collections::BTreeSet<&str> = ["external_def_map"].into();
+    assert_eq!(
+        maps_a_restored_run_holds(Afterwards::NothingToSee),
+        only_the_projection
+    );
+    assert_ne!(
+        maps_a_restored_run_holds(Afterwards::SomethingToCatch),
+        only_the_projection,
+        "a restored run that reads the owner holds it decoded, and the check says so"
+    );
+}
+
+/// What is regenerable after one round of dropping and spilling: nothing, unless a query that is not saved has been read.
+#[derive(Clone, Copy)]
+enum Read {
+    NothingToSee,
+    SomethingToCatch,
+}
+
+/// Not persisted: what a drop of the regenerable values drops.
+#[salsa::tracked(returns(copy))]
+fn unsaved_module_marker(db: &dyn SourceDatabase, module: ra_ap_hir_def::ModuleIdLt<'_>) -> bool {
+    module.containing_module_inside_def_map(db).is_some()
+}
+
+fn dropped_in_the_second_round(read: Read) -> u64 {
+    let _reset = ResetStore;
+    salsa::set_spill_store(Some(Arc::new(Store::default())));
+    let mut fixture = Fixture::new();
+    let modules = fixture.modules();
+    ra_ap_hir_def::lang_item::lang_items(&fixture.db, fixture.krate);
+    fixture.db.drop_regenerable_values();
+    fixture.db.spill_persisted();
+    assert_eq!(fixture.modules(), modules);
+    if let Read::SomethingToCatch = read {
+        unsaved_module_marker(&fixture.db, modules[0]);
+    }
+    fixture.db.drop_regenerable_values()
+}
+
+#[test]
+fn what_is_regenerable_after_a_round_is_seen_when_a_query_that_is_not_saved_was_read_and_none_when_it_was_not() {
+    let _fixture = FIXTURE.lock().unwrap();
+    assert_eq!(dropped_in_the_second_round(Read::NothingToSee), 0);
+    assert!(dropped_in_the_second_round(Read::SomethingToCatch) > 0);
+}
+
+/// The saved state's modules against a restored map's, as a reversible condition: with a module the save did not have, or without.
+#[derive(Clone, Copy)]
+enum Between {
+    NothingToSee,
+    SomethingToCatch,
+}
+
+fn modules_saved_and_restored(between: Between) -> (Vec<ra_ap_hir_def::ModuleId>, Vec<ra_ap_hir_def::ModuleId>) {
+    let _reset = ResetStore;
+    salsa::set_spill_store(Some(Arc::new(Store::default())));
+    let mut fixture = Fixture::new();
+    let saved = fixture.modules();
+    fixture.restore();
+    if let Between::SomethingToCatch = between {
+        fixture.edit("pub mod nested { pub fn original() {} } pub mod extra {}");
+    }
+    (saved, fixture.modules())
+}
+
+#[test]
+fn the_modules_a_restored_map_has_are_compared_with_the_saved_ones_and_a_new_module_is_seen() {
+    let _fixture = FIXTURE.lock().unwrap();
+    let (saved, restored) = modules_saved_and_restored(Between::NothingToSee);
+    assert_eq!(saved, restored, "the restored map has the modules the saved one had");
+    let (saved, restored) = modules_saved_and_restored(Between::SomethingToCatch);
+    assert_ne!(saved, restored, "a module the save did not have is seen");
+}
