@@ -1644,19 +1644,47 @@ pub struct OwnersKey {
     pub unit: u32,
 }
 
-/// Every file and each crate that has a module in it (or that has the file by `include!` from one that has), as one list sorted by file.
+/// Every file and each crate that has a module in it, as one list sorted by file, in a cell that its readers read the entries of by key.
 ///
 /// Which crates have a file is found by looking it up here, and not by asking each crate of the file's source root: a file that no crate has
 /// (a stray, or one that is not a module of anything) can only be found out by asking all of them, which for a package with a test target for
 /// each of its tests is 360 asks of a (crate, file) pair for each such file, each of them a memo that a flip of any crate's cfg runs again.
-/// Persisted, so that what asks depends on this list and not on the cells of every crate that it is made from.
-#[salsa::tracked(returns(deref), persist)]
-fn module_file_owners(db: &dyn SourceDatabase, _key: OwnersKey) -> Box<[(u32, Crate)]> {
+///
+/// The list is a tracked field of a cell that a reader depends on being the one there is, and reads the field of without depending on it: it
+/// depends on the key of its file (see [`first_crate_with_file`]). A flip that turns a module off and on again changes the list for the files
+/// of that module, and the owner of every other file in the package was asked again for each one.
+#[salsa::tracked(debug, persist)]
+pub struct ModuleFileOwnersLt<'db> {
+    pub unit: u32,
+    #[tracked]
+    #[returns(ref)]
+    pub table: Box<[(u32, Crate)]>,
+}
+
+#[salsa::tracked(returns(copy), persist)]
+fn module_file_owners_cell(db: &dyn SourceDatabase, key: OwnersKey) -> ModuleFileOwnersLt<'_> {
     let mut owners: Vec<(u32, Crate)> = Vec::new();
     for &krate in base_db::all_crates(db).iter() {
         let files: std::collections::BTreeSet<base_db::FileId> = nameres::module_files_of(db, krate).into_iter().collect();
         owners.extend(files.iter().map(|file| (file.index(), krate)));
-        for (call, included) in include_macro_invoc(db, krate).iter() {
+    }
+    owners.sort_by_key(|(file, krate)| (*file, salsa::plumbing::AsId::as_id(krate).as_bits()));
+    owners.dedup();
+    ModuleFileOwnersLt::new(db, *key.unit(db), owners.into())
+}
+
+/// Every file that a crate has by `include!` from one of its module files, and the crate, as one list sorted by file. It changes when the
+/// modules that include change, which a flip of the cfg of a module nothing includes from does not.
+#[salsa::tracked(returns(deref), persist)]
+fn included_file_owners(db: &dyn SourceDatabase, _key: OwnersKey) -> Box<[(u32, Crate)]> {
+    let mut owners: Vec<(u32, Crate)> = Vec::new();
+    for &krate in base_db::all_crates(db).iter() {
+        let invocs = include_macro_invoc(db, krate);
+        if invocs.is_empty() {
+            continue;
+        }
+        let files: std::collections::BTreeSet<base_db::FileId> = nameres::module_files_of(db, krate).into_iter().collect();
+        for (call, included) in invocs.iter() {
             let including = call.loc(db).kind.file_id().original_file(db).file_id(db);
             if files.contains(&including) {
                 owners.push((included.file_id(db).index(), krate));
@@ -1674,12 +1702,25 @@ fn module_file_owners(db: &dyn SourceDatabase, _key: OwnersKey) -> Box<[(u32, Cr
 /// A query of its own, persisted: what asks it depends on this answer and not on the list of the crates of the root, which is longer by a
 /// crate for each test target that is added to a package (cordial has 346). A crate that is added after the first that has the file leaves
 /// the answer as it was, and what asked about the file is not asked again.
+///
+/// It depends on the key of the file in the list of the owners and not on the list: a crate's map says which files had a module come, go or
+/// move when it is made again, and the owner of a file that none of them is is not asked for again by a flip of the cfg of another's module.
 #[salsa::tracked(persist, returns(copy))]
 pub fn first_crate_with_file(db: &dyn SourceDatabase, key: base_db::FileKey) -> Option<Crate> {
     let file = *key.file(db);
-    let table = module_file_owners(db, OwnersKey::new(db, 0));
-    let start = table.partition_point(|(owned, _)| *owned < file.index());
-    let owners: Vec<Crate> = table[start..].iter().take_while(|(owned, _)| *owned == file.index()).map(|(_, krate)| *krate).collect();
+    let owners_key = OwnersKey::new(db, 0);
+    let cell = module_file_owners_cell(db, owners_key);
+    let (mut owners, durability): (Vec<Crate>, _) = salsa::keyed::unrecorded(db, || {
+        let table = cell.table(db);
+        let start = table.partition_point(|(owned, _)| *owned < file.index());
+        table[start..].iter().take_while(|(owned, _)| *owned == file.index()).map(|(_, krate)| *krate).collect()
+    });
+    salsa::keyed::read(db, salsa::plumbing::AsId::as_id(&owners_key), salsa::plumbing::AsId::as_id(&key), durability);
+    let included = included_file_owners(db, owners_key);
+    let start = included.partition_point(|(owned, _)| *owned < file.index());
+    owners.extend(included[start..].iter().take_while(|(owned, _)| *owned == file.index()).map(|(_, krate)| *krate));
+    owners.sort_by_key(|krate| salsa::plumbing::AsId::as_id(krate).as_bits());
+    owners.dedup();
     match owners.as_slice() {
         [] => None,
         [only] => base_db::relevant_crates(db, file).contains(only).then_some(*only),

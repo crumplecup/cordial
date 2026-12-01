@@ -846,6 +846,11 @@ fn traits_facet() -> Name {
     Name::new_symbol_root(Symbol::intern("#traits"))
 }
 
+/// The name of the key of the cell of a module, which changes when the module is added to a map or dropped from it. It is not a name that can be written.
+fn cell_facet() -> Name {
+    Name::new_symbol_root(Symbol::intern("#cell"))
+}
+
 /// The name of the key of a module's impls (inherent, trait and derived) and its unnamed consts, which the impls of a crate are
 /// collected from. It is not a name that can be written, so that no lookup is of it.
 fn impls_facet() -> Name {
@@ -884,6 +889,14 @@ fn touch_changed_names(
     let Some(before) = before else {
         say_the_key_is_touched(krate, krate.as_id().as_bits(), None, "every key of the crate: no map before it to say what changed");
         salsa::keyed::touch_all(db, krate.as_id());
+        // A crate with no map before has every file it has a module in as one it did not have.
+        let files: rustc_hash::FxHashSet<FileId> = now.values().filter_map(|data| data.origin.file_id().map(|file_id| file_id.file_id(db))).collect();
+        for file in files {
+            salsa::keyed::touch(db, base_db::FileKey::new(db, file).as_id());
+        }
+        for &module in now.keys() {
+            salsa::keyed::touch(db, ScopeKeyLt::new(db, unsafe { module.to_db(db) }, cell_facet()).as_id());
+        }
         return;
     };
     let mut touched = 0u64;
@@ -897,6 +910,12 @@ fn touch_changed_names(
                 salsa::keyed::touch(db, key.as_id());
                 touched += 1;
             }
+        }
+        if old.is_none() != new.is_none() {
+            let key = ScopeKeyLt::new(db, unsafe { module.to_db(db) }, cell_facet());
+            say_the_key_is_touched(krate, key.as_id().as_bits(), Some(module), "#cell");
+            salsa::keyed::touch(db, key.as_id());
+            touched += 1;
         }
         let traits = |scope: Option<&ItemScope>| scope.map(|scope| scope.traits().collect::<rustc_hash::FxHashSet<_>>());
         if traits(old).unwrap_or_default() != traits(new).unwrap_or_default() {
@@ -941,6 +960,8 @@ fn touch_changed_names(
             let key = FileInCrateLt::new(db, krate, file);
             say_the_key_is_touched(krate, key.as_id().as_bits(), None, &format!("the modules of file {file:?}"));
             salsa::keyed::touch(db, key.as_id());
+            // The crates that have a module in the file are what the owners of the file are made of.
+            salsa::keyed::touch(db, base_db::FileKey::new(db, file).as_id());
             files_touched += 1;
         }
     };
@@ -1409,7 +1430,14 @@ fn crate_modules_in_file<'db>(db: &'db dyn SourceDatabase, key: FileInCrateLt<'d
 /// restored run is told the cell and does not ask for it.
 #[salsa::tracked(returns(copy), persist)]
 fn crate_module_cell<'db>(db: &'db dyn SourceDatabase, module: ModuleIdLt<'db>) -> Option<ModuleCell> {
-    crate_module_cells(db, module.krate(db)).get(&unsafe { module.to_static() }).copied()
+    // Read through the cell of the crate's modules, a field of it unrecorded, and by the key of the module: the cell of a module is what it was
+    // when other modules are added or dropped, and what asked for it was asked again for each of them.
+    let krate = module.krate(db);
+    let modules = crate_modules_cell(db, krate);
+    let (cell, durability) = salsa::keyed::unrecorded(db, || modules.cells(db).get(&unsafe { module.to_static() }).copied());
+    let key = ScopeKeyLt::new(db, module, cell_facet());
+    salsa::keyed::read(db, krate.as_id(), key.as_id(), durability);
+    cell
 }
 
 #[salsa::tracked(returns(ref), persist)]

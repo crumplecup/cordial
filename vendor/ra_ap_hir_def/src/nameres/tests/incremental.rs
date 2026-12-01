@@ -323,7 +323,7 @@ fn f() { foo }
                 "EditionedFileId::parse_",
                 "real_span_map",
                 "crate_module_cell",
-                "crate_module_cells",
+                "crate_modules_cell",
                 "MacroId::definition_",
                 "file_item_tree_query",
                 "HirFileId::ast_id_map_",
@@ -471,7 +471,7 @@ pub struct S {}
                 "expand_pure_macro_of",
                 "MacroCallId::macro_arg_",
                 "crate_module_cell",
-                "crate_module_cells",
+                "crate_modules_cell",
                 "MacroId::definition_",
                 "file_item_tree_query",
                 "HirFileId::ast_id_map_",
@@ -597,7 +597,6 @@ m!(Z);
                 "crate_modules_in_file",
                 "crate_modules_cell",
                 "crate_module_cell",
-                "crate_module_cells",
             ]
         "#]],
     );
