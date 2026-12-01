@@ -555,7 +555,6 @@ pub fn with_incoherent_inherent_impls<'db>(
 /// run of cordial. A reader says which key it read (`salsa::keyed::read`), and the cell of the crate's impls says which keys changed when it is made again.
 #[derive(Hash)]
 enum ImplKeyKind<'a> {
-    Trait(TraitId),
     TraitType(TraitId, &'a saved::SavedSimplified),
     Blanket(TraitId),
     /// The inherent impls of a type that have an item of the name, or all of them when there is none.
@@ -604,7 +603,7 @@ struct PreviousInherent(std::sync::Mutex<FxHashMap<Crate, FxHashMap<saved::Saved
 
 /// Say which types of the crate have other inherent impls than when they were last made in this database, and by which names of items they are looked up: those of the impls that
 /// came or went. Every type of the crate when they were not made before.
-fn touch_the_inherent_impls_that_changed(db: &dyn HirDatabase, krate: Crate, impls: &InherentImpls<'_>) {
+fn inherent_summaries(db: &dyn HirDatabase, impls: &InherentImpls<'_>) -> FxHashMap<saved::SavedSimplified, InherentSummary> {
     let mut now: FxHashMap<saved::SavedSimplified, InherentSummary> = FxHashMap::default();
     for (self_ty, found) in &impls.map {
         if let Ok(saved) = saved::SavedSimplified::of::<serde::de::value::Error>(self_ty) {
@@ -615,9 +614,15 @@ fn touch_the_inherent_impls_that_changed(db: &dyn HirDatabase, krate: Crate, imp
             now.insert(saved, summary);
         }
     }
+    now
+}
+
+fn touch_the_inherent_impls_that_changed(db: &dyn HirDatabase, krate: Crate, impls: &InherentImpls<'_>) {
+    let now = inherent_summaries(db, impls);
     let kept = salsa::plumbing::extension::<PreviousInherent, _>(db);
     let before = kept.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(krate, now.clone());
     let Some(before) = before else {
+        tracing::debug!(target: "cordial::keyed", krate = ?krate, "every key of the inherent impls of the crate is touched: no impls before them in this database to say what changed");
         salsa::keyed::touch_all(db, salsa::plumbing::AsId::as_id(&krate));
         return;
     };
@@ -882,7 +887,7 @@ type ImplKey = (TraitId, Option<saved::SavedSimplified>);
 
 /// What the impls of a crate were when they were last made in this database: a number for each (trait, type) and for each trait's blanket impls, and the traits that had any.
 #[derive(Default)]
-struct PreviousImpls(std::sync::Mutex<FxHashMap<Crate, (FxHashMap<ImplKey, u64>, FxHashSet<TraitId>)>>);
+struct PreviousImpls(std::sync::Mutex<FxHashMap<Crate, FxHashMap<ImplKey, u64>>>);
 
 fn impls_by_key(impls: &TraitImpls<'_>) -> FxHashMap<ImplKey, u64> {
     use std::hash::{Hash, Hasher};
@@ -908,10 +913,10 @@ fn impls_by_key(impls: &TraitImpls<'_>) -> FxHashMap<ImplKey, u64> {
 /// Say which keys of the crate's impls are not what they were when the impls were last made in this database: every key of the crate when they were not made before.
 fn touch_the_impls_that_changed(db: &dyn HirDatabase, krate: Crate, impls: &TraitImpls<'_>) {
     let now = impls_by_key(impls);
-    let traits: FxHashSet<TraitId> = impls.map.keys().copied().collect();
     let kept = salsa::plumbing::extension::<PreviousImpls, _>(db);
-    let before = kept.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(krate, (now.clone(), traits.clone()));
-    let Some((before, traits_before)) = before else {
+    let before = kept.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(krate, now.clone());
+    let Some(before) = before else {
+        tracing::debug!(target: "cordial::keyed", krate = ?krate, "every key of the trait impls of the crate is touched: no impls before them in this database to say what changed");
         salsa::keyed::touch_all(db, salsa::plumbing::AsId::as_id(&krate));
         return;
     };
@@ -920,6 +925,7 @@ fn touch_the_impls_that_changed(db: &dyn HirDatabase, krate: Crate, impls: &Trai
             (trait_, None) => impl_key(krate, ImplKeyKind::Blanket(*trait_)),
             (trait_, Some(ty)) => impl_key(krate, ImplKeyKind::TraitType(*trait_, ty)),
         };
+        tracing::debug!(target: "cordial::keyed", key = id.as_bits(), krate = ?krate, trait_ = ?key.0, ty = ?key.1, "a key of the trait impls is touched: the impls of a trait for a type are not what they were");
         salsa::keyed::touch(db, id);
     };
     for (key, hash) in &now {
@@ -929,10 +935,6 @@ fn touch_the_impls_that_changed(db: &dyn HirDatabase, krate: Crate, impls: &Trai
     }
     for key in before.keys().filter(|key| !now.contains_key(*key)) {
         touch(key);
-    }
-    // A trait that had no impls and has some, or the other way: what asked and found none did not look for the type.
-    for trait_ in traits.symmetric_difference(&traits_before) {
-        salsa::keyed::touch(db, impl_key(krate, ImplKeyKind::Trait(*trait_)));
     }
 }
 
@@ -947,11 +949,8 @@ fn impls_of_a_trait_for_a_type<'db>(
 ) -> (&'db [ImplId], &'db [BuiltinDeriveImplId]) {
     let cell = trait_impls_cell(db, krate);
     let scope = salsa::plumbing::AsId::as_id(&krate);
-    let (has_any, durability) = salsa::keyed::unrecorded(db, || cell.impls(db).map.contains_key(&trait_));
-    salsa::keyed::read(db, scope, impl_key(krate, ImplKeyKind::Trait(trait_)), durability);
-    if !has_any {
-        return Default::default();
-    }
+    // Only the key of the trait for the type: whether the crate has an impl of the trait at all is no answer to what asks about one type, and a key of it made every body that
+    // asked of any type depend on the crate's having an impl of the trait, which a flip that gates the one derive of it changes.
     let (found, durability) = salsa::keyed::unrecorded(db, || cell.impls(db).for_trait_and_self_ty(trait_, self_ty));
     salsa::keyed::read(db, scope, impl_key(krate, ImplKeyKind::TraitType(trait_, saved)), durability);
     found
@@ -1217,4 +1216,34 @@ fn self_ty_has_error_constructor<'db>(mut self_ty: Ty<'db>) -> bool {
             _ => return false,
         };
     }
+}
+
+/// Take what the cells of a state that has just been restored hold of the impls of each crate, so that the first cell made of a crate in this process says which keys changed
+/// against them and not that every key has: a process that was restored has the cells and nothing that remembers the impls they were made from (see `seed_previous_maps_from_cells`
+/// in the definition maps). Called once, after the state is restored and before anything is written.
+pub fn seed_previous_impls_from_cells(db: &dyn HirDatabase) {
+    use salsa::plumbing::FromId as _;
+    let mut trait_cells = 0u64;
+    let kept = salsa::plumbing::extension::<PreviousImpls, _>(db);
+    for id in salsa::plumbing::live_struct_ids(db, "TraitImplsCellLt") {
+        let cell = TraitImplsCellLt::from_id(id);
+        // What the state says is not what the cell being made reads: nothing here is a dependency of it.
+        let ((krate, impls), _) = salsa::keyed::unrecorded(db, || (cell.krate(db), Arc::clone(cell.impls(db))));
+        kept.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).entry(krate).or_insert_with(|| impls_by_key(&impls));
+        trait_cells += 1;
+    }
+    let mut inherent_cells = 0u64;
+    let kept = salsa::plumbing::extension::<PreviousInherent, _>(db);
+    for id in salsa::plumbing::live_struct_ids(db, "InherentImplsCellLt") {
+        let cell = InherentImplsCellLt::from_id(id);
+        let ((krate, summaries), _) = salsa::keyed::unrecorded(db, || (cell.krate(db), inherent_summaries(db, cell.impls(db))));
+        kept.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).entry(krate).or_insert(summaries);
+        inherent_cells += 1;
+    }
+    tracing::info!(
+        target: "cordial::keyed",
+        trait_cells,
+        inherent_cells,
+        "the impls the cells of a restored state hold, taken before the first cell is made in this process"
+    );
 }

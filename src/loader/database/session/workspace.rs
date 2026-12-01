@@ -278,6 +278,12 @@ fn load_database(
             // crate says what changed against them, and not that every key of the crate has.
             {
                 let _seed = crate::Segment::begin("seed_previous_maps");
+                // Before the maps are seeded, which begins a revision: the cells are read in the one the state was restored in.
+                {
+                    let types: &dyn ra_ap_hir_ty::db::HirDatabase = &database;
+                    let _ = ra_ap_hir_ty::db::HirDatabase::zalsa_register_downcaster(types);
+                    ra_ap_hir_ty::method_resolution::seed_previous_impls_from_cells(types);
+                }
                 ra_ap_hir_def::nameres::seed_previous_maps_from_cells(&mut database);
             }
             let semantic: &dyn super::super::queries::SemanticDatabase = &database;
