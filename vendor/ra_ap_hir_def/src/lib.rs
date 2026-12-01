@@ -1161,7 +1161,7 @@ impl CallableDefId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, salsa::Supertype)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, salsa::Supertype, serde::Serialize, serde::Deserialize)]
 pub enum AttrDefId {
     ModuleId(ModuleId),
     AdtId(AdtId),

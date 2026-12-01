@@ -615,13 +615,20 @@ fn extract_cfgs(result: &mut Vec<CfgExpr>, attr: ast::Meta) -> ControlFlow<Infal
     ControlFlow::Continue(())
 }
 
+/// The flags of an item's attributes, as the bits of them: a query of its own and saved with the database, so that what asks for them depends on this answer and not on the
+/// cfg atoms that `cfg_attr` reads to make it. A flip of an atom that a `cfg_attr` on an item names makes this run again for the item, and the answer is what it was when the
+/// attribute added says nothing the flags hold (`allow`, `tracing::instrument`): what asked is not asked again, in the files nothing else reaches.
+#[salsa::tracked(returns(copy), persist)]
+fn attr_flag_bits(db: &dyn SourceDatabase, owner: AttrDefId) -> u64 {
+    let mut attr_flags = AttrFlags::empty();
+    collect_attrs(db, owner, |attr| match_attr_flags(&mut attr_flags, attr));
+    attr_flags.bits()
+}
+
 #[salsa::tracked]
 impl AttrFlags {
-    #[salsa::tracked(returns(copy))]
     pub fn query(db: &dyn SourceDatabase, owner: AttrDefId) -> AttrFlags {
-        let mut attr_flags = AttrFlags::empty();
-        collect_attrs(db, owner, |attr| match_attr_flags(&mut attr_flags, attr));
-        attr_flags
+        AttrFlags::from_bits_retain(attr_flag_bits(db, owner))
     }
 
     #[inline]
