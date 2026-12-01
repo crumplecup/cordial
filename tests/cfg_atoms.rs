@@ -2024,90 +2024,50 @@ fn work_again_by_flipping(files: &[(&str, &str)], flipped: &CfgOptions) -> (usiz
     })
 }
 
-/// What a flip that gates one impl makes of the lookups of the impls of a trait for a type: only the lookup of that trait and that type runs again. The impls of the
-/// crate are one value, and every lookup that took its trait and type out of it was made out of date by the flip (236,000 runs in the contexts of one incremental run of
-/// cordial); the lookups are read by key, and a map that is made again says which keys changed.
+/// What a flip that gates one impl makes of the bodies that ask for the impls of other traits and types: nothing runs again for them. The impls of the crate are one
+/// value, and everything that took one trait for one type out of it was made out of date by the flip; the lookups are read by key (`salsa::keyed`), and the cell of the
+/// crate's impls says which keys changed when it is made again.
 #[test]
-fn a_flip_that_gates_one_impl_runs_again_only_the_lookup_of_its_trait_and_type() {
+fn a_flip_that_gates_one_impl_infers_again_only_the_bodies_that_ask_for_its_trait_and_type() {
     let _serial = SERIAL.lock().unwrap();
     let mut text = String::new();
     for n in 0..12 {
         text.push_str(&format!("pub struct Ty{n};\npub trait Tr{n} {{ fn go{n}(&self) -> u8; }}\nimpl Tr{n} for Ty{n} {{ fn go{n}(&self) -> u8 {{ {n} }} }}\npub fn asks{n}(t: &Ty{n}) -> u8 {{ t.go{n}() }}\n"));
     }
     text.push_str("pub struct Extra;\n#[cfg(feature = \"a\")]\nimpl Tr0 for Extra { fn go0(&self) -> u8 { 9 } }\npub fn asks_extra(e: &Extra) -> u8 { e.go0() }\n");
-    let executed = Runs::default();
-    let subscriber = tracing_subscriber::registry().with(executed.clone());
-    let (on, off) = tracing::subscriber::with_default(subscriber, || {
-        let (mut db, krate) = crate_of(&[("lib.rs", &text)], CfgOptions::default());
-        infer_bodies(&db, krate);
-        let before = executed.now();
-        krate.set_cfg_options(&mut db).to(atoms(&["a"]));
-        infer_bodies(&db, krate);
-        let on = executed.since(&before);
-        let before = executed.now();
-        krate.set_cfg_options(&mut db).to(CfgOptions::default());
-        infer_bodies(&db, krate);
-        (on, executed.since(&before))
-    });
-    for (way, ran) in [("on", &on), ("off", &off)] {
-        let lookups = ran.get("trait_impls_for_type").copied().unwrap_or(0);
-        assert!(lookups <= 2, "{way}: the lookups that run again are those of the trait and the type the impl is of, and not each of the 12 pairs: {lookups}: {ran:?}");
-    }
-    assert!(on.get("trait_impls_for_type").copied().unwrap_or(0) >= 1, "not vacuous: the lookup of the impl the flip adds runs: {on:?}");
+    let ran = inferred_again_by_flipping(&[("lib.rs", &text)], &atoms(&["a"]));
+    assert_eq!(ran, 1, "only the body that asks for the impl the atom adds is inferred again, and not the 12 that ask for other traits and types");
 }
 
-/// The same for the inherent impls: a flip that gates the impl of one type runs again the lookup of that type, and not the lookups of the other types of the crate.
+/// The same for the inherent impls: a flip that gates the impl of one type is read by the bodies that call a method on that type, and not by the 12 that call methods on others.
 #[test]
-fn a_flip_that_gates_one_inherent_impl_runs_again_only_the_lookup_of_its_type() {
+fn a_flip_that_gates_one_inherent_impl_infers_again_only_the_bodies_that_call_methods_on_its_type() {
     let _serial = SERIAL.lock().unwrap();
     let mut text = String::new();
     for n in 0..12 {
         text.push_str(&format!("pub struct Ty{n};\nimpl Ty{n} {{ pub fn go{n}(&self) -> u8 {{ {n} }} }}\npub fn asks{n}(t: &Ty{n}) -> u8 {{ t.go{n}() }}\n"));
     }
     text.push_str("pub struct Extra;\n#[cfg(feature = \"a\")]\nimpl Extra { pub fn extra(&self) -> u8 { 9 } }\npub fn asks_extra(e: &Extra) -> u8 { e.extra() }\n");
-    let executed = Runs::default();
-    let subscriber = tracing_subscriber::registry().with(executed.clone());
-    let (on, off) = tracing::subscriber::with_default(subscriber, || {
-        let (mut db, krate) = crate_of(&[("lib.rs", &text)], CfgOptions::default());
-        infer_bodies(&db, krate);
-        let before = executed.now();
-        krate.set_cfg_options(&mut db).to(atoms(&["a"]));
-        infer_bodies(&db, krate);
-        let on = executed.since(&before);
-        let before = executed.now();
-        krate.set_cfg_options(&mut db).to(CfgOptions::default());
-        infer_bodies(&db, krate);
-        (on, executed.since(&before))
-    });
-    for (way, ran) in [("on", &on), ("off", &off)] {
-        let lookups = ran.get("inherent_impls_of_type").copied().unwrap_or(0);
-        assert!(lookups <= 2, "{way}: only the lookup of the type the impl is of runs again, and not each of the 13 types: {lookups}: {ran:?}");
-    }
+    let ran = inferred_again_by_flipping(&[("lib.rs", &text)], &atoms(&["a"]));
+    assert_eq!(ran, 1, "only the body that calls the method the atom adds is inferred again");
 }
 
-/// What asking the impls of a trait for a type of the crates a package depends on runs: a query for each crate that is a library is a run for each of the hundreds a package
-/// has (6.8 million in a cold run of cordial, from 2.8 million queries to 10), and a library's impls never change. A crate of the workspace is asked by key, a library's index is read.
+/// What asking the impls of a trait for a type of a library costs: the impls of a library never change, so they are read from its index, and no key of them is read. A
+/// key for each (crate, trait, type) of the hundreds of crates a package depends on is what made a cold run of cordial 10 million queries and not 2.8 million.
 #[test]
-fn the_impls_of_a_library_are_read_from_its_index_and_not_asked_for_by_key() {
+fn the_impls_of_a_library_are_read_from_its_index_and_not_by_key() {
     let _serial = SERIAL.lock().unwrap();
     let dep = "pub trait Tr { fn go(&self) -> u8; }\npub struct T;\nimpl Tr for T { fn go(&self) -> u8 { 1 } }\nimpl T { pub fn own(&self) -> u8 { 2 } }\nimpl<X> Blank for X {}\npub trait Blank {}\n";
     let app = "pub fn asks(t: &dep::T) -> u8 { use dep::Tr; t.go() + t.own() }\n";
-    let executed_by = |origin: CrateOrigin| {
-        let executed = Runs::default();
-        let subscriber = tracing_subscriber::registry().with(executed.clone());
-        tracing::subscriber::with_default(subscriber, || {
-            let (db, _dep, app_crate) = two_crates_of_origin(&[("lib.rs", dep)], &[("lib.rs", app)], CfgOptions::default(), CfgOptions::default(), origin);
-            infer_bodies(&db, app_crate);
-            executed.now()
-        })
+    let keys_read_by = |origin: CrateOrigin| {
+        let (db, _dep, app_crate) = two_crates_of_origin(&[("lib.rs", dep)], &[("lib.rs", app)], CfgOptions::default(), CfgOptions::default(), origin);
+        let before = salsa::keyed::counts().0;
+        infer_bodies(&db, app_crate);
+        salsa::keyed::counts().0 - before
     };
-    let queries = |ran: &std::collections::BTreeMap<String, usize>| {
-        ["trait_impls_for_type", "blanket_trait_impls", "inherent_impls_of_type"].iter().map(|name| ran.get(*name).copied().unwrap_or(0)).sum::<usize>()
-    };
-    let library = executed_by(CrateOrigin::Library { repo: None, name: ra_ap_hir::Symbol::intern("dep") });
-    let local = executed_by(CrateOrigin::Local { repo: None, name: None });
-    assert_eq!(queries(&library), 0, "no query is made for the impls of a library: {library:?}");
-    assert!(queries(&local) > 0, "not vacuous: the impls of a crate of the workspace are asked by key: {local:?}");
+    let library = keys_read_by(CrateOrigin::Library { repo: None, name: ra_ap_hir::Symbol::intern("dep") });
+    let local = keys_read_by(CrateOrigin::Local { repo: None, name: None });
+    assert!(local > library, "the impls of a crate of the workspace are read by key and a library's are not: {local} keys read against {library}");
 }
 
 const TRAITS_AND_TYPES: &str = "pub struct A;\npub struct B;\n\

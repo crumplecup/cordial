@@ -550,17 +550,25 @@ pub fn with_incoherent_inherent_impls<'db>(
     }
 }
 
-/// A crate and a type, for the query that says which inherent impls the crate has for the type. One value that does not expire, so that what a saved state
-/// holds of the query is this: the type is written as a saved state writes it.
-#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, persist)]
-struct InherentForType {
-    #[returns(copy)]
-    krate: Crate,
-    #[returns(ref)]
-    ty: saved::SavedSimplified,
-    /// The name of the item that is looked for: the impls that have an item of that name, and not every impl the crate has for the type.
-    #[returns(ref)]
-    name: Option<Name>,
+/// What a reader of the impls of a crate says it read, as a key of the crate: the trait has impls, the impls of a trait for a type, the blanket impls of a trait, the inherent
+/// impls of a type. There is no query for any of them: a query for each (crate, trait, type) of the hundreds of crates a package depends on was 6.8 million runs in a cold
+/// run of cordial. A reader says which key it read (`salsa::keyed::read`), and the cell of the crate's impls says which keys changed when it is made again.
+#[derive(Hash)]
+enum ImplKeyKind<'a> {
+    Trait(TraitId),
+    TraitType(TraitId, &'a saved::SavedSimplified),
+    Blanket(TraitId),
+    /// The inherent impls of a type that have an item of the name, or all of them when there is none.
+    Inherent(&'a saved::SavedSimplified, Option<&'a Name>),
+}
+
+/// The key, from what it is of: a hash that is the same in every process, as a key that is no interned value of the database.
+fn impl_key(krate: Crate, kind: ImplKeyKind<'_>) -> salsa::Id {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = rustc_hash::FxHasher::default();
+    salsa::plumbing::AsId::as_id(&krate).as_bits().hash(&mut hasher);
+    kind.hash(&mut hasher);
+    salsa::Id::from_bits(hasher.finish() | 1)
 }
 
 /// Whether the impls of `krate` are asked by key: those of a crate of the workspace, which a flip of its cfg changes. A library's never change, and what asks for
@@ -587,18 +595,24 @@ fn inherent_impls_cell(db: &dyn HirDatabase, krate: Crate) -> InherentImplsCellL
     InherentImplsCellLt::new(db, krate, impls)
 }
 
-#[derive(Default)]
-struct PreviousInherent(std::sync::Mutex<FxHashMap<Crate, FxHashMap<saved::SavedSimplified, u64>>>);
+/// The inherent impls of a type, each with the names of its items.
+type InherentSummary = FxHashMap<ImplId, FxHashSet<Name>>;
 
-/// Say which types of the crate have other inherent impls than when they were last made in this database: every type of the crate when they were not made before.
+/// What the inherent impls of a crate were when they were last made in this database: for each type, its impls and the names of their items.
+#[derive(Default)]
+struct PreviousInherent(std::sync::Mutex<FxHashMap<Crate, FxHashMap<saved::SavedSimplified, InherentSummary>>>);
+
+/// Say which types of the crate have other inherent impls than when they were last made in this database, and by which names of items they are looked up: those of the impls that
+/// came or went. Every type of the crate when they were not made before.
 fn touch_the_inherent_impls_that_changed(db: &dyn HirDatabase, krate: Crate, impls: &InherentImpls<'_>) {
-    use std::hash::{Hash, Hasher};
-    let mut now: FxHashMap<saved::SavedSimplified, u64> = FxHashMap::default();
+    let mut now: FxHashMap<saved::SavedSimplified, InherentSummary> = FxHashMap::default();
     for (self_ty, found) in &impls.map {
         if let Ok(saved) = saved::SavedSimplified::of::<serde::de::value::Error>(self_ty) {
-            let mut hasher = rustc_hash::FxHasher::default();
-            found.hash(&mut hasher);
-            now.insert(saved, hasher.finish());
+            let summary = found
+                .iter()
+                .map(|&impl_| (impl_, impl_.impl_items(db).items.iter().map(|(name, _)| name.clone()).collect::<FxHashSet<Name>>()))
+                .collect();
+            now.insert(saved, summary);
         }
     }
     let kept = salsa::plumbing::extension::<PreviousInherent, _>(db);
@@ -607,42 +621,33 @@ fn touch_the_inherent_impls_that_changed(db: &dyn HirDatabase, krate: Crate, imp
         salsa::keyed::touch_all(db, salsa::plumbing::AsId::as_id(&krate));
         return;
     };
-    let touch = |ty: &saved::SavedSimplified| {
-        salsa::keyed::touch(db, salsa::plumbing::AsId::as_id(&InherentForType::new(db, krate, ty.clone(), None)));
+    let empty = InherentSummary::default();
+    let touch = |ty: &saved::SavedSimplified, then: &InherentSummary, now: &InherentSummary| {
+        let came_or_went: Vec<&FxHashSet<Name>> = now
+            .iter()
+            .filter(|(impl_, _)| !then.contains_key(*impl_))
+            .chain(then.iter().filter(|(impl_, _)| !now.contains_key(*impl_)))
+            .map(|(_, names)| names)
+            .collect();
+        if came_or_went.is_empty() {
+            return;
+        }
+        salsa::keyed::touch(db, impl_key(krate, ImplKeyKind::Inherent(ty, None)));
+        for name in came_or_went.into_iter().flatten() {
+            salsa::keyed::touch(db, impl_key(krate, ImplKeyKind::Inherent(ty, Some(name))));
+        }
     };
-    for (ty, hash) in &now {
-        if before.get(ty) != Some(hash) {
-            touch(ty);
-        }
+    for (ty, found) in &now {
+        touch(ty, before.get(ty).unwrap_or(&empty), found);
     }
-    for ty in before.keys().filter(|ty| !now.contains_key(*ty)) {
-        touch(ty);
+    for (ty, then) in before.iter().filter(|(ty, _)| !now.contains_key(*ty)) {
+        touch(ty, then, &empty);
     }
 }
 
-/// The inherent impls `krate` has for a type: the one thing of the crate's index that asking about the type depends on. A body that calls a method on a type
-/// asked the whole index of the crate for it, and so ran again when an impl of any other type was added or gated; the answer here is the same then. The impls of
-/// the type are read by the key of the type (the key with no name), and the impls that have an item of the name are taken from them by what each says.
-#[salsa::tracked(returns(ref), persist)]
-fn inherent_impls_of_type(db: &dyn HirDatabase, key: InherentForType) -> Box<[ImplId]> {
-    match key.ty(db).to::<serde::de::value::Error>() {
-        Ok(self_ty) => {
-            let krate = key.krate(db);
-            let cell = inherent_impls_cell(db, krate);
-            let (found, durability) = salsa::keyed::unrecorded(db, || Box::<[ImplId]>::from(cell.impls(db).for_self_ty(&self_ty)));
-            let of_the_type = InherentForType::new(db, krate, key.ty(db).clone(), None);
-            salsa::keyed::read(db, salsa::plumbing::AsId::as_id(&krate), salsa::plumbing::AsId::as_id(&of_the_type), durability);
-            found
-                .iter()
-                .copied()
-                .filter(|&impl_| key.name(db).as_ref().is_none_or(|name| impl_.impl_items(db).items.iter().any(|(item, _)| item == name)))
-                .collect()
-        }
-        Err(_) => Box::default(),
-    }
-}
-
-/// The impls of the crate for the type, from the query of the type when the type has a form a saved state can hold and from the index when it has not.
+/// The impls of the crate for the type, read by the key of the type: what asks depends on the impls of that type and not on the index of every type the crate has an impl
+/// for, which an impl added or gated for another type changes. The impls that have an item of `name` are taken from them by what each says. A type that a saved state
+/// cannot hold, and a crate that is a library, are read from the index.
 fn crate_inherent_impls_for_type<'db>(
     db: &'db dyn HirDatabase,
     krate: Crate,
@@ -651,7 +656,19 @@ fn crate_inherent_impls_for_type<'db>(
     callback: &mut dyn FnMut(&[ImplId]),
 ) {
     match saved::SavedSimplified::of::<serde::de::value::Error>(self_ty) {
-        Ok(ty) if impls_are_asked_by_key(db, krate) => callback(inherent_impls_of_type(db, InherentForType::new(db, krate, ty, name.cloned()))),
+        Ok(ty) if impls_are_asked_by_key(db, krate) => {
+            let cell = inherent_impls_cell(db, krate);
+            let (found, durability) = salsa::keyed::unrecorded(db, || cell.impls(db).for_self_ty(self_ty));
+            salsa::keyed::read(db, salsa::plumbing::AsId::as_id(&krate), impl_key(krate, ImplKeyKind::Inherent(&ty, name)), durability);
+            match name {
+                None => callback(found),
+                Some(name) => {
+                    let with_the_item: Vec<ImplId> =
+                        found.iter().copied().filter(|&impl_| impl_.impl_items(db).items.iter().any(|(item, _)| item == name)).collect();
+                    callback(&with_the_item);
+                }
+            }
+        }
         _ => callback(InherentImpls::for_crate(db, krate).for_self_ty(self_ty)),
     }
 }
@@ -838,26 +855,6 @@ fn crates_with_trait_impls(db: &dyn HirDatabase, krate: Crate) -> Box<[Crate]> {
     krate.transitive_deps(db).into_iter().filter(|&dep| !trait_impls_for_crate(db, dep).map.is_empty()).collect()
 }
 
-/// A crate, a trait and a type, for the query that says which impls of the trait the crate has for the type.
-#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, persist)]
-struct TraitImplsForType {
-    #[returns(copy)]
-    krate: Crate,
-    #[returns(copy)]
-    trait_: TraitId,
-    #[returns(ref)]
-    ty: saved::SavedSimplified,
-}
-
-/// A crate and a trait, for the query that says which blanket impls of the trait the crate has.
-#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, persist)]
-struct BlanketImplsOfTrait {
-    #[returns(copy)]
-    krate: Crate,
-    #[returns(copy)]
-    trait_: TraitId,
-}
-
 /// The trait impls of a crate, in a cell that what reads them reads by key and not as a whole.
 ///
 /// The impls of the crate are one value, and a flip that gates one derive changes it: every query that took one trait for one type out of it was made out of date
@@ -883,8 +880,9 @@ fn trait_impls_cell(db: &dyn HirDatabase, krate: Crate) -> TraitImplsCellLt<'_> 
 /// What the impls of a crate say of each trait and type, as a number: the keys of the last impls a crate made in this database, to say which are not what they were.
 type ImplKey = (TraitId, Option<saved::SavedSimplified>);
 
+/// What the impls of a crate were when they were last made in this database: a number for each (trait, type) and for each trait's blanket impls, and the traits that had any.
 #[derive(Default)]
-struct PreviousImpls(std::sync::Mutex<FxHashMap<Crate, FxHashMap<ImplKey, u64>>>);
+struct PreviousImpls(std::sync::Mutex<FxHashMap<Crate, (FxHashMap<ImplKey, u64>, FxHashSet<TraitId>)>>);
 
 fn impls_by_key(impls: &TraitImpls<'_>) -> FxHashMap<ImplKey, u64> {
     use std::hash::{Hash, Hasher};
@@ -907,19 +905,20 @@ fn impls_by_key(impls: &TraitImpls<'_>) -> FxHashMap<ImplKey, u64> {
     found
 }
 
-/// Say which (trait, type) keys of the crate's impls are not what they were when the impls were last made in this database: every key of the crate when they were not.
+/// Say which keys of the crate's impls are not what they were when the impls were last made in this database: every key of the crate when they were not made before.
 fn touch_the_impls_that_changed(db: &dyn HirDatabase, krate: Crate, impls: &TraitImpls<'_>) {
     let now = impls_by_key(impls);
+    let traits: FxHashSet<TraitId> = impls.map.keys().copied().collect();
     let kept = salsa::plumbing::extension::<PreviousImpls, _>(db);
-    let before = kept.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(krate, now.clone());
-    let Some(before) = before else {
+    let before = kept.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(krate, (now.clone(), traits.clone()));
+    let Some((before, traits_before)) = before else {
         salsa::keyed::touch_all(db, salsa::plumbing::AsId::as_id(&krate));
         return;
     };
     let touch = |key: &ImplKey| {
         let id = match key {
-            (trait_, None) => salsa::plumbing::AsId::as_id(&BlanketImplsOfTrait::new(db, krate, *trait_)),
-            (trait_, Some(ty)) => salsa::plumbing::AsId::as_id(&TraitImplsForType::new(db, krate, *trait_, ty.clone())),
+            (trait_, None) => impl_key(krate, ImplKeyKind::Blanket(*trait_)),
+            (trait_, Some(ty)) => impl_key(krate, ImplKeyKind::TraitType(*trait_, ty)),
         };
         salsa::keyed::touch(db, id);
     };
@@ -931,33 +930,38 @@ fn touch_the_impls_that_changed(db: &dyn HirDatabase, krate: Crate, impls: &Trai
     for key in before.keys().filter(|key| !now.contains_key(*key)) {
         touch(key);
     }
-}
-
-/// The impls of a trait that a crate has for a type, as a query of the crate, the trait and the type: what the solver asks, and so what a body that needs
-/// the impls of a trait for a type depends on, and not on the index of every trait of the crate, which a flip that gates a derive of another trait changes.
-#[salsa::tracked(returns(ref), persist)]
-fn trait_impls_for_type(db: &dyn HirDatabase, key: TraitImplsForType) -> (Box<[ImplId]>, Box<[BuiltinDeriveImplId]>) {
-    match key.ty(db).to::<serde::de::value::Error>() {
-        Ok(self_ty) => {
-            let krate = key.krate(db);
-            let cell = trait_impls_cell(db, krate);
-            let (found, durability) = salsa::keyed::unrecorded(db, || {
-                let (regular, derived) = cell.impls(db).for_trait_and_self_ty(key.trait_(db), &self_ty);
-                (Box::<[ImplId]>::from(regular), Box::<[BuiltinDeriveImplId]>::from(derived))
-            });
-            salsa::keyed::read(db, salsa::plumbing::AsId::as_id(&krate), salsa::plumbing::AsId::as_id(&key), durability);
-            found
-        }
-        Err(_) => Default::default(),
+    // A trait that had no impls and has some, or the other way: what asked and found none did not look for the type.
+    for trait_ in traits.symmetric_difference(&traits_before) {
+        salsa::keyed::touch(db, impl_key(krate, ImplKeyKind::Trait(*trait_)));
     }
 }
 
-#[salsa::tracked(returns(ref), persist)]
-fn blanket_trait_impls(db: &dyn HirDatabase, key: BlanketImplsOfTrait) -> Box<[ImplId]> {
-    let krate = key.krate(db);
+/// The impls of a trait that a crate has for a type, read by the key of the trait and the type: what the solver asks, and so what a body that needs them depends on, and
+/// not on the index of every trait of the crate, which a flip that gates a derive of another trait changes. A crate that has no impl of the trait is read by the key of the trait alone.
+fn impls_of_a_trait_for_a_type<'db>(
+    db: &'db dyn HirDatabase,
+    krate: Crate,
+    trait_: TraitId,
+    saved: &saved::SavedSimplified,
+    self_ty: &SimplifiedType<'db>,
+) -> (&'db [ImplId], &'db [BuiltinDeriveImplId]) {
     let cell = trait_impls_cell(db, krate);
-    let (found, durability) = salsa::keyed::unrecorded(db, || Box::<[ImplId]>::from(cell.impls(db).blanket_impls(key.trait_(db))));
-    salsa::keyed::read(db, salsa::plumbing::AsId::as_id(&krate), salsa::plumbing::AsId::as_id(&key), durability);
+    let scope = salsa::plumbing::AsId::as_id(&krate);
+    let (has_any, durability) = salsa::keyed::unrecorded(db, || cell.impls(db).map.contains_key(&trait_));
+    salsa::keyed::read(db, scope, impl_key(krate, ImplKeyKind::Trait(trait_)), durability);
+    if !has_any {
+        return Default::default();
+    }
+    let (found, durability) = salsa::keyed::unrecorded(db, || cell.impls(db).for_trait_and_self_ty(trait_, self_ty));
+    salsa::keyed::read(db, scope, impl_key(krate, ImplKeyKind::TraitType(trait_, saved)), durability);
+    found
+}
+
+/// The blanket impls of a trait that a crate has, read by the key of the trait's blanket impls.
+fn blanket_impls_of_a_trait<'db>(db: &'db dyn HirDatabase, krate: Crate, trait_: TraitId) -> &'db [ImplId] {
+    let cell = trait_impls_cell(db, krate);
+    let (found, durability) = salsa::keyed::unrecorded(db, || cell.impls(db).blanket_impls(trait_));
+    salsa::keyed::read(db, salsa::plumbing::AsId::as_id(&krate), impl_key(krate, ImplKeyKind::Blanket(trait_)), durability);
     found
 }
 
@@ -1126,7 +1130,7 @@ impl<'db> TraitImpls<'db> {
         }
         for &dep in crates_with_trait_impls(db, krate) {
             if impls_are_asked_by_key(db, dep) {
-                try_visit!(for_each(blanket_trait_impls(db, BlanketImplsOfTrait::new(db, dep, trait_))));
+                try_visit!(for_each(blanket_impls_of_a_trait(db, dep, trait_)));
             } else {
                 try_visit!(for_each(Self::for_crate(db, dep).blanket_impls(trait_)));
             }
@@ -1149,7 +1153,7 @@ impl<'db> TraitImpls<'db> {
         for &dep in crates_with_trait_impls(db, krate) {
             match &saved {
                 Some(ty) if impls_are_asked_by_key(db, dep) => {
-                    let (regular, derived) = trait_impls_for_type(db, TraitImplsForType::new(db, dep, trait_, ty.clone()));
+                    let (regular, derived) = impls_of_a_trait_for_a_type(db, dep, trait_, ty, self_ty);
                     try_visit!(for_each(regular, derived));
                 }
                 _ => {
