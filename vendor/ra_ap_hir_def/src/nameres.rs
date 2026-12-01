@@ -1760,7 +1760,7 @@ impl DefMap {
     }
 
     /// The macro each macro definition made: a finished crate's map says it beside itself.
-    pub(crate) fn macro_definitions<'a>(&'a self, db: &'a dyn SourceDatabase) -> &'a FxHashMap<ErasedAstId, MacroId> {
+    pub fn macro_definitions<'a>(&'a self, db: &'a dyn SourceDatabase) -> &'a FxHashMap<ErasedAstId, MacroId> {
         if self.frozen && self.block.is_none() {
             &crate_extras(db, self.krate).macro_def_to_macro_id
         } else {
