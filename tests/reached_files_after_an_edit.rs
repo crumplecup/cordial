@@ -8,8 +8,19 @@ use cordial::{CfgPlanning, CrateTarget, SemanticCargoOptions, SemanticContextKey
 use miette::{IntoDiagnostic, Result};
 use std::path::PathBuf;
 
+/// What a crate has besides the files that each have the attribute.
+#[derive(Clone, Copy, Default)]
+struct Shape {
+    /// A type in each file that `kani` makes not derive anything.
+    derived: bool,
+    /// A function in each file that compares two values of that type.
+    asks: bool,
+    /// A module, in a file of its own, that only `kani` declares.
+    gated: bool,
+}
+
 /// A crate of `files` files, each with a function that `kani` makes not instrumented, one that calls it, and a type that `kani` makes not derive anything (nothing asks for what it derives).
-fn workspace(files: usize, derived: bool, asks: bool, attribute: &str) -> Result<tempfile::TempDir> {
+fn workspace(files: usize, shape: Shape, attribute: &str) -> Result<tempfile::TempDir> {
     let root = tempfile::tempdir().into_diagnostic()?;
     let write = |path: &str, text: &str| -> Result<()> {
         let path = root.path().join(path);
@@ -17,6 +28,7 @@ fn workspace(files: usize, derived: bool, asks: bool, attribute: &str) -> Result
         std::fs::write(path, text).into_diagnostic()
     };
     write("Cargo.toml", "[package]\nname='host'\nversion='0.1.0'\nedition='2024'\n[workspace]\n")?;
+    let Shape { derived, asks, gated } = shape;
     let mut library = String::from("#[cfg(kani)]\npub fn harness() {}\n");
     // A crate with a trait impl that no context touches, as a crate of any size has: the derives are not its only ones.
     if derived {
@@ -33,14 +45,18 @@ fn workspace(files: usize, derived: bool, asks: bool, attribute: &str) -> Result
             ),
         )?;
     }
+    if gated {
+        library.push_str("#[cfg(kani)]\npub mod proofs;\n");
+        write("src/proofs.rs", "pub fn proof() -> u32 { 1 }\npub fn another() -> u32 { proof() }\n")?;
+    }
     write("src/lib.rs", &library)?;
     Ok(root)
 }
 
 /// What the context ran in a run after an edit of `src/m0.rs`, over `files` files: the queries it executed, and the files it read.
-fn ran_after_an_edit(files: usize, derived: bool, asks: bool) -> Result<(u64, u64, u64, std::collections::BTreeMap<String, u64>)> {
+fn ran_after_an_edit(files: usize, shape: Shape) -> Result<(u64, u64, u64, std::collections::BTreeMap<String, u64>)> {
     cordial::init_tracing();
-    let root = workspace(files, derived, asks, "#[cfg_attr(not(kani), tracing::instrument)]")?;
+    let root = workspace(files, shape, "#[cfg_attr(not(kani), tracing::instrument)]")?;
     let state = tempfile::tempdir().into_diagnostic()?;
     let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
     let options = SemanticCargoOptions::default()
@@ -77,7 +93,7 @@ fn ran_after_an_edit(files: usize, derived: bool, asks: bool) -> Result<(u64, u6
     let metrics = cordial::read_run_metrics(&store);
     let mut causes: Vec<(String, u64)> = metrics.values().iter().filter(|(name, _)| name.starts_with("stale.") && name.ends_with(".memos") && name.contains("contexts")).map(|(name, count)| (name.clone(), *count)).collect();
     causes.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-    tracing::info!(target: "cordial::specimen", files, derived, causes = ?causes.iter().take(30).collect::<Vec<_>>(), "what made memos out of date in the context");
+    tracing::info!(target: "cordial::specimen", files, derived = shape.derived, causes = ?causes.iter().take(30).collect::<Vec<_>>(), "what made memos out of date in the context");
     let rows: Vec<_> = cordial::read_run_metrics(&store).contexts().iter().skip(before).cloned().collect();
     assert_eq!(rows.len(), 1, "the one context is analysed once: {rows:?}");
     let row = &rows[0];
@@ -89,12 +105,12 @@ fn ran_after_an_edit(files: usize, derived: bool, asks: bool) -> Result<(u64, u6
 type Growth = (u64, u64, Vec<(i64, String)>);
 
 /// What a run after an edit to one file executes more of over 36 files than over 12, for a crate of the shape.
-fn growth(derived: bool, asks: bool) -> Result<Growth> {
-    let (small, _, _, small_ran) = ran_after_an_edit(12, derived, asks)?;
-    let (large, _, _, large_ran) = ran_after_an_edit(36, derived, asks)?;
+fn growth(shape: Shape) -> Result<Growth> {
+    let (small, _, _, small_ran) = ran_after_an_edit(12, shape)?;
+    let (large, _, _, large_ran) = ran_after_an_edit(36, shape)?;
     let mut grew: Vec<(i64, String)> = large_ran.iter().map(|(name, count)| (*count as i64 - small_ran.get(name).copied().unwrap_or(0) as i64, name.clone())).filter(|(by, _)| *by > 0).collect();
     grew.sort_by_key(|(by, _)| std::cmp::Reverse(*by));
-    tracing::info!(target: "cordial::specimen", derived, small, large, grew = ?grew.iter().take(12).collect::<Vec<_>>(), "what the context ran over 12 files and over 36, and which queries ran more");
+    tracing::info!(target: "cordial::specimen", derived = shape.derived, small, large, grew = ?grew.iter().take(12).collect::<Vec<_>>(), "what the context ran over 12 files and over 36, and which queries ran more");
     Ok((small, large, grew))
 }
 
@@ -102,7 +118,7 @@ fn growth(derived: bool, asks: bool) -> Result<Growth> {
 /// bodies or the inference of a function that the edit did not reach.
 #[test]
 fn an_attribute_that_nothing_calls_makes_a_context_run_nothing_again_in_files_the_edit_did_not_reach() -> Result<()> {
-    let (small, large, grew) = growth(false, false)?;
+    let (small, large, grew) = growth(Shape::default())?;
     // What runs again for each file that has the attribute is what reads the atom: its item tree, the flags of its attributes and the declarations of its module. Not the
     // signature, the predicates, the environment, the body and the inference of each function in it, which was 26 queries for each file.
     assert!(large <= small + (36 - 12) * 8, "the queries the context executes grow by more than the readers of the atom for each file the edit cannot reach: {small} over 12 files, {large} over 36: {grew:?}");
@@ -113,7 +129,7 @@ fn an_attribute_that_nothing_calls_makes_a_context_run_nothing_again_in_files_th
 /// in its file read nothing of what it derived.
 #[test]
 fn a_derive_that_nothing_asks_for_makes_a_context_run_nothing_again_in_the_functions_beside_it() -> Result<()> {
-    let (small, large, grew) = growth(true, false)?;
+    let (small, large, grew) = growth(Shape { derived: true, ..Shape::default() })?;
     // What names a macro in an attribute is resolved from the scope that holds the item and not from inside it: from inside a function it is the function's signature and the
     // scopes of its expressions that run, for every function in every file the context reaches.
     for query in ["FunctionSignature", "ExprScopes", "StructSignature"] {
@@ -130,10 +146,22 @@ fn a_derive_that_nothing_asks_for_makes_a_context_run_nothing_again_in_the_funct
 /// more of them over 24 more files, and now what is left is the function that compares, once in the ordinary build and once in the context (48 and 48).
 #[test]
 fn a_restored_run_says_which_impls_changed_and_not_that_all_of_them_did() -> Result<()> {
-    let (_, _, grew) = growth(true, true)?;
+    let (_, _, grew) = growth(Shape { derived: true, asks: true, ..Shape::default() })?;
     let more = |query: &str| grew.iter().find(|(_, name)| name.starts_with(query)).map_or(0, |(by, _)| *by);
     let files_more = 36 - 12;
     assert!(more("direct_facts") <= files_more * 2, "the facts of functions that ask nothing of the impls run again for each file: {grew:?}");
     assert!(more("InferenceResult") <= files_more * 2, "the inference of functions that ask nothing of the impls runs again for each file: {grew:?}");
+    Ok(())
+}
+
+/// A module that only `kani` declares, in a file of its own: the context turns it on, and what turns on is the module's own files. The files beside it run no more for it than
+/// they do for the same crate without it: one query for each file at most (the table of the files' owners, which is read by key).
+#[test]
+fn a_module_that_only_the_context_declares_makes_a_context_run_nothing_more_in_files_beside_it() -> Result<()> {
+    let (small_without, large_without, _) = growth(Shape::default())?;
+    let (small, large, grew) = growth(Shape { gated: true, ..Shape::default() })?;
+    let without = large_without as i64 - small_without as i64;
+    let with = large as i64 - small as i64;
+    assert!(with <= without + (36 - 12), "the context runs {with} more over 24 more files for a module that only it declares, against {without} without it: {grew:?}");
     Ok(())
 }

@@ -3,6 +3,21 @@
 Supersedes the status sections of `contexts-as-flips-handoff.md` (2026-11-25). Read `contexts-as-flips.md` for the plan and
 `CLAUDE.md` for the rules. This file is what a new agent needs to pick up the unfinished work without repeating this session.
 
+## Update (2026-12-01): what a run after an edit still re-reads in the files it reaches, from unit tests and not from a measurement
+
+`tests/reached_files_after_an_edit.rs` runs the same edit over 12 and over 36 files that a context reaches and the edit does not, and reads what grew (executions by query, in a process that took up the saved state). Each shape below is a test.
+
+| Shape | What grew per extra file before | Cause | Done |
+|---|---|---|---|
+| `#[cfg_attr(not(kani), tracing::instrument)]` on functions | 26 queries | `AttrFlags::query` was a query that read the cfg atoms of every `cfg_attr`, so what asked for the flags depended on the atom | `attr_flag_bits`, persisted, on the bits: what asks depends on the answer (`2f4e9bdc`) |
+| the above, with `#[cfg_attr(not(kani), derive(..))]` on a type and a function that compares it | 46 | A restored process had the cells of each crate's impls and nothing that remembered the impls they were made from, so the first cell it made said every key had changed. And the key of a trait (the crate has some impl of it) was read by every body that asked of any type | The impls of the cells are taken up when the state is restored, as the maps' are; the trait's key is not read or touched (`b92cc553`) |
+| the above | 3 signatures and 3 expression scopes | The path of an attribute (`tracing::instrument`) was resolved from inside the function it is on, which runs the function's signature and the scopes of its expressions, for every function of every file the context reaches | Resolved from the scope that holds the item (`227f608f`) |
+| a module that only `kani` declares | none | The owner table is read by key | Nothing more than one query for each file beside it |
+
+What a reached file still costs, which is what reads the atom and not what is beside it: the item tree three times (`file_item_tree_query`), the flags of its attributes four to six times, the declarations of its module twice, the parse, and the facts of the file for the context. The function that compares runs once in the ordinary build and once in the context, which is right.
+
+Not done: the item tree, the flags and the declarations run for each state the file is in (the flip in and the flip out), because the value of the one is replaced by the other; a reading of a file for a context that is kept across runs. They are five or six queries for each file the context reaches and not 26 or 46, and they are what is left to take away if a measure on amenable says they matter.
+
 ## Update (2026-11-30): what the second perf record said, and what changed because of it
 
 The record of 85a614f0 (cold 518.7 s, warm 42.9 s, incremental 332.9 s) was slower than the one before it (460.6, 38.7, 231.4). What it showed, and what was done:
