@@ -1473,6 +1473,103 @@ fn flipping_an_atom_that_only_an_attribute_on_an_item_in_a_body_names_runs_no_in
     }
 }
 
+/// What the flipped state is kept as: forgotten at the flip out and made again at the next flip in (as it is), or kept as a layer of the memos the flip replaced.
+#[derive(Clone, Copy, Debug)]
+enum Flipped {
+    Forgotten,
+    AsALayer,
+}
+
+/// What executes at each step of a flip in, a flip out and a second flip in, of `files` files that each have an attribute macro that `kani` takes off, and what each step reads
+/// of the item trees and the impls: the same for a flip kept as a layer as for one forgotten, and not the same in the two cfgs.
+fn executed_by_the_steps_of_a_flip(files: usize, flipped: Flipped) -> ([usize; 4], [u64; 5]) {
+    let executed = Runs::default();
+    let subscriber = tracing_subscriber::registry().with(executed.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        let files: Vec<(String, String)> = std::iter::once(("lib.rs".to_owned(), (0..files).map(|n| format!("pub mod m{n};\n")).collect::<String>()))
+            .chain((0..files).map(|n| (format!("m{n}.rs"), format!("#[cfg_attr(not(kani), my::instrument)]\npub fn f{n}() -> u32 {{ {n} }}\n#[cfg(kani)]\npub fn harness{n}() {{}}\npub struct S{n}(pub u32);\nimpl S{n} {{ #[cfg_attr(not(kani), my::instrument)] pub fn get(&self) -> u32 {{ self.0 }} }}\n"))))
+            .collect();
+        let borrowed: Vec<(&str, &str)> = files.iter().map(|(name, text)| (name.as_str(), text.as_str())).collect();
+        let (mut db, krate) = crate_of(&borrowed, CfgOptions::default());
+        // What is read, and a number for what it says: the item trees of the files and the macro calls of the impls.
+        let everything = |db: &RootDatabase| -> u64 {
+            use std::hash::{Hash, Hasher};
+            read_methods(db, krate);
+            infer_bodies(db, krate);
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            let mut modules: Vec<_> = crate_def_map(db, krate).modules(db).map(|(_, module)| module).collect();
+            modules.sort_by_key(|module| format!("{:?}", module.origin));
+            for module in modules {
+                if let Some(file) = module.origin.file_id() {
+                    format!("{:?}", ra_ap_hir_def::item_tree::file_item_tree(db, file.into(), krate)).hash(&mut hasher);
+                }
+                // What the map declares: the function only `kani` declares is in it in one state and not in the other.
+                module.scope.declarations().count().hash(&mut hasher);
+                for implementation in module.scope.impls().collect::<Vec<_>>() {
+                    let (items, _) = ra_ap_hir_def::nameres::assoc::ImplItems::of(db, implementation);
+                    items.macro_calls.len().hash(&mut hasher);
+                }
+            }
+            hasher.finish()
+        };
+        let ordinary = everything(&db);
+        let start = salsa::plumbing::current_revision(&db);
+        if let Flipped::AsALayer = flipped {
+            <dyn salsa::Database>::record_memo_layer(&mut db);
+        }
+        let mut kani = CfgOptions::default();
+        kani.insert_atom(Symbol::intern("kani"));
+
+        let before = executed.now();
+        krate.set_cfg_options(&mut db).to(kani.clone());
+        let first_in_said = everything(&db);
+        let first_in: usize = executed.since(&before).values().sum();
+
+        let before = executed.now();
+        krate.set_cfg_options(&mut db).to(CfgOptions::default());
+        let layer = match flipped {
+            Flipped::Forgotten => {
+                let _ = <dyn salsa::Database>::forget_memos_changed_after(&mut db, start);
+                None
+            }
+            Flipped::AsALayer => Some(<dyn salsa::Database>::end_memo_layer(&mut db)),
+        };
+        let out_said = everything(&db);
+        let out: usize = executed.since(&before).values().sum();
+
+        let before = executed.now();
+        krate.set_cfg_options(&mut db).to(kani);
+        let layer = layer.map(|layer| <dyn salsa::Database>::swap_memo_layer(&mut db, layer));
+        let second_in_said = everything(&db);
+        let second_in: usize = executed.since(&before).values().sum();
+
+        let before = executed.now();
+        krate.set_cfg_options(&mut db).to(CfgOptions::default());
+        if let Some(layer) = layer {
+            let _ = <dyn salsa::Database>::swap_memo_layer(&mut db, layer);
+        }
+        let second_out_said = everything(&db);
+        let second_out: usize = executed.since(&before).values().sum();
+        ([first_in, out, second_in, second_out], [ordinary, first_in_said, out_said, second_in_said, second_out_said])
+    })
+}
+
+#[test]
+fn a_flip_kept_as_a_layer_is_swapped_in_and_out_without_running_what_it_changed_again() {
+    let _serial = SERIAL.lock().unwrap();
+    let (forgotten, said_forgotten) = executed_by_the_steps_of_a_flip(12, Flipped::Forgotten);
+    let (layered, said_layered) = executed_by_the_steps_of_a_flip(12, Flipped::AsALayer);
+    let (larger, _) = executed_by_the_steps_of_a_flip(36, Flipped::AsALayer);
+    assert!(forgotten[0] > 0 && forgotten[1] > 0, "not vacuous: the flip runs what the atom changed, and the flip out runs it again when it is forgotten: {forgotten:?}");
+    assert_ne!(said_layered[0], said_layered[1], "not vacuous: the flipped state says something the ordinary does not: {said_layered:?}");
+    assert_eq!(said_layered, said_forgotten, "what each step reads is the same kept as a layer as forgotten");
+    assert_eq!(said_layered[0], said_layered[2], "the flip out gives the ordinary state back");
+    assert_eq!(said_layered[1], said_layered[3], "the second flip in gives the flipped state back");
+    assert_eq!(said_layered[0], said_layered[4], "and the second flip out the ordinary state");
+    assert!(layered[1..].iter().all(|steps| *steps <= 2), "a swap runs the atom's query and nothing more: {layered:?}");
+    assert_eq!(layered[1..], larger[1..], "and not more for more files: {layered:?} over 12 files, {larger:?} over 36");
+}
+
 #[test]
 fn the_modules_of_a_blocks_map_are_the_blocks_and_not_the_crates() {
     let _serial = SERIAL.lock().unwrap();

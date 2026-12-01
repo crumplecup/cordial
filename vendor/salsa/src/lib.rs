@@ -366,7 +366,7 @@ pub use self::revision::Revision;
 pub use self::runtime::Runtime;
 pub use self::salsa_value::SalsaValue;
 pub use self::storage::{Storage, StorageHandle};
-pub use self::zalsa::IngredientIndex;
+pub use self::zalsa::{IngredientIndex, MemoLayer};
 pub use self::zalsa_local::CancellationToken;
 pub use crate::attach::{attach, attach_allow_change, with_attached_database};
 pub use crate::interned::{HashEqLike, Lookup};

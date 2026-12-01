@@ -40,7 +40,7 @@ impl<C: Configuration> DeletedEntries<C> {
 }
 
 /// A wrapper around `NonNull` that frees the allocation when it is dropped.
-struct SharedBox<T>(NonNull<T>);
+pub(super) struct SharedBox<T>(pub(super) NonNull<T>);
 
 impl<T> Drop for SharedBox<T> {
     fn drop(&mut self) {

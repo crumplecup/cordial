@@ -89,6 +89,30 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
         self.zalsa_mut().forget_memos_for_inputs(inputs)
     }
 
+    /// Keep the memos that queries replace when they run again, from now until `end_memo_layer`.
+    ///
+    /// **WARNING:** Cancels other database handles if any exist, like a write.
+    #[doc(hidden)]
+    fn record_memo_layer(&mut self) {
+        self.zalsa_mut().record_memo_layer();
+    }
+
+    /// Put back the memos that were replaced since `record_memo_layer`, as they were, and give back the ones they replaced.
+    ///
+    /// **WARNING:** Cancels other database handles if any exist, like a write.
+    #[doc(hidden)]
+    fn end_memo_layer(&mut self) -> crate::zalsa::MemoLayer {
+        self.zalsa_mut().end_memo_layer()
+    }
+
+    /// Swap a layer's memos with the ones in their slots.
+    ///
+    /// **WARNING:** Cancels other database handles if any exist, like a write.
+    #[doc(hidden)]
+    fn swap_memo_layer(&mut self, layer: crate::zalsa::MemoLayer) -> crate::zalsa::MemoLayer {
+        self.zalsa_mut().swap_memo_layer(layer)
+    }
+
     /// Forget every query result whose value changed after `revision`: what a cfg that was flipped and flipped
     /// back made of the crate while it was flipped. A value that did not change is kept, and is valid when the
     /// cfg is back; one that did is a flipped state's, and is not verified or saved. Memos that are inputs'

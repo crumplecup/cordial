@@ -693,6 +693,69 @@ impl Zalsa {
             .collect()
     }
 
+    /// Start keeping the memos that queries replace when they run again, so that the state before can be put back (see `Database::record_memo_layer`).
+    #[doc(hidden)]
+    pub fn record_memo_layer(&mut self) {
+        for ingredient in self.ingredients() {
+            if let Some(function) = ingredient.as_function() {
+                function.record_replaced_memos(true);
+            }
+        }
+    }
+
+    /// Put back the memos the recording kept (the state before the flip) and give back the ones that were there (the flipped state's), as a layer to swap in again.
+    #[doc(hidden)]
+    pub fn end_memo_layer(&mut self) -> MemoLayer {
+        let mut layer = MemoLayer::default();
+        let mut kept = Vec::new();
+        for ingredient in self.ingredients() {
+            if let Some(function) = ingredient.as_function() {
+                let taken = function.take_replaced_memos();
+                if !taken.is_empty() {
+                    kept.push((ingredient.ingredient_index(), taken));
+                }
+                let makers = function.take_replaced_struct_makers();
+                if !makers.is_empty() {
+                    layer.stale.push((ingredient.ingredient_index(), makers));
+                }
+            }
+        }
+        for (index, entries) in kept {
+            if let Some(function) = self.lookup_ingredient(index).as_function() {
+                // SAFETY: `&mut self` is exclusive access to the storage.
+                let displaced = unsafe { function.swap_in_memos(self, entries) };
+                layer.entries.push((index, displaced));
+            }
+        }
+        self.make_layer_stale(&layer);
+        layer
+    }
+
+    /// Make out of date the memos that made tracked structs and that the flip ran again: they are not in the layer, and run against the state that was swapped in.
+    fn make_layer_stale(&self, layer: &MemoLayer) {
+        for (index, ids) in &layer.stale {
+            if let Some(function) = self.lookup_ingredient(*index).as_function() {
+                // SAFETY: Called with exclusive access to the storage.
+                unsafe { function.make_memos_out_of_date(self, ids) };
+            }
+        }
+    }
+
+    /// Put a layer's memos in their slots and give back what was there: the same swap whichever way it goes.
+    #[doc(hidden)]
+    pub fn swap_memo_layer(&mut self, layer: MemoLayer) -> MemoLayer {
+        let mut swapped = MemoLayer { stale: layer.stale.clone(), ..MemoLayer::default() };
+        for (index, entries) in layer.entries {
+            if let Some(function) = self.lookup_ingredient(index).as_function() {
+                // SAFETY: `&mut self` is exclusive access to the storage.
+                let displaced = unsafe { function.swap_in_memos(self, entries) };
+                swapped.entries.push((index, displaced));
+            }
+        }
+        self.make_layer_stale(&swapped);
+        swapped
+    }
+
     /// Remove every memo keyed directly by these ids (see `Database::forget_memos_for_inputs`).
     #[doc(hidden)]
     pub fn forget_memos_for_inputs(&mut self, inputs: &[Id]) -> u64 {
@@ -1125,4 +1188,29 @@ pub(crate) unsafe fn transmute_data_mut_ptr<T: ?Sized, U>(t: &mut T) -> &mut U {
     let u: *mut U = t as *mut U;
     // SAFETY: the caller must guarantee that `T` is a wide pointer for `U`
     unsafe { &mut *u }
+}
+
+/// The memos of one state of a flip, by query and key: what a flip changed, kept as it was computed, to be put back in the slots when the state comes back.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct MemoLayer {
+    entries: Vec<(IngredientIndex, Vec<(Id, Box<dyn std::any::Any + Send>)>)>,
+    /// The memos that made tracked structs and that the flip ran again: made out of date at each swap, and not swapped.
+    stale: Vec<(IngredientIndex, Vec<Id>)>,
+}
+
+impl MemoLayer {
+    /// How many memos the layer holds.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.iter().map(|(_, entries)| entries.len()).sum()
+    }
+
+    /// Whether it holds none.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
