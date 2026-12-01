@@ -93,12 +93,12 @@ impl SourceObservability {
     pub(crate) fn collect_with(
         root: &Path,
         held: &crate::loader::held_files::HeldFiles,
-        mut collect: impl FnMut(&Path, &Path) -> CordialResult<ObservabilityFile>,
+        mut collect: impl FnMut(&Path, &Path) -> CordialResult<Option<ObservabilityFile>>,
     ) -> CordialResult<Self> {
         let mut files = Vec::new();
         for tree in held.scan_trees(root) {
             for path in held.under(&tree) {
-                files.push(collect(path, &tree)?);
+                files.extend(collect(path, &tree)?);
             }
         }
         files.sort_by(|a, b| a.relative.cmp(&b.relative));

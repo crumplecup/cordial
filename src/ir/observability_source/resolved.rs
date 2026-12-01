@@ -47,23 +47,24 @@ impl SourceObservability {
     #[tracing::instrument(level = "debug", skip(self, other))]
     #[hotpath::measure]
     pub(crate) fn merge_context(&mut self, other: Self) {
+        let mut at: std::collections::HashMap<std::path::PathBuf, usize> =
+            self.files.iter().enumerate().map(|(index, file)| (file.relative.clone(), index)).collect();
         for file in other.files {
-            let Some(known) = self
-                .files
-                .iter_mut()
-                .find(|known| known.relative == file.relative)
-            else {
+            let Some(&index) = at.get(&file.relative) else {
+                at.insert(file.relative.clone(), self.files.len());
                 self.files.push(file);
                 continue;
             };
+            let known = &mut self.files[index];
+            let mut functions: std::collections::HashMap<_, usize> =
+                known.functions.iter().enumerate().map(|(index, function)| ((function.range.start(), function.range.end()), index)).collect();
             for function in file.functions {
-                match known
-                    .functions
-                    .iter_mut()
-                    .find(|known| known.range == function.range)
-                {
-                    Some(known) => known.body.merge(&function.body),
-                    None => known.functions.push(function),
+                match functions.get(&(function.range.start(), function.range.end())) {
+                    Some(&index) => known.functions[index].body.merge(&function.body),
+                    None => {
+                        functions.insert((function.range.start(), function.range.end()), known.functions.len());
+                        known.functions.push(function);
+                    }
                 }
             }
             for print in file.prints {

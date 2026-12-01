@@ -38,12 +38,13 @@ impl SourceDatabase {
         &self,
         graph: &mut CrateIr,
         context: &crate::ContextCrates,
+        unchanged: &dyn Fn(&std::path::Path, ra_ap_ide_db::base_db::FileId) -> bool,
     ) -> CordialResult<()> {
         use crate::IrView;
         let mut inventory = graph.source_observability()?;
         let seen = {
             let _project = crate::Segment::begin("project");
-            self.project_observability(inventory.crate_root(), Some(context))?
+            self.project_observability(inventory.crate_root(), Some(context), unchanged)?
         };
         let _merge = crate::Segment::begin("merge");
         inventory.merge_context(seen);

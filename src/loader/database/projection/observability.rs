@@ -7,16 +7,21 @@ use ra_ap_ide_db::base_db::SourceDatabase as RaSourceDatabase;
 use std::path::Path;
 
 impl SourceDatabase {
-    #[tracing::instrument(level = "debug", skip(self), err(level = "warn"))]
+    #[tracing::instrument(level = "debug", skip(self, unchanged), err(level = "warn"))]
     #[hotpath::measure(impl_type = "SourceDatabase")]
     pub(in crate::loader::database) fn project_observability(
         &self,
         root: &Path,
         context: Option<&crate::ContextCrates>,
+        unchanged: &dyn Fn(&Path, ra_ap_vfs::FileId) -> bool,
     ) -> CordialResult<SourceObservability> {
         let held = self.held_files(root)?;
         SourceObservability::collect_with(root, &held, |path, tree| {
             let original = self.file_id(path)?;
+            // A file the context cannot change is the ordinary build's, which the inventory the context is merged into has.
+            if unchanged(path, original) {
+                return Ok(None);
+            }
             // A context is flipped in the ordinary crates: the file is the ordinary build's.
             let file = original;
             let key = ScanKey::new(
@@ -29,8 +34,8 @@ impl SourceDatabase {
                 false,
             );
             match ra_ap_hir::attach_db(&self.db, || scan_queries::observability_file(&self.db, key)) {
-                Some(found) => Ok(found.clone()),
-                None => self.observability_direct(file, path, tree, root),
+                Some(found) => Ok(Some(found.clone())),
+                None => self.observability_direct(file, path, tree, root).map(Some),
             }
         })
     }
