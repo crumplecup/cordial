@@ -64,20 +64,13 @@ fn ran_after_an_edit(files: usize, shape: Shape) -> Result<(u64, u64, u64, std::
         .with_cfg_planning(CfgPlanning::Explicit);
     let mut paths: Vec<PathBuf> = vec![root.path().join("src/lib.rs")];
     paths.extend((0..files).map(|file| root.path().join(format!("src/m{file}.rs"))));
-    // The queries a run executes are counted by the layer that reads Salsa's events: a run without it says it executed none.
+    // The queries a run executes and the rows of its contexts are counted by the layers `init_tracing` installs.
     let run = || -> Result<()> {
-        use tracing_subscriber::{Layer, layer::SubscriberExt};
-        let counting = tracing_subscriber::registry()
-            .with(cordial::LiveLayer.with_filter(cordial::live_filter()))
-            .with(cordial::MetricsLayer.with_filter(cordial::metrics_filter_with(false)))
-            .with(cordial::tracing_fmt_layer());
-        tracing::subscriber::with_default(counting, || {
-            SourceDatabase::load_saved(root.path(), &options, Some(saved.clone()))
-                .into_diagnostic()?
-                .project(&CrateTarget::new("host", root.path()), &paths)
-                .into_diagnostic()
-                .map(|_| ())
-        })
+        SourceDatabase::load_saved(root.path(), &options, Some(saved.clone()))
+            .into_diagnostic()?
+            .project(&CrateTarget::new("host", root.path()), &paths)
+            .into_diagnostic()
+            .map(|_| ())
     };
     run()?;
     let mut text = std::fs::read_to_string(root.path().join("src/m0.rs")).into_diagnostic()?;
@@ -108,6 +101,7 @@ type Growth = (u64, u64, Vec<(i64, String)>);
 fn growth(shape: Shape) -> Result<Growth> {
     let (small, _, _, small_ran) = ran_after_an_edit(12, shape)?;
     let (large, _, _, large_ran) = ran_after_an_edit(36, shape)?;
+    assert!(small > 0 && large > small, "the queries the context executes are counted: {small} over 12 files, {large} over 36");
     let mut grew: Vec<(i64, String)> = large_ran.iter().map(|(name, count)| (*count as i64 - small_ran.get(name).copied().unwrap_or(0) as i64, name.clone())).filter(|(by, _)| *by > 0).collect();
     grew.sort_by_key(|(by, _)| std::cmp::Reverse(*by));
     tracing::info!(target: "cordial::specimen", derived = shape.derived, small, large, grew = ?grew.iter().take(12).collect::<Vec<_>>(), "what the context ran over 12 files and over 36, and which queries ran more");

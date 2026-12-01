@@ -138,7 +138,7 @@ fn init_tracing_with_default(default_filter: &str) {
     let filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter));
     // Through `host::stderr`, as every command's output is. The run's metrics are counted beside the log, each layer under a filter of
-    // its own, so that a test reads what its run did as numbers and has the log of it too: a test that installs a subscriber of its own
+    // its own (the live status counts the queries Salsa executed, as it does in a run of the command), so that a test reads what its run did as numbers and has the log of it too: a test that installs a subscriber of its own
     // for the metrics replaces this one, and the log of what it ran is gone.
     use tracing_subscriber::Layer as _;
     use tracing_subscriber::layer::SubscriberExt as _;
@@ -149,6 +149,7 @@ fn init_tracing_with_default(default_filter: &str) {
                 .with_writer(crate::host::stderr)
                 .with_filter(filter),
         )
+        .with(crate::LiveLayer.with_filter(crate::live_filter()))
         .with(crate::MetricsLayer.with_filter(crate::metrics_filter()))
         .try_init();
 }
