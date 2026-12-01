@@ -1200,8 +1200,6 @@ pub(crate) struct DefMapPair {
     /// What the map says that no name resolution reads, so that a map that says something more of it (a macro
     /// defined, a derive with helpers, in a module the cfg adds) is the map it was.
     pub(crate) extras: Arc<DefMapExtras>,
-    /// What the map was made from, which a process that takes up the state needs to take what an edit did not change from it (see `previous`).
-    pub(crate) record: Arc<previous::Record>,
 }
 
 /// How a map differs from the one it was, as counts and a first example of each: what only the old one has, what only the
@@ -1348,10 +1346,22 @@ fn crate_module_cells(db: &dyn SourceDatabase, crate_id: Crate) -> Arc<FxIndexMa
 }
 
 /// What a crate's map was made from, as a query of its own and saved: a process that takes up the state reads it before anything is written, for the map it makes after an edit to
-/// take from the one before what the edit did not change.
+/// take from the one before what the edit did not change. It is made when a state is about to be saved (`prime_crate_records`) and not by every map a flip makes: it hashes the tree
+/// of every file the map was made from, and a flipped map is not saved.
 #[salsa::tracked(returns(ref), persist)]
 pub(crate) fn crate_record(db: &dyn SourceDatabase, crate_id: Crate) -> Arc<previous::Record> {
-    Arc::clone(&crate_local_def_map(db, crate_id).record)
+    // The map the record is of: what is read here is made again when the map is.
+    let _ = crate_local_def_map(db, crate_id);
+    Arc::new(previous::record_of_last_map(db, crate_id))
+}
+
+/// Make the record of the map of each crate of the workspace, so that the state that is saved holds it.
+pub fn prime_crate_records(db: &dyn SourceDatabase, crates: &[Crate]) {
+    for &krate in crates {
+        if krate.origin(db).is_local() {
+            let _ = crate_record(db, krate);
+        }
+    }
 }
 
 #[salsa::tracked(returns(ref), persist)]
@@ -1502,8 +1512,8 @@ pub(crate) fn crate_local_def_map(db: &dyn SourceDatabase, crate_id: Crate) -> D
     let seeded = if recalled.is_none() { previous::take_seed(db, crate_id) } else { None };
     touch_changed_names(db, crate_id, recalled.as_deref().map(|built| &built.modules).or(seeded.as_ref()), &held);
     let def_map = Arc::new(def_map);
-    let record = previous::remember(db, crate_id, &def_map, held, reads, said, read);
-    DefMapPair { def_map, local: Arc::new(local_def_map), cells: Arc::new(cells), extras: Arc::new(extras), record: Arc::new(record) }
+    previous::remember(db, crate_id, &def_map, held, reads, said, read);
+    DefMapPair { def_map, local: Arc::new(local_def_map), cells: Arc::new(cells), extras: Arc::new(extras) }
 }
 
 #[salsa::tracked(returns(ref), persist)]

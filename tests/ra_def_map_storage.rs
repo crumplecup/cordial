@@ -210,6 +210,8 @@ impl Fixture {
 
     /// What a session does when it takes up a state: the cells' modules and the record are taken before anything is written.
     fn restore_as_a_session_does(&mut self) {
+        // What a session does before it saves: what each map was made from is made, so that the state holds it.
+        ra_ap_hir_def::nameres::prime_crate_records(&self.db, &ra_ap_ide_db::base_db::all_crates(&self.db));
         self.restore();
         ra_ap_hir_def::nameres::seed_previous_maps_from_cells(&mut self.db);
     }

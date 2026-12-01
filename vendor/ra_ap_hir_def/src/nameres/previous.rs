@@ -247,8 +247,7 @@ pub(crate) struct Record {
 pub(crate) fn seed_from_cells(db: &dyn SourceDatabase) {
     use salsa::plumbing::FromId as _;
     let kept = salsa::plumbing::extension::<Previous, _>(db);
-    let mut seeds = kept.1.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if seeds.is_some() {
+    if kept.1.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_some() {
         return;
     }
     let mut taken: FxHashMap<Crate, FxHashMap<ModuleId, crate::nameres::LazyModuleData>> = FxHashMap::default();
@@ -279,7 +278,7 @@ pub(crate) fn seed_from_cells(db: &dyn SourceDatabase) {
         recorded,
         "the modules the cells of a restored state hold, and what the maps of the workspace's crates were made from, taken before the first map is made in this process"
     );
-    *seeds = Some(seeded);
+    *kept.1.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(seeded);
 }
 
 /// The modules `krate` had in the cells of a restored state, once: the map made now says what changed against them.
@@ -337,7 +336,7 @@ pub(crate) fn remember(
     reads: Reads,
     diagnostics: FxHashMap<ModuleId, Vec<super::diagnostics::DefDiagnostic>>,
     read: Externals,
-) -> Record {
+) {
     let mut reads = reads;
     reads.locals.extend(read.local.iter().flat_map(|(reader, modules)| modules.iter().map(move |module| (*reader, *module))));
     tracing::info!(
@@ -378,15 +377,29 @@ pub(crate) fn remember(
         }
     }
     let built = Built { reads, externals, unattributed, paths, diagnostics, root: map.root, modules, trees };
-    // Only the map of a crate of the workspace is taken up after an edit: a crate of another place has none to say what it was made from, and hashing every tree and every module it read is for nothing.
-    let record = if krate.origin(db).is_local() { built.record(db, krate) } else { built.empty_record() };
     let kept = salsa::plumbing::extension::<Previous, _>(db);
     kept.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(krate, std::sync::Arc::new(built));
     // What a restored state held of the crate is what this map replaces.
     if let Some(seeds) = kept.1.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
         seeds.remove(&krate);
     }
-    record
+}
+
+/// What the map `krate` made last was made from, as a state saves it. A crate that made no map in this process and has no state to take one from says nothing.
+pub(crate) fn record_of_last_map(db: &dyn SourceDatabase, krate: Crate) -> Record {
+    match recall(db, krate) {
+        Some(built) => built.record(db, krate),
+        None => Record {
+            root: crate::nameres::crate_def_map(db, krate).root_module_id(),
+            files: Vec::new(),
+            unresolved: Vec::new(),
+            globs: Vec::new(),
+            locals: Vec::new(),
+            externals: Vec::new(),
+            unattributed: Vec::new(),
+            diagnostics: Vec::new(),
+        },
+    }
 }
 
 /// Forget every crate's map, as a process that was restored from a saved state has none: its cells are there, from the
@@ -457,20 +470,6 @@ impl Built {
             root: record.root,
             modules,
             trees,
-        }
-    }
-
-    /// The record of a map that nothing will take up: it says what the map's root is and nothing else.
-    fn empty_record(&self) -> Record {
-        Record {
-            root: self.root,
-            files: Vec::new(),
-            unresolved: Vec::new(),
-            globs: Vec::new(),
-            locals: Vec::new(),
-            externals: Vec::new(),
-            unattributed: Vec::new(),
-            diagnostics: Vec::new(),
         }
     }
 

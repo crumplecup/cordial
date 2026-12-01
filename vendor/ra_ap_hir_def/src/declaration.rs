@@ -212,6 +212,31 @@ fn enum_in_scope(db: &dyn SourceDatabase, declared_enum: EnumId) -> bool {
     )
 }
 
+/// Whether the module that an item is written in is in the definition map now (or is of a block that exists): an item that is not declared in a module that is, is made of
+/// what that module has, and what asks about it asks the map that has the module; one in a module that is not is asked against a map that does not have it.
+fn module_in_force(db: &dyn SourceDatabase, module: ModuleId) -> bool {
+    match module.block(db) {
+        // SAFETY: the block is of this database, and is not kept.
+        Some(block) => block_exists(db, unsafe { block.to_static() }).is_ok(),
+        None => module_declares(db, module).is_some(),
+    }
+}
+
+/// Whether the definition map has the module the impl is written in.
+pub fn impl_module_in_force(db: &dyn SourceDatabase, implementation: ImplId) -> bool {
+    module_in_force(db, implementation.loc(db).container)
+}
+
+/// Whether the definition map has the module the trait is written in.
+pub fn trait_module_in_force(db: &dyn SourceDatabase, declared_trait: TraitId) -> bool {
+    module_in_force(db, declared_trait.loc(db).container)
+}
+
+/// Whether the definition map has the module the enum is written in.
+pub fn enum_module_in_force(db: &dyn SourceDatabase, declared_enum: EnumId) -> bool {
+    module_in_force(db, declared_enum.loc(db).container)
+}
+
 /// Whether the definition map declares the impl.
 pub fn impl_declaration(db: &dyn SourceDatabase, implementation: ImplId) -> Declaration {
     declaration_of(db, implementation.loc(db).container, || impl_in_scope(db, implementation))

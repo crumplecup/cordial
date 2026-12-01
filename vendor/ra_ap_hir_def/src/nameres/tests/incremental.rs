@@ -123,7 +123,6 @@ pub const BAZ: u32 = 0;
                 "crate_edition",
                 "crate_extra_attrs",
                 "crate_is_proc_macro",
-                "crate_origin",
                 "external_def_map",
             ]
         "#]],
@@ -188,10 +187,6 @@ fn no() {}
                 "EditionedFileId::parse_",
                 "real_span_map",
                 "EnumVariants::of_",
-                "crate_origin",
-                "file_item_tree_stamp",
-                "file_item_tree_stamp",
-                "file_item_tree_stamp",
             ]
         "#]],
         expect![[r#"
@@ -260,10 +255,6 @@ pub struct S {}
                 "MacroCallId::parse_macro_expansion_",
                 "expand_pure_macro_of",
                 "MacroCallId::macro_arg_",
-                "crate_origin",
-                "file_item_tree_stamp",
-                "file_item_tree_stamp",
-                "file_item_tree_stamp",
             ]
         "#]],
         expect![[r#"
@@ -323,8 +314,6 @@ fn f() { foo }
                 "EditionedFileId::parse_",
                 "crate_extra_attrs",
                 "real_span_map",
-                "crate_origin",
-                "file_item_tree_stamp",
                 "file_item_tree_query",
                 "HirFileId::ast_id_map_",
                 "EditionedFileId::parse_",
@@ -342,10 +331,6 @@ fn f() { foo }
                 "expand_proc_macro_of",
                 "MacroCallId::macro_arg_",
                 "proc_macro_span",
-                "crate_origin",
-                "file_item_tree_stamp",
-                "file_item_tree_stamp",
-                "file_item_tree_stamp",
             ]
         "#]],
         expect![[r#"
@@ -463,8 +448,6 @@ pub struct S {}
                 "EditionedFileId::parse_",
                 "crate_extra_attrs",
                 "real_span_map",
-                "crate_origin",
-                "file_item_tree_stamp",
                 "DeclarativeMacroKey < 'db >::expander_",
                 "file_item_tree_query",
                 "HirFileId::ast_id_map_",
@@ -496,10 +479,6 @@ pub struct S {}
                 "expand_proc_macro_of",
                 "MacroCallId::macro_arg_",
                 "proc_macro_span",
-                "crate_origin",
-                "file_item_tree_stamp",
-                "file_item_tree_stamp",
-                "file_item_tree_stamp",
             ]
         "#]],
         expect![[r#"
@@ -615,10 +594,6 @@ m!(Z);
                 "MacroCallId::parse_macro_expansion_",
                 "expand_pure_macro_of",
                 "MacroCallId::macro_arg_",
-                "crate_origin",
-                "file_item_tree_stamp",
-                "file_item_tree_stamp",
-                "file_item_tree_stamp",
                 "crate_modules_in_file",
                 "crate_modules_cell",
                 "crate_module_cell",

@@ -260,12 +260,15 @@ impl SourceDatabase {
         ordinary: &Ordinary,
     ) -> Vec<salsa::Id> {
         let _declared = crate::Segment::begin("declared_keys");
-        let (mut only, mut now, mut before_total) = (Vec::new(), 0u64, 0u64);
+        // What the flipped crates declare that the ordinary build does not (the expansions of a macro call only the flip declares, the impls and items they make) is kept in
+        // the saved state: its ids are never deleted, its queries that are saved are guarded against a module the map does not have, and what the next run's flip in would
+        // make again is then verified and not made. It is counted here and not forgotten.
+        let (mut only, mut now, mut before_total, mut kept) = (Vec::new(), 0u64, 0u64, 0u64);
         for (krate, before) in &ordinary.declared {
             let declared = crate_declared_query_keys(&mut self.db, *krate);
             now += declared.len() as u64;
             before_total += before.len() as u64;
-            only.extend(declared.into_iter().filter(|key| !before.contains(key)));
+            kept += declared.iter().filter(|key| !before.contains(*key)).count() as u64;
         }
         // What the tool saved of those functions is keyed by the function and by its description, which a saved
         // state would verify against an ordinary cfg that has no such function.
@@ -288,6 +291,7 @@ impl SourceDatabase {
             functions_only_flipped = functions_only_here.len() as u64,
             declared_flipped = now,
             declared_ordinary = before_total,
+            declared_only_flipped_and_kept = kept,
             only_flipped = only.len() as u64,
             "what the flipped crates declare that the ordinary build does not"
         );
@@ -466,6 +470,8 @@ impl SourceDatabase {
         use ra_ap_hir_def::{BlockId, EnumId, ImplId, TraitId};
         use salsa::plumbing::FromId as _;
         let _prime = crate::Segment::begin("declared_roots");
+        // What each crate of the workspace's map was made from, so that the state that is saved holds it and a run that takes it up can take from the map what an edit did not change.
+        ra_ap_hir_def::nameres::prime_crate_records(&self.db, &ra_ap_ide_db::base_db::all_crates(&self.db));
         let held = |db: &mut ra_ap_ide_db::RootDatabase, name: &str| salsa::Database::memo_keys(db, &[name]);
         let impls = held(&mut self.db, "ImplItems::of_");
         let traits = held(&mut self.db, "TraitItems::query_with_diagnostics_");
@@ -494,7 +500,8 @@ impl SourceDatabase {
     #[instrument(level = "debug", skip(self))]
     pub(super) fn forget_undeclared_roots(&mut self) {
         use ra_ap_hir_def::declaration::{
-            block_declaration, enum_declaration, impl_declaration, trait_declaration,
+            block_declaration, enum_declaration, enum_module_in_force, impl_declaration, impl_module_in_force,
+            trait_declaration, trait_module_in_force,
         };
         use ra_ap_hir_def::{BlockId, EnumId, ImplId, TraitId};
         use salsa::plumbing::FromId as _;
@@ -508,15 +515,27 @@ impl SourceDatabase {
         let enums = held(&mut self.db, "EnumVariants::of_");
         let blocks = held(&mut self.db, "block_def_map");
         let db = &self.db;
+        // What is not declared in a module the map has is kept: it is what a flip made in the ordinary build's modules (a macro call only the flip declares, and what it made),
+        // its queries ask the map that has the module, and it is what the next run's flip in would make again. What is in a module the map does not have is forgotten: verifying
+        // it asks a map that has no such module.
         let (dead_impls, dead_traits, dead_enums, dead_blocks) = attach_db(db, || {
-            let dead = |keys: &[salsa::Id], declared: &dyn Fn(salsa::Id) -> bool| -> Vec<salsa::Id> {
-                keys.iter().copied().filter(|key| !declared(*key)).collect()
+            let dead = |keys: &[salsa::Id], gone: &dyn Fn(salsa::Id) -> bool| -> Vec<salsa::Id> {
+                keys.iter().copied().filter(|key| gone(*key)).collect()
             };
             (
-                dead(&impls, &|key| impl_declaration(db, ImplId::from_id(key)).is_declared()),
-                dead(&traits, &|key| trait_declaration(db, TraitId::from_id(key)).is_declared()),
-                dead(&enums, &|key| enum_declaration(db, EnumId::from_id(key)).is_declared()),
-                dead(&blocks, &|key| block_declaration(db, BlockId::from_id(key)).is_declared()),
+                dead(&impls, &|key| {
+                    let implementation = ImplId::from_id(key);
+                    !impl_declaration(db, implementation).is_declared() && !impl_module_in_force(db, implementation)
+                }),
+                dead(&traits, &|key| {
+                    let declared_trait = TraitId::from_id(key);
+                    !trait_declaration(db, declared_trait).is_declared() && !trait_module_in_force(db, declared_trait)
+                }),
+                dead(&enums, &|key| {
+                    let declared_enum = EnumId::from_id(key);
+                    !enum_declaration(db, declared_enum).is_declared() && !enum_module_in_force(db, declared_enum)
+                }),
+                dead(&blocks, &|key| !block_declaration(db, BlockId::from_id(key)).is_declared()),
             )
         });
         let mut all = Vec::new();
