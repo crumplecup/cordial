@@ -1480,9 +1480,16 @@ enum Flipped {
     AsALayer,
 }
 
+/// What the database has read before a flip: everything, or only the map, so that what the flip first makes is made in the flipped state.
+#[derive(Clone, Copy, Debug)]
+enum Before {
+    EverythingWasRead,
+    OnlyTheMap,
+}
+
 /// What executes at each step of a flip in, a flip out and a second flip in, of `files` files that each have an attribute macro that `kani` takes off, and what each step reads
 /// of the item trees and the impls: the same for a flip kept as a layer as for one forgotten, and not the same in the two cfgs.
-fn executed_by_the_steps_of_a_flip(files: usize, flipped: Flipped) -> ([usize; 4], [u64; 5]) {
+fn executed_by_the_steps_of_a_flip(files: usize, flipped: Flipped, before: Before) -> ([usize; 4], [u64; 5]) {
     let executed = Runs::default();
     let subscriber = tracing_subscriber::registry().with(executed.clone());
     tracing::subscriber::with_default(subscriber, || {
@@ -1492,7 +1499,7 @@ fn executed_by_the_steps_of_a_flip(files: usize, flipped: Flipped) -> ([usize; 4
         let borrowed: Vec<(&str, &str)> = files.iter().map(|(name, text)| (name.as_str(), text.as_str())).collect();
         let (mut db, krate) = crate_of(&borrowed, CfgOptions::default());
         // What is read, and a number for what it says: the item trees of the files and the macro calls of the impls.
-        let everything = |db: &RootDatabase| -> u64 {
+        let everything_of = |db: &RootDatabase, krate: Crate| -> u64 {
             use std::hash::{Hash, Hasher};
             read_methods(db, krate);
             infer_bodies(db, krate);
@@ -1512,7 +1519,21 @@ fn executed_by_the_steps_of_a_flip(files: usize, flipped: Flipped) -> ([usize; 4
             }
             hasher.finish()
         };
-        let ordinary = everything(&db);
+        // What the ordinary state says, from a database that never flipped.
+        let ordinary = {
+            let (fresh, fresh_krate) = crate_of(&borrowed, CfgOptions::default());
+            let _ = fresh_krate;
+            everything_of(&fresh, fresh_krate)
+        };
+        match before {
+            Before::EverythingWasRead => {
+                everything_of(&db, krate);
+            }
+            Before::OnlyTheMap => {
+                let _ = crate_def_map(&db, krate);
+            }
+        }
+        let everything = |db: &RootDatabase| everything_of(db, krate);
         let start = salsa::plumbing::current_revision(&db);
         if let Flipped::AsALayer = flipped {
             <dyn salsa::Database>::record_memo_layer(&mut db);
@@ -1557,9 +1578,9 @@ fn executed_by_the_steps_of_a_flip(files: usize, flipped: Flipped) -> ([usize; 4
 #[test]
 fn a_flip_kept_as_a_layer_is_swapped_in_and_out_without_running_what_it_changed_again() {
     let _serial = SERIAL.lock().unwrap();
-    let (forgotten, said_forgotten) = executed_by_the_steps_of_a_flip(12, Flipped::Forgotten);
-    let (layered, said_layered) = executed_by_the_steps_of_a_flip(12, Flipped::AsALayer);
-    let (larger, _) = executed_by_the_steps_of_a_flip(36, Flipped::AsALayer);
+    let (forgotten, said_forgotten) = executed_by_the_steps_of_a_flip(12, Flipped::Forgotten, Before::EverythingWasRead);
+    let (layered, said_layered) = executed_by_the_steps_of_a_flip(12, Flipped::AsALayer, Before::EverythingWasRead);
+    let (larger, _) = executed_by_the_steps_of_a_flip(36, Flipped::AsALayer, Before::EverythingWasRead);
     assert!(forgotten[0] > 0 && forgotten[1] > 0, "not vacuous: the flip runs what the atom changed, and the flip out runs it again when it is forgotten: {forgotten:?}");
     assert_ne!(said_layered[0], said_layered[1], "not vacuous: the flipped state says something the ordinary does not: {said_layered:?}");
     assert_eq!(said_layered, said_forgotten, "what each step reads is the same kept as a layer as forgotten");
@@ -1568,6 +1589,21 @@ fn a_flip_kept_as_a_layer_is_swapped_in_and_out_without_running_what_it_changed_
     assert_eq!(said_layered[0], said_layered[4], "and the second flip out the ordinary state");
     assert!(layered[1..].iter().all(|steps| *steps <= 2), "a swap runs the atom's query and nothing more: {layered:?}");
     assert_eq!(layered[1..], larger[1..], "and not more for more files: {layered:?} over 12 files, {larger:?} over 36");
+}
+
+#[test]
+fn what_a_flip_makes_for_the_first_time_is_the_flipped_states_and_leaves_with_it() {
+    let _serial = SERIAL.lock().unwrap();
+    let (_, said_forgotten) = executed_by_the_steps_of_a_flip(12, Flipped::Forgotten, Before::OnlyTheMap);
+    let (layered, said_layered) = executed_by_the_steps_of_a_flip(12, Flipped::AsALayer, Before::OnlyTheMap);
+    assert_ne!(said_layered[0], said_layered[1], "not vacuous: the flipped state says something the ordinary does not: {said_layered:?}");
+    assert_eq!(said_layered, said_forgotten, "what each step reads is the same kept as a layer as forgotten");
+    assert_eq!(said_layered[0], said_layered[2], "the flip out gives the ordinary state, from a database that never flipped, and not what the flip made first");
+    assert_eq!(said_layered[0], said_layered[4], "and so does the second flip out");
+    assert_eq!(said_layered[1], said_layered[3], "the second flip in gives the flipped state back");
+    // The first flip out reads the ordinary state for the first time, which nothing had made; what is swapped after runs the atom's query and nothing more.
+    assert!(layered[1] > 2, "not vacuous: the ordinary state is made for the first time at the first flip out: {layered:?}");
+    assert!(layered[2..].iter().all(|steps| *steps <= 2), "a swap runs what the atom changed and nothing more: {layered:?}");
 }
 
 #[test]

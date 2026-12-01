@@ -168,6 +168,9 @@ pub struct Zalsa {
     /// as input.
     memo_ingredient_indices: Vec<Vec<IngredientIndex>>,
 
+    /// The revision a memo layer began recording in.
+    layer_started: Revision,
+
     /// Map from the type-id of an `impl Jar` to the index of its first ingredient.
     jar_map: HashMap<TypeId, IngredientIndex, BuildHasherDefault<TypeIdHasher>>,
 
@@ -226,6 +229,7 @@ impl Zalsa {
             spill_storage: SPILL_STORAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             runtime: Runtime::default(),
             memo_ingredient_indices: Default::default(),
+            layer_started: Revision::start(),
             event_callback,
             owner_index: Default::default(),
             ownership_resolvers: Default::default(),
@@ -696,6 +700,7 @@ impl Zalsa {
     /// Start keeping the memos that queries replace when they run again, so that the state before can be put back (see `Database::record_memo_layer`).
     #[doc(hidden)]
     pub fn record_memo_layer(&mut self) {
+        self.layer_started = self.current_revision();
         for ingredient in self.ingredients() {
             if let Some(function) = ingredient.as_function() {
                 function.record_replaced_memos(true);
@@ -703,32 +708,77 @@ impl Zalsa {
         }
     }
 
-    /// Put back the memos the recording kept (the state before the flip) and give back the ones that were there (the flipped state's), as a layer to swap in again.
+    /// Put back the memos the recording kept (the state before the flip), and take out of their slots those the flip made for the first time that read what it changed; give back
+    /// what was in the slots (the flipped state's) as a layer to swap in again.
     #[doc(hidden)]
     pub fn end_memo_layer(&mut self) -> MemoLayer {
+        let started = self.layer_started;
+        let mut tainted = FxHashMap::default();
+        let mut planned: Vec<(IngredientIndex, Vec<(Id, Option<Box<dyn std::any::Any + Send>>)>)> = Vec::new();
         let mut layer = MemoLayer::default();
-        let mut kept = Vec::new();
         for ingredient in self.ingredients() {
-            if let Some(function) = ingredient.as_function() {
-                let taken = function.take_replaced_memos();
-                if !taken.is_empty() {
-                    kept.push((ingredient.ingredient_index(), taken));
+            let Some(function) = ingredient.as_function() else {
+                continue;
+            };
+            let index = ingredient.ingredient_index();
+            let created: FxHashSet<Id> = function.take_created_memo_keys().into_iter().collect();
+            let mut entries: Vec<(Id, Option<Box<dyn std::any::Any + Send>>)> = Vec::new();
+            // What the memo was before the flip, for a key that had one then. A key that got its memo during the flip had none, and what was replaced after is the flip's own.
+            for (id, memo) in function.take_replaced_memos() {
+                if !created.contains(&id) {
+                    entries.push((id, Some(memo)));
                 }
-                let makers = function.take_replaced_struct_makers();
-                if !makers.is_empty() {
-                    layer.stale.push((ingredient.ingredient_index(), makers));
+            }
+            // A key that got a memo during the flip: one that read what the flip changed is the flipped state's and leaves its slot; one that did not holds what both states give, and stays.
+            for &id in &created {
+                if self.depends_on_a_change_after(DatabaseKeyIndex::new(index, id), started, &mut tainted) {
+                    entries.push((id, None));
                 }
+            }
+            let makers = function.take_replaced_struct_makers();
+            if !makers.is_empty() {
+                layer.stale.push((index, makers));
+            }
+            if !entries.is_empty() {
+                planned.push((index, entries));
             }
         }
-        for (index, entries) in kept {
-            if let Some(function) = self.lookup_ingredient(index).as_function() {
-                // SAFETY: `&mut self` is exclusive access to the storage.
-                let displaced = unsafe { function.swap_in_memos(self, entries) };
-                layer.entries.push((index, displaced));
-            }
+        for (index, entries) in planned {
+            let displaced = self.swap_entries(index, entries);
+            layer.entries.push((index, displaced));
         }
         self.make_layer_stale(&layer);
         layer
+    }
+
+    /// Put each entry in its slot (`None`: empty the slot) and give back what was there, in the same form: the same swap whichever way it goes.
+    fn swap_entries(
+        &mut self,
+        index: IngredientIndex,
+        entries: Vec<(Id, Option<Box<dyn std::any::Any + Send>>)>,
+    ) -> Vec<(Id, Option<Box<dyn std::any::Any + Send>>)> {
+        let mut displaced = Vec::new();
+        let mut installs = Vec::new();
+        for (id, entry) in entries {
+            match entry {
+                Some(memo) => installs.push((id, memo)),
+                None => {
+                    let function = self.lookup_ingredient(index).as_function().map(|function| function.memo_slot_index(self, id));
+                    let taken = function.and_then(|memo_index| {
+                        // SAFETY: `&mut self` is exclusive access to the storage: no query runs and nothing borrows a memo.
+                        unsafe { self.runtime.table_mut().memos_mut(id).take_memo(memo_index) }
+                    });
+                    displaced.push((id, taken.map(|memo| memo as Box<dyn std::any::Any + Send>)));
+                }
+            }
+        }
+        if !installs.is_empty()
+            && let Some(function) = self.lookup_ingredient(index).as_function()
+        {
+            // SAFETY: `&mut self` is exclusive access to the storage.
+            displaced.extend(unsafe { function.swap_in_memos(self, installs) });
+        }
+        displaced
     }
 
     /// Make out of date the memos that made tracked structs and that the flip ran again: they are not in the layer, and run against the state that was swapped in.
@@ -746,11 +796,8 @@ impl Zalsa {
     pub fn swap_memo_layer(&mut self, layer: MemoLayer) -> MemoLayer {
         let mut swapped = MemoLayer { stale: layer.stale.clone(), ..MemoLayer::default() };
         for (index, entries) in layer.entries {
-            if let Some(function) = self.lookup_ingredient(index).as_function() {
-                // SAFETY: `&mut self` is exclusive access to the storage.
-                let displaced = unsafe { function.swap_in_memos(self, entries) };
-                swapped.entries.push((index, displaced));
-            }
+            let displaced = self.swap_entries(index, entries);
+            swapped.entries.push((index, displaced));
         }
         self.make_layer_stale(&swapped);
         swapped
@@ -1194,7 +1241,7 @@ pub(crate) unsafe fn transmute_data_mut_ptr<T: ?Sized, U>(t: &mut T) -> &mut U {
 #[doc(hidden)]
 #[derive(Default)]
 pub struct MemoLayer {
-    entries: Vec<(IngredientIndex, Vec<(Id, Box<dyn std::any::Any + Send>)>)>,
+    entries: Vec<(IngredientIndex, Vec<(Id, Option<Box<dyn std::any::Any + Send>>)>)>,
     /// The memos that made tracked structs and that the flip ran again: made out of date at each swap, and not swapped.
     stale: Vec<(IngredientIndex, Vec<Id>)>,
 }

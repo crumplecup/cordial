@@ -230,6 +230,14 @@ impl<'db> FunctionIngredientRef<'db> {
         self.ingredient.take_replaced_struct_makers()
     }
 
+    pub(crate) fn take_created_memo_keys(&self) -> Vec<Id> {
+        self.ingredient.take_created_memo_keys()
+    }
+
+    pub(crate) fn memo_slot_index(&self, zalsa: &Zalsa, input: Id) -> MemoIngredientIndex {
+        self.ingredient.memo_slot_index(zalsa, input)
+    }
+
     /// # Safety
     ///
     /// The caller has exclusive access to the storage.
@@ -241,7 +249,7 @@ impl<'db> FunctionIngredientRef<'db> {
     /// # Safety
     ///
     /// The caller has exclusive access to the storage: no query runs and nothing borrows a memo.
-    pub(crate) unsafe fn swap_in_memos(&self, zalsa: &Zalsa, entries: Vec<(Id, Box<dyn std::any::Any + Send>)>) -> Vec<(Id, Box<dyn std::any::Any + Send>)> {
+    pub(crate) unsafe fn swap_in_memos(&self, zalsa: &Zalsa, entries: Vec<(Id, Box<dyn std::any::Any + Send>)>) -> Vec<(Id, Option<Box<dyn std::any::Any + Send>>)> {
         // SAFETY: The caller has exclusive access.
         unsafe { self.ingredient.swap_in_memos(zalsa, entries) }
     }
@@ -324,6 +332,12 @@ pub(crate) trait FunctionIngredient: Send + Sync {
     /// The keys of the memos that made tracked structs and were replaced while recording: they are not kept, and are made out of date at each swap.
     fn take_replaced_struct_makers(&self) -> Vec<Id>;
 
+    /// The keys that got a memo for the first time while recording.
+    fn take_created_memo_keys(&self) -> Vec<Id>;
+
+    /// Where this query's memo for `input` is, for taking it out of its slot.
+    fn memo_slot_index(&self, zalsa: &Zalsa, input: Id) -> MemoIngredientIndex;
+
     /// Make the memos of these keys out of date, so that what reads them runs them again.
     ///
     /// # Safety
@@ -336,7 +350,7 @@ pub(crate) trait FunctionIngredient: Send + Sync {
     /// # Safety
     ///
     /// The caller has exclusive access to the storage: no query runs and nothing borrows a memo.
-    unsafe fn swap_in_memos(&self, zalsa: &Zalsa, entries: Vec<(Id, Box<dyn std::any::Any + Send>)>) -> Vec<(Id, Box<dyn std::any::Any + Send>)>;
+    unsafe fn swap_in_memos(&self, zalsa: &Zalsa, entries: Vec<(Id, Box<dyn std::any::Any + Send>)>) -> Vec<(Id, Option<Box<dyn std::any::Any + Send>>)>;
 
     /// What the memo of `input` says of itself for bulk certification, or `None` if there is no memo.
     ///
@@ -429,6 +443,9 @@ pub struct IngredientImpl<C: Configuration> {
 
     /// Whether a layer is being recorded: looked at before the log is, so that a query that runs again when nothing is recorded takes no lock.
     recording: std::sync::atomic::AtomicBool,
+
+    /// While a layer is being recorded: the keys that got a memo for the first time, which the state before the flip does not have.
+    recorded_created: std::sync::Mutex<Vec<Id>>,
 }
 
 impl<C> IngredientImpl<C>
@@ -450,6 +467,7 @@ where
             recorded: std::sync::Mutex::new(None),
             recorded_stale: std::sync::Mutex::new(Vec::new()),
             recording: std::sync::atomic::AtomicBool::new(false),
+            recorded_created: std::sync::Mutex::new(Vec::new()),
             view_caster: OnceLock::new(),
             sync_table: SyncTable::new(index),
         }
@@ -512,9 +530,11 @@ where
         // FIXME: Use `Box::into_non_null` once stable
         let memo = NonNull::from(Box::leak(Box::new(memo)));
 
-        if let Some(old_value) =
-            self.insert_memo_into_table_for(zalsa, id, memo, memo_ingredient_index)
-        {
+        let replaced = self.insert_memo_into_table_for(zalsa, id, memo, memo_ingredient_index);
+        if replaced.is_none() && self.recording.load(std::sync::atomic::Ordering::Acquire) {
+            self.recorded_created.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(id);
+        }
+        if let Some(old_value) = replaced {
             // While a layer is recorded, the memo that is replaced is kept as it was, and not freed with the revision: a memo that made tracked structs is not (what it
             // made is deleted when it is replaced, and cannot be put back by putting it back).
             // SAFETY: The replaced memo is alive until it is freed here or by the recording.
@@ -670,7 +690,18 @@ where
         }
     }
 
-    unsafe fn swap_in_memos(&self, zalsa: &Zalsa, entries: Vec<(Id, Box<dyn std::any::Any + Send>)>) -> Vec<(Id, Box<dyn std::any::Any + Send>)> {
+    fn take_created_memo_keys(&self) -> Vec<Id> {
+        let mut ids = std::mem::take(&mut *self.recorded_created.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    fn memo_slot_index(&self, zalsa: &Zalsa, input: Id) -> MemoIngredientIndex {
+        self.memo_ingredient_index(zalsa, input)
+    }
+
+    unsafe fn swap_in_memos(&self, zalsa: &Zalsa, entries: Vec<(Id, Box<dyn std::any::Any + Send>)>) -> Vec<(Id, Option<Box<dyn std::any::Any + Send>>)> {
         let mut displaced = Vec::new();
         for (id, entry) in entries {
             let Ok(boxed) = entry.downcast::<memo::Memo<C>>() else {
@@ -678,10 +709,11 @@ where
             };
             let memo_ingredient_index = self.memo_ingredient_index(zalsa, id);
             let incoming = NonNull::from(Box::leak(boxed));
-            if let Some(old) = self.insert_memo_into_table_for(zalsa, id, incoming, memo_ingredient_index) {
-                // SAFETY: Exclusive access: nothing borrows the memo that was in the slot, and it is owned here from now on.
-                displaced.push((id, unsafe { Box::from_raw(old.as_ptr()) } as Box<dyn std::any::Any + Send>));
-            }
+            // SAFETY: Exclusive access: nothing borrows the memo that was in the slot, and it is owned here from now on.
+            let old = self
+                .insert_memo_into_table_for(zalsa, id, incoming, memo_ingredient_index)
+                .map(|old| unsafe { Box::from_raw(old.as_ptr()) } as Box<dyn std::any::Any + Send>);
+            displaced.push((id, old));
         }
         displaced
     }
