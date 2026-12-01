@@ -155,6 +155,12 @@ pub struct SourceDatabase {
     // How many persisted queries the process had executed when this session was made, so that
     // a restored session can tell whether it has computed anything a saved state lacks.
     persisted_at_load: u64,
+    // How many it had executed when the state was last saved, so that the save after the flips can tell whether they computed anything that the first lacks.
+    persisted_at_save: u64,
+    // How many items only a flip declared it has kept in the database at the flip out (see `declared_only_when_flipped`): what the save after the flips is for.
+    kept_from_the_flips: u64,
+    // How many files the flips read (or were given the reading of): what verifying the state after them costs, for each of them.
+    files_reached_by_the_flips: std::sync::atomic::AtomicU64,
     // The file spilled values are in, once a run has spilled any.
     spill: Option<spill::Spilling>,
     // Whether the database was restored from a saved state.

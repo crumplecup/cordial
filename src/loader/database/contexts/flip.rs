@@ -286,6 +286,7 @@ impl SourceDatabase {
             keys
         });
         only.extend(keys);
+        self.kept_from_the_flips += kept;
         tracing::info!(
             target: "cordial::eviction",
             functions_only_flipped = functions_only_here.len() as u64,

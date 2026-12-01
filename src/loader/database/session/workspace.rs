@@ -130,6 +130,9 @@ impl SourceDatabase {
             saved,
             saved_once: false,
             persisted_at_load: salsa::persisted_executions(),
+            persisted_at_save: salsa::persisted_executions(),
+            kept_from_the_flips: 0,
+            files_reached_by_the_flips: std::sync::atomic::AtomicU64::new(0),
             spill: None,
             #[cfg(feature = "cfg_hygiene")]
             workspace_root: Some(root),

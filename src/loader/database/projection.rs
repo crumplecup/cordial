@@ -204,6 +204,7 @@ impl SourceDatabase {
         // Gated code is analysed by changing the database's cfg input, which
         // needs the exclusive borrow the ordinary pass does not have.
         self.project_after_ordinary(paths, &outline, &mut graph)?;
+        self.save_state_after_the_flips();
         // The whole projection is done: a run with the same inputs has the graph from the store.
         self.stage_complete(&graph);
         // What the database now holds, for a profile; it needs the database

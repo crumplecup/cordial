@@ -17,6 +17,8 @@ struct Shape {
     asks: bool,
     /// A module, in a file of its own, that only `kani` declares.
     gated: bool,
+    /// Macro calls in the root file that only `kani` declares, each making a type and an impl.
+    calls: usize,
 }
 
 /// A crate of `files` files, each with a function that `kani` makes not instrumented, one that calls it, and a type that `kani` makes not derive anything (nothing asks for what it derives).
@@ -28,8 +30,14 @@ fn workspace(files: usize, shape: Shape, attribute: &str) -> Result<tempfile::Te
         std::fs::write(path, text).into_diagnostic()
     };
     write("Cargo.toml", "[package]\nname='host'\nversion='0.1.0'\nedition='2024'\n[workspace]\n")?;
-    let Shape { derived, asks, gated } = shape;
+    let Shape { derived, asks, gated, calls } = shape;
     let mut library = String::from("#[cfg(kani)]\npub fn harness() {}\n");
+    if calls > 0 {
+        library.push_str("macro_rules! make { ($n:ident) => { pub struct $n; impl $n { pub fn get(&self) -> u32 { 1 } } }; }\n");
+        for call in 0..calls {
+            library.push_str(&format!("#[cfg(kani)]\nmake!(Made{call});\n"));
+        }
+    }
     // A crate with a trait impl that no context touches, as a crate of any size has: the derives are not its only ones.
     if derived {
         library.push_str("pub struct Plain;\nimpl Clone for Plain { fn clone(&self) -> Self { Plain } }\n");
@@ -157,5 +165,70 @@ fn a_module_that_only_the_context_declares_makes_a_context_run_nothing_more_in_f
     let without = large_without as i64 - small_without as i64;
     let with = large as i64 - small as i64;
     assert!(with <= without + (36 - 12), "the context runs {with} more over 24 more files for a module that only it declares, against {without} without it: {grew:?}");
+    Ok(())
+}
+
+/// What the contexts of a run executed, by query, and what those of the run after it did on the state the first saved, with nothing edited between them.
+fn contexts_executed_by_two_runs(files: usize, shape: Shape) -> Result<(std::collections::BTreeMap<String, u64>, std::collections::BTreeMap<String, u64>)> {
+    cordial::init_tracing();
+    let root = workspace(files, shape, "#[cfg_attr(not(kani), tracing::instrument)]")?;
+    let state = tempfile::tempdir().into_diagnostic()?;
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
+    let options = SemanticCargoOptions::default()
+        .with_cfg_contexts(vec![SemanticContextKey::enabling(["kani"])])
+        .with_cfg_planning(CfgPlanning::Explicit);
+    let mut paths: Vec<PathBuf> = vec![root.path().join("src/lib.rs")];
+    paths.extend((0..files).map(|file| root.path().join(format!("src/m{file}.rs"))));
+    let run = || -> Result<()> {
+        SourceDatabase::load_saved(root.path(), &options, Some(saved.clone()))
+            .into_diagnostic()?
+            .project(&CrateTarget::new("host", root.path()), &paths)
+            .into_diagnostic()
+            .map(|_| ())
+    };
+    let store = cordial::StoreLayout::from_root(root.path().join("store"), "specimen".to_owned());
+    let in_the_contexts = |metrics: &cordial::RunMetrics| -> std::collections::BTreeMap<String, u64> {
+        metrics
+            .values()
+            .iter()
+            .filter(|(name, _)| name.starts_with("segment_executed.projection_contexts_") && name.ends_with(".executions"))
+            .map(|(name, count)| (name.clone(), *count))
+            .collect()
+    };
+    run()?;
+    cordial::write_run_metrics(&store).into_diagnostic()?;
+    let metrics = cordial::read_run_metrics(&store);
+    let first_rows = metrics.contexts().len();
+    let first_values = in_the_contexts(&metrics);
+    let first: u64 = metrics.contexts().iter().map(|row| *row.executed()).sum();
+    run()?;
+    cordial::write_run_metrics(&store).into_diagnostic()?;
+    let metrics = cordial::read_run_metrics(&store);
+    let second: u64 = metrics.contexts()[first_rows..].iter().map(|row| *row.executed()).sum();
+    let second_values = in_the_contexts(&metrics);
+    let by_query = |now: &std::collections::BTreeMap<String, u64>, before: &std::collections::BTreeMap<String, u64>| -> Vec<(u64, String)> {
+        let mut found: Vec<(u64, String)> =
+            now.iter().map(|(name, count)| (count.saturating_sub(before.get(name).copied().unwrap_or(0)), name.clone())).filter(|(count, _)| *count > 0).collect();
+        found.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
+        found
+    };
+    tracing::info!(target: "cordial::specimen", first, second, first_ran = ?by_query(&first_values, &Default::default()), second_ran = ?by_query(&second_values, &first_values), "what the contexts of two runs executed");
+    let ran = |now: &std::collections::BTreeMap<String, u64>, before: &std::collections::BTreeMap<String, u64>| -> std::collections::BTreeMap<String, u64> {
+        now.iter().map(|(name, count)| (name.clone(), count.saturating_sub(before.get(name).copied().unwrap_or(0)))).collect()
+    };
+    Ok((ran(&first_values, &Default::default()), ran(&second_values, &first_values)))
+}
+
+/// What only a context makes (macro calls that only it declares, and the impls they make) is saved with the state after the flips, so that the next run's flip in verifies the
+/// queries that are saved and does not make them: the expanders, the arguments, the items of the impls. What is not saved (the parse, the ast ids and the item tree of each
+/// expansion's file) is made again, and is what the context of the run after still executes.
+#[test]
+fn what_only_the_context_makes_and_is_saved_is_not_made_again_by_the_run_after_it() -> Result<()> {
+    let (first, second) = contexts_executed_by_two_runs(1, Shape { calls: 12, ..Shape::default() })?;
+    let of = |ran: &std::collections::BTreeMap<String, u64>, query: &str| ran.get(&format!("segment_executed.projection_contexts_{query}.executions")).copied().unwrap_or(0);
+    for query in ["expand_pure_macro_of", "implitems_of", "macrocallid_macro_arg"] {
+        assert!(of(&first, query) >= 12, "not vacuous: the first run's contexts execute {query} for each call: {first:?}");
+        assert_eq!(of(&second, query), 0, "the run after executes {query} again for what only the context makes: {second:?}");
+    }
     Ok(())
 }

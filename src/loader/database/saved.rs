@@ -235,6 +235,7 @@ impl SavedState {
         let salsa_dir = writing.join(SALSA);
         std::fs::create_dir_all(&salsa_dir)?;
         let mut manifest = Vec::new();
+        let mut all_canonical = true;
         let mut header_len = 0_usize;
         // The chunks of the state being replaced are linked into this one when they are the same.
         let mut chunks = super::state_chunks::ChunkDir::new(
@@ -346,6 +347,7 @@ impl SavedState {
                     "an ingredient's share of the saved state"
                 );
                 taken += u64::from(was_reused);
+                all_canonical &= segment.canonical;
                 manifest.push(entry);
                 Ok(())
             },
@@ -410,6 +412,13 @@ impl SavedState {
             _ => {}
         }
         std::fs::rename(&writing, &self.dir)?;
+        // What this save wrote is the last state now: a save after it in this process (the one after the flips) is a diff on it, linking the chunks nothing changed in.
+        if let Ok(mut previous) = self.previous.lock() {
+            *previous = Some(Previous {
+                segments: manifest.into_iter().map(|entry| (entry.index, entry)).collect(),
+                canonical: all_canonical,
+            });
+        }
         Ok(salsa_len + files.len() + crates.len() + paths.len() + expansions.len())
     }
 
@@ -749,6 +758,27 @@ impl super::SourceDatabase {
         }
     }
 
+    /// Save the state again when the flips are done, if they computed anything that is saved: the first save is made before them, so that a run that fails in the contexts
+    /// leaves what it had, and holds the ordinary build and nothing a flip made. What only a flip declares (the expansions of a macro call that only it makes, and what is made
+    /// of them) is kept at the flip out, and with the ordinary cfg back and the maps settled it is in this save, so that the next run's flip in verifies it and does not make it.
+    #[instrument(level = "debug", skip(self))]
+    pub(super) fn save_state_after_the_flips(&mut self) {
+        if self.saved.is_none() || !self.saved_once || crate::result_store::active() {
+            return;
+        }
+        // The save verifies every persisted memo as of now, which runs again, for each file the flips reached, what their flipped values made out of date: it is made when what
+        // the flips kept (what the next run's flip in would make again) is more than the files it costs to verify, and not for one gated function in a crate of many files.
+        if self.kept_from_the_flips <= self.files_reached_by_the_flips.load(std::sync::atomic::Ordering::Relaxed) || salsa::persisted_executions() == self.persisted_at_save {
+            return;
+        }
+        let _save = crate::Segment::begin("save_after_flips");
+        // What each crate of the workspace's map was made from is the settled ordinary map's now.
+        ra_ap_hir_def::nameres::prime_crate_records(&self.db, &ra_ap_ide_db::base_db::all_crates(&self.db));
+        self.saved_once = false;
+        self.save_state();
+        self.save_expansions();
+    }
+
     pub(super) fn save_state(&mut self) {
         let Some(saved) = self.saved.clone() else {
             return;
@@ -764,6 +794,7 @@ impl super::SourceDatabase {
         }
         if self.restored && salsa::persisted_executions() == self.persisted_at_load {
             crate::host::event("analysis state: nothing new to save".to_owned());
+            self.persisted_at_save = salsa::persisted_executions();
             return;
         }
         // A memo is saved with what the queries it reads depend on now, so it must be valid as of
@@ -812,6 +843,7 @@ impl super::SourceDatabase {
             saved.save(&mut self.db, &self.vfs)
         };
         crate::process_memory::log("save: state written");
+        self.persisted_at_save = salsa::persisted_executions();
         match saved_state {
             Ok(bytes) => {
                 tracing::debug!(

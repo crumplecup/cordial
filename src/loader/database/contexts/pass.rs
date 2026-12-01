@@ -849,6 +849,7 @@ impl SourceDatabase {
                 }
             }
             say_file(file_started, functions);
+            self.files_reached_by_the_flips.fetch_add(results.read + results.reused, std::sync::atomic::Ordering::Relaxed);
             let calling = std::time::Instant::now();
             tracing::info!(
                 target: "cordial::semantic::contexts",
