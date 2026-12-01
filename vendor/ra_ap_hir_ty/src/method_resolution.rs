@@ -470,7 +470,7 @@ fn lookup_impl_assoc_item_for_trait_ref<'db>(
         }
     };
     let item =
-        impl_id.impl_items(infcx.interner.db).items.iter().find_map(|(n, it)| match *it {
+        impl_id.assoc_items(infcx.interner.db).iter().find_map(|(n, it)| match *it {
             AssocItemId::FunctionId(f) => (n == name).then_some(AssocItemId::FunctionId(f)),
             AssocItemId::ConstId(c) => (n == name).then_some(AssocItemId::ConstId(c)),
             AssocItemId::TypeAliasId(_) => None,
@@ -609,7 +609,7 @@ fn inherent_summaries(db: &dyn HirDatabase, impls: &InherentImpls<'_>) -> FxHash
         if let Ok(saved) = saved::SavedSimplified::of::<serde::de::value::Error>(self_ty) {
             let summary = found
                 .iter()
-                .map(|&impl_| (impl_, impl_.impl_items(db).items.iter().map(|(name, _)| name.clone()).collect::<FxHashSet<Name>>()))
+                .map(|&impl_| (impl_, impl_.assoc_items(db).iter().map(|(name, _)| name.clone()).collect::<FxHashSet<Name>>()))
                 .collect();
             now.insert(saved, summary);
         }
@@ -669,7 +669,7 @@ fn crate_inherent_impls_for_type<'db>(
                 None => callback(found),
                 Some(name) => {
                     let with_the_item: Vec<ImplId> =
-                        found.iter().copied().filter(|&impl_| impl_.impl_items(db).items.iter().any(|(item, _)| item == name)).collect();
+                        found.iter().copied().filter(|&impl_| impl_.assoc_items(db).iter().any(|(item, _)| item == name)).collect();
                     callback(&with_the_item);
                 }
             }

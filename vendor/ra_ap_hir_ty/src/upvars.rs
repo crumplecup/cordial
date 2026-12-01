@@ -248,7 +248,7 @@ mod tests {
                     _ => None,
                 })
                 .chain(def_map.modules().flat_map(|(_, module)| {
-                    module.scope.impls().flat_map(|impl_| &*impl_.impl_items(&db).items).filter_map(
+                    module.scope.impls().flat_map(|impl_| &*impl_.assoc_items(&db)).filter_map(
                         |&(_, item)| match item {
                             AssocItemId::FunctionId(it) => Some(it),
                             _ => None,

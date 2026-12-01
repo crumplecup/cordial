@@ -58,7 +58,7 @@ pub(crate) fn opaque_types_defined_by<'db>(
         ItemContainerId::ImplId(impl_id)
             if ImplSignature::of(db, impl_id).target_trait.is_some() =>
         {
-            extend_with_atpit_from_assoc_items(&impl_id.impl_items(db).items);
+            extend_with_atpit_from_assoc_items(impl_id.assoc_items(db));
         }
         ItemContainerId::TraitId(trait_id) => {
             extend_with_atpit_from_assoc_items(&trait_id.trait_items(db).items);
@@ -197,7 +197,7 @@ fn tait_defining_bodies(
         ItemContainerId::ImplId(impl_id)
             if ImplSignature::of(db, impl_id).target_trait.is_some() =>
         {
-            return from_assoc_items(&impl_id.impl_items(db).items);
+            return from_assoc_items(impl_id.assoc_items(db));
         }
         ItemContainerId::TraitId(trait_id) => {
             return from_assoc_items(&trait_id.trait_items(db).items);

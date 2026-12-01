@@ -368,6 +368,12 @@ impl ImplId {
         &self.impl_items_with_diagnostics(db).0
     }
 
+    /// The names and ids of the items of the impl, which what reads only them depends on and not on the rest of `impl_items`.
+    #[inline]
+    pub fn assoc_items(self, db: &dyn SourceDatabase) -> &[(Name, AssocItemId)] {
+        nameres::assoc::impl_assoc_items(db, self)
+    }
+
     #[inline]
     pub fn impl_items_with_diagnostics(
         self,

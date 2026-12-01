@@ -1352,6 +1352,80 @@ fn flipping_the_test_atom_runs_the_function_that_names_the_test_module_and_only_
     assert_eq!(bodies(&with_settle), bodies(&without_settle) + 1, "putting it back: {with_settle:?} {without_settle:?}");
 }
 
+/// What an analysis of the methods of a crate's impls reads of each: the items of the impl, and the flags, the signature, the body and the inference of each method.
+fn read_methods(db: &RootDatabase, krate: Crate) {
+    let impls: Vec<_> = crate_def_map(db, krate).modules(db).flat_map(|(_, module)| module.scope.impls().collect::<Vec<_>>()).collect();
+    for implementation in impls {
+        let (items, _) = ra_ap_hir_def::nameres::assoc::ImplItems::of(db, implementation);
+        for (_, item) in items.items.iter() {
+            if let ra_ap_hir_def::AssocItemId::FunctionId(function) = *item {
+                let _ = ra_ap_hir_def::attrs::AttrFlags::query(db, function.into());
+                let _ = ra_ap_hir_def::signatures::FunctionSignature::of(db, function);
+                let _ = Body::with_source_map(db, DefWithBodyId::from(function));
+                let _ = ra_ap_hir_ty::InferenceResult::of(db, DefWithBodyId::from(function));
+            }
+        }
+    }
+}
+
+/// What executes during a flip of the atom `kani`, and when the ordinary cfg is put back, in a crate of `impls` types that each have an inherent impl, a trait impl and a method
+/// that `kani` makes not carry an attribute macro: the shape of most of amenable's methods.
+fn flipped_for_instrumented_methods(impls: usize) -> [std::collections::BTreeMap<String, usize>; 2] {
+    let executed = Runs::default();
+    let subscriber = tracing_subscriber::registry().with(executed.clone()).with(cordial::tracing_fmt_layer());
+    tracing::subscriber::with_default(subscriber, || {
+        let text: String = (0..impls)
+            .map(|n| {
+                format!(
+                    "pub struct S{n}(pub u32);\nimpl Clone for S{n} {{ fn clone(&self) -> Self {{ S{n}(self.0) }} }}\nimpl S{n} {{\n    #[cfg_attr(not(kani), my::instrument)]\n    pub fn get(&self) -> u32 {{ self.0 }}\n    pub fn twice(&self) -> u32 {{ self.get() + self.get() }}\n}}\n"
+                )
+            })
+            .collect();
+        let (mut db, krate) = crate_of(&[("lib.rs", text.as_str())], CfgOptions::default());
+        read_methods(&db, krate);
+        let start = salsa::plumbing::current_revision(&db);
+
+        let before = executed.now();
+        let mut flipped = CfgOptions::default();
+        flipped.insert_atom(Symbol::intern("kani"));
+        krate.set_cfg_options(&mut db).to(flipped);
+        read_methods(&db, krate);
+        let flip = executed.since(&before);
+
+        let before = executed.now();
+        krate.set_cfg_options(&mut db).to(CfgOptions::default());
+        let _ = <dyn salsa::Database>::forget_memos_changed_after(&mut db, start);
+        read_methods(&db, krate);
+        [flip, executed.since(&before)]
+    })
+}
+
+#[test]
+fn flipping_an_atom_that_only_an_attribute_on_a_method_names_runs_no_inference_for_each_impl() {
+    let _serial = SERIAL.lock().unwrap();
+    let [small_flip, small_settle] = flipped_for_instrumented_methods(4);
+    let [large_flip, large_settle] = flipped_for_instrumented_methods(40);
+    let grew = |small: &std::collections::BTreeMap<String, usize>, large: &std::collections::BTreeMap<String, usize>| {
+        let mut grew: Vec<(i64, String)> = large
+            .iter()
+            .map(|(name, count)| (*count as i64 - small.get(name).copied().unwrap_or(0) as i64, name.clone()))
+            .filter(|(by, _)| *by > 0)
+            .collect();
+        grew.sort_by_key(|(by, _)| std::cmp::Reverse(*by));
+        grew
+    };
+    assert!(large_flip.values().sum::<usize>() > 0, "nothing ran in the flip: {small_flip:?} {large_flip:?}");
+    let flip = grew(&small_flip, &large_flip);
+    let settle = grew(&small_settle, &large_settle);
+    // What reads the atom runs again for each impl: the items of the impl, which collect the attribute macro calls of its methods, the names and ids taken from them (which find
+    // what they were), and the flags of the method. What reads only the names and the flags does not: no inference, no signature, no body.
+    for (phase, grew) in [("the flip", &flip), ("putting it back", &settle)] {
+        let readers = |name: &str| grew.iter().find(|(_, found)| found.starts_with(name)).map_or(0, |(by, _)| *by);
+        assert_eq!(readers("InferenceResult"), 0, "{phase} runs the inference of methods again for each impl: {grew:?}");
+        assert!(grew.iter().map(|(by, _)| by).sum::<i64>() <= 3 * 36, "{phase} runs more than the readers of the atom for each impl: {grew:?}");
+    }
+}
+
 #[test]
 fn the_modules_of_a_blocks_map_are_the_blocks_and_not_the_crates() {
     let _serial = SERIAL.lock().unwrap();

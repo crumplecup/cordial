@@ -2095,7 +2095,7 @@ impl<'a, 'db, Choice: ProbeChoice<'db>> ProbeContext<'a, 'db, Choice> {
     }
 
     fn with_impl_item(&mut self, def_id: ImplId, callback: impl FnMut(&mut Self, CandidateId)) {
-        Choice::with_impl_or_trait_item(self, &def_id.impl_items(self.db()).items, callback)
+        Choice::with_impl_or_trait_item(self, def_id.assoc_items(self.db()), callback)
     }
 
     fn with_trait_item(&mut self, def_id: TraitId, callback: impl FnMut(&mut Self, CandidateId)) {

@@ -307,10 +307,10 @@ pub fn is_inherent_impl_coherent(db: &dyn HirDatabase, def_map: &DefMap, impl_id
 
             _ => false,
         };
-        let items = impl_id.impl_items(db);
+        let items = impl_id.assoc_items(db);
         rustc_has_incoherent_inherent_impls
-            && !items.items.is_empty()
-            && items.items.iter().all(|&(_, assoc)| match assoc {
+            && !items.is_empty()
+            && items.iter().all(|&(_, assoc)| match assoc {
                 AssocItemId::FunctionId(it) => FunctionSignature::of(db, it)
                     .flags
                     .contains(FnFlags::RUSTC_ALLOW_INCOHERENT_IMPL),

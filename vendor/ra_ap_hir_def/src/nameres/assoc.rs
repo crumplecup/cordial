@@ -137,6 +137,14 @@ pub struct ImplItems {
     pub macro_calls: ThinVec<(AstId<ast::Item>, MacroCallId)>,
 }
 
+/// The names and ids of the items of an impl, as a query of their own and saved with the database: what asks for an impl's items (the lookup of a method by name, the inference of a
+/// body) depends on this answer and not on `ImplItems::of`, whose value also holds the attribute macro calls of the items. A flip of an atom that a `cfg_attr` names makes the calls
+/// differ and the items what they were, so what read the items is not run again.
+#[salsa::tracked(returns(ref), persist)]
+pub fn impl_assoc_items(db: &dyn SourceDatabase, id: ImplId) -> Box<[(Name, AssocItemId)]> {
+    ImplItems::of(db, id).0.items.clone()
+}
+
 #[salsa::tracked]
 impl ImplItems {
     #[salsa::tracked(returns(ref), persist)]

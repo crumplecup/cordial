@@ -183,12 +183,11 @@ impl<'db> SolverDelegate for SolverContext<'db> {
             // Builtin derive traits don't have type/consts assoc items.
             return FetchEligibleAssocItemResponse::Err(ErrorGuaranteed);
         };
-        let impl_items = impl_id.impl_items(self.0.interner.db());
+        let impl_items = impl_id.assoc_items(self.0.interner.db());
         let id = match trait_assoc_def_id.0 {
             TermId::TypeAliasId(trait_assoc_id) => {
                 let trait_assoc_data = TypeAliasSignature::of(self.0.interner.db, trait_assoc_id);
                 impl_items
-                    .items
                     .iter()
                     .find_map(|(impl_assoc_name, impl_assoc_id)| {
                         if let AssocItemId::TypeAliasId(impl_assoc_id) = *impl_assoc_id
@@ -211,7 +210,6 @@ impl<'db> SolverDelegate for SolverContext<'db> {
                     .as_ref()
                     .expect("unnamed consts should not get passed to the solver");
                 impl_items
-                    .items
                     .iter()
                     .find_map(|(impl_assoc_name, impl_assoc_id)| {
                         if let AssocItemId::ConstId(impl_assoc_id) = *impl_assoc_id
