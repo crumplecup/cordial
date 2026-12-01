@@ -3724,3 +3724,102 @@ fn an_edit_to_one_file_after_a_restore_that_took_up_nothing_of_the_map_lowers_ev
     let (small, large) = (trees_lowered_after_an_edit(4, false), trees_lowered_after_an_edit(16, false));
     assert!(large > small, "every file's tree is lowered when nothing of the map before is known: {small} over 4 files, {large} over 16");
 }
+
+/// What the flipped state makes that the ordinary one does not have: a macro call that only the flag declares, `calls` of them, each making a type and an impl.
+fn gated_macro_calls(calls: usize, in_a_module: bool) -> String {
+    let mut text = String::from("macro_rules! make { ($n:ident) => { pub struct $n; impl $n { pub fn get(&self) -> u32 { 1 } } }; }\n");
+    if in_a_module {
+        text.push_str("#[cfg(flag)]\npub mod only_flagged {\n");
+        for call in 0..calls {
+            text.push_str(&format!("    make!(S{call});\n"));
+        }
+        text.push_str("}\n");
+    } else {
+        for call in 0..calls {
+            text.push_str(&format!("#[cfg(flag)]\nmake!(S{call});\n"));
+        }
+    }
+    text
+}
+
+/// What an analysis reads of what the macro calls made: the items of each impl and the flags and signature of its methods.
+fn read_what_the_calls_made(db: &RootDatabase, krate: Crate) {
+    let impls: Vec<_> = crate_def_map(db, krate).modules(db).flat_map(|(_, module)| module.scope.impls().collect::<Vec<_>>()).collect();
+    for implementation in impls {
+        let (items, _) = ra_ap_hir_def::nameres::assoc::ImplItems::of(db, implementation);
+        for (_, item) in items.items.iter() {
+            if let ra_ap_hir_def::AssocItemId::FunctionId(function) = *item {
+                let _ = ra_ap_hir_def::attrs::AttrFlags::query(db, function.into());
+                let _ = ra_ap_hir_def::signatures::FunctionSignature::of(db, function);
+            }
+        }
+    }
+}
+
+/// What the first and the second flip in of a state that was saved after the first execute, when what only the flip makes is `Kept` in the saved state or `Forgotten` as it is.
+#[derive(Clone, Copy, Debug)]
+enum FlippedOnly {
+    Forgotten,
+    Kept,
+}
+
+fn executed_flipping_in_twice(calls: usize, in_a_module: bool, flipped_only: FlippedOnly) -> (u64, u64) {
+    use salsa::Setter as _;
+    cordial::init_tracing();
+    let mut fixture = Fixture::build(&gated_macro_calls(calls, in_a_module), 0);
+    let krate = fixture.krate;
+    let ordinary_cfg = krate.cfg_options(&fixture.db).clone();
+    let mut flipped = ordinary_cfg.clone();
+    flipped.insert_atom(Symbol::intern("flag"));
+    read_what_the_calls_made(&fixture.db, krate);
+    tracing::info!(target: "cordial::specimen", "step: the ordinary read is done");
+    let ordinary_keys: std::collections::HashSet<salsa::Id> = crate_declared_query_keys(&mut fixture.db, krate).into_iter().collect();
+    let start = salsa::plumbing::current_revision(&fixture.db);
+
+    let before = cordial::LiveStatus::global().run_counts();
+    krate.set_cfg_options(&mut fixture.db).to(flipped.clone());
+    read_what_the_calls_made(&fixture.db, krate);
+    tracing::info!(target: "cordial::specimen", "step: the flipped read is done");
+    let first: u64 = cordial::LiveStatus::global().ran_since(&before, usize::MAX).iter().map(|(_, count)| count).sum();
+    assert!(crate_def_map(&fixture.db, krate).modules(&fixture.db).count() >= 1, "not vacuous");
+
+    let only: Vec<salsa::Id> = crate_declared_query_keys(&mut fixture.db, krate).into_iter().filter(|key| !ordinary_keys.contains(key)).collect();
+    assert!(!only.is_empty(), "not vacuous: the flip declares what the ordinary build does not");
+    tracing::info!(target: "cordial::specimen", "step: the keys only the flip declares are known");
+    krate.set_cfg_options(&mut fixture.db).to(ordinary_cfg);
+    let _ = <dyn Database>::forget_memos_changed_after(&mut fixture.db, start);
+    if let FlippedOnly::Forgotten = flipped_only {
+        let _ = <dyn Database>::forget_memos_for_inputs(&mut fixture.db, &only);
+    }
+    // The ordinary state is settled before anything is saved: the maps are made again in it, as a pass does when its flips are done.
+    read_what_the_calls_made(&fixture.db, krate);
+    tracing::info!(target: "cordial::specimen", "step: settled, saving");
+    fixture.restore_as_a_session_does();
+    tracing::info!(target: "cordial::specimen", "step: restored");
+
+    let before = cordial::LiveStatus::global().run_counts();
+    krate.set_cfg_options(&mut fixture.db).to(flipped);
+    read_what_the_calls_made(&fixture.db, krate);
+    let second: u64 = cordial::LiveStatus::global().ran_since(&before, usize::MAX).iter().map(|(_, count)| count).sum();
+    tracing::info!(target: "cordial::specimen", calls, in_a_module, ?flipped_only, first, second, ran = ?cordial::LiveStatus::global().ran_since(&before, usize::MAX), "what the flip in executed, the first time and after a save and a restore");
+    (first, second)
+}
+
+#[test]
+fn what_only_the_flip_makes_is_executed_again_when_it_is_flipped_in_after_a_restore_unless_it_was_kept() {
+    let _fixture = FIXTURE.lock().unwrap();
+    let (first, forgotten) = executed_flipping_in_twice(8, false, FlippedOnly::Forgotten);
+    let (_, kept) = executed_flipping_in_twice(8, false, FlippedOnly::Kept);
+    assert!(forgotten >= first / 2, "not vacuous: what is forgotten is done again: {first} the first time, {forgotten} after");
+    assert!(kept < forgotten, "keeping what only the flip makes: {kept} executed, against {forgotten} when it is forgotten");
+}
+
+/// The same, with what only the flip makes inside a module that only the flip declares.
+#[test]
+fn what_only_the_flip_makes_in_a_module_only_the_flip_declares_is_kept_or_forgotten_without_a_panic() {
+    let _fixture = FIXTURE.lock().unwrap();
+    let (first, forgotten) = executed_flipping_in_twice(8, true, FlippedOnly::Forgotten);
+    let (_, kept) = executed_flipping_in_twice(8, true, FlippedOnly::Kept);
+    assert!(forgotten >= first / 2, "not vacuous: {first} the first time, {forgotten} after");
+    assert!(kept <= forgotten, "{kept} executed when kept, against {forgotten} when forgotten");
+}
