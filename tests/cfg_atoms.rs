@@ -1426,6 +1426,55 @@ fn flipping_an_atom_that_only_an_attribute_on_a_method_names_runs_no_inference_f
     }
 }
 
+/// What executes during a flip of the atom `kani`, and when the ordinary cfg is put back, in a crate of `functions` functions that each declare an item in their body that `kani`
+/// makes not carry an attribute macro.
+fn flipped_for_items_in_bodies(functions: usize) -> [std::collections::BTreeMap<String, usize>; 2] {
+    let executed = Runs::default();
+    let subscriber = tracing_subscriber::registry().with(executed.clone()).with(cordial::tracing_fmt_layer());
+    tracing::subscriber::with_default(subscriber, || {
+        let text: String = (0..functions)
+            .map(|n| format!("pub fn f{n}() -> u32 {{\n    #[cfg_attr(not(kani), my::instrument)]\n    fn inner() -> u32 {{ {n} }}\n    inner()\n}}\n"))
+            .collect();
+        let (mut db, krate) = crate_of(&[("lib.rs", text.as_str())], CfgOptions::default());
+        infer_bodies(&db, krate);
+        let start = salsa::plumbing::current_revision(&db);
+
+        let before = executed.now();
+        let mut flipped = CfgOptions::default();
+        flipped.insert_atom(Symbol::intern("kani"));
+        krate.set_cfg_options(&mut db).to(flipped);
+        infer_bodies(&db, krate);
+        let flip = executed.since(&before);
+
+        let before = executed.now();
+        krate.set_cfg_options(&mut db).to(CfgOptions::default());
+        let _ = <dyn salsa::Database>::forget_memos_changed_after(&mut db, start);
+        infer_bodies(&db, krate);
+        [flip, executed.since(&before)]
+    })
+}
+
+#[test]
+fn flipping_an_atom_that_only_an_attribute_on_an_item_in_a_body_names_runs_no_inference_for_each_function() {
+    let _serial = SERIAL.lock().unwrap();
+    let [small_flip, small_settle] = flipped_for_items_in_bodies(4);
+    let [large_flip, large_settle] = flipped_for_items_in_bodies(40);
+    assert!(large_flip.values().sum::<usize>() > 0, "nothing ran in the flip: {small_flip:?} {large_flip:?}");
+    let log = tracing_subscriber::registry().with(cordial::tracing_fmt_layer());
+    tracing::subscriber::with_default(log, || for (phase, small, large) in [("the flip", &small_flip, &large_flip), ("putting it back", &small_settle, &large_settle)] {
+        let mut grew: Vec<(i64, String)> = large
+            .iter()
+            .map(|(name, count)| (*count as i64 - small.get(name).copied().unwrap_or(0) as i64, name.clone()))
+            .filter(|(by, _)| *by > 0)
+            .collect();
+        grew.sort_by_key(|(by, _)| std::cmp::Reverse(*by));
+        tracing::info!(target: "cordial::specimen", phase, grew = ?grew, "what ran more over 36 more functions");
+        let more = |name: &str| grew.iter().find(|(_, found)| found.starts_with(name)).map_or(0, |(by, _)| *by);
+        assert_eq!(more("InferenceResult"), 0, "{phase} runs the inference of functions again for each: {grew:?}");
+        assert!(grew.iter().map(|(by, _)| by).sum::<i64>() <= 4 * 36, "{phase} runs more than the readers of the atom for each function: {grew:?}");
+    });
+}
+
 #[test]
 fn the_modules_of_a_blocks_map_are_the_blocks_and_not_the_crates() {
     let _serial = SERIAL.lock().unwrap();
