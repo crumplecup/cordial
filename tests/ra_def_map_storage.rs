@@ -166,6 +166,54 @@ impl Fixture {
         }
     }
 
+    /// One crate of `count` files besides its root, each a module with a function.
+    fn many_files(count: usize) -> Self {
+        let mut db = RootDatabase::default();
+        let mut graph = CrateGraphBuilder::default();
+        let mut files = FileSet::default();
+        let mut change = FileChange::default();
+        let root = FileId::from_raw(0);
+        files.insert(root, VfsPath::new_virtual_path("/0/lib.rs".to_owned()));
+        change.change_file(root, Some((0..count).map(|file| format!("pub mod m{file};\n")).collect()));
+        for file in 0..count {
+            let id = FileId::from_raw(u32::try_from(file + 1).unwrap());
+            files.insert(id, VfsPath::new_virtual_path(format!("/0/m{file}.rs")));
+            change.change_file(id, Some(format!("pub fn f{file}() {{}}\n")));
+        }
+        let main = graph.add_crate_root(
+            root,
+            Edition::CURRENT,
+            None,
+            None,
+            CfgOptions::default(),
+            None,
+            Env::default(),
+            CrateOrigin::Local { repo: None, name: None },
+            Vec::new(),
+            false,
+            triomphe::Arc::new(AbsPathBuf::assert("/".into())),
+            triomphe::Arc::new(CrateWorkspaceData { target: Err("fixture has no target".into()), toolchain: None }),
+        );
+        change.set_roots(vec![SourceRoot::new_local(files)]);
+        change.set_crate_graph(graph.clone());
+        let crates = change.apply(&mut db).unwrap();
+        let krate = crates[&main];
+        Self { db, graph, main, dependency: main, krate, contexts: Vec::new() }
+    }
+
+    /// The text of the file `raw` is what `text` says.
+    fn edit_file(&mut self, raw: u32, text: &str) {
+        let mut change = FileChange::default();
+        change.change_file(FileId::from_raw(raw), Some(text.to_owned()));
+        change.apply(&mut self.db);
+    }
+
+    /// What a session does when it takes up a state: the cells' modules and the record are taken before anything is written.
+    fn restore_as_a_session_does(&mut self) {
+        self.restore();
+        ra_ap_hir_def::nameres::seed_previous_maps_from_cells(&mut self.db);
+    }
+
     fn restore(&mut self) {
         let files = self.db.files().dump();
         let crates = self.db.crates_map().dump();
@@ -3640,4 +3688,39 @@ fn the_modules_a_restored_map_has_are_compared_with_the_saved_ones_and_a_new_mod
     assert_eq!(saved, restored, "the restored map has the modules the saved one had");
     let (saved, restored) = modules_saved_and_restored(Between::SomethingToCatch);
     assert_ne!(saved, restored, "a module the save did not have is seen");
+}
+
+/// How many item trees are lowered when the map of a crate of `files` files is made again after an edit to one file, in a process that took up the state.
+fn trees_lowered_after_an_edit(files: usize, seeded: bool) -> u64 {
+    cordial::init_tracing();
+    let mut fixture = Fixture::many_files(files);
+    assert_eq!(crate_def_map(&fixture.db, fixture.krate).modules(&fixture.db).count(), files + 1, "not vacuous: a module for each file");
+    if seeded {
+        fixture.restore_as_a_session_does();
+    } else {
+        fixture.restore();
+    }
+    fixture.edit_file(1, "pub fn edited() {}\n");
+    let before = cordial::LiveStatus::global().run_counts();
+    let _ = crate_def_map(&fixture.db, fixture.krate);
+    let ran = cordial::LiveStatus::global().ran_since(&before, usize::MAX);
+    tracing::info!(target: "cordial::specimen", files, seeded, ran = ?ran, "what ran to make the map again after the edit");
+    ran.into_iter().find(|(name, _)| name == "file_item_tree_query").map_or(0, |(_, count)| count)
+}
+
+/// A crate's map made again after an edit, in a process that took up a saved state, lowers the item trees of the files that changed and of no others: the number does not grow with
+/// the files the edit did not touch. A process that took the state up and did not read what the map was made from (the record) lowers every file's.
+#[test]
+fn an_edit_to_one_file_after_a_restore_lowers_the_tree_of_that_file_and_of_no_other() {
+    let _fixture = FIXTURE.lock().unwrap();
+    let (small, large) = (trees_lowered_after_an_edit(4, true), trees_lowered_after_an_edit(16, true));
+    assert!(small >= 1, "not vacuous: the edited file's tree is lowered: {small}");
+    assert_eq!(large, small, "the trees lowered grow with the files the edit did not touch: {small} over 4 files, {large} over 16");
+}
+
+#[test]
+fn an_edit_to_one_file_after_a_restore_that_took_up_nothing_of_the_map_lowers_every_tree() {
+    let _fixture = FIXTURE.lock().unwrap();
+    let (small, large) = (trees_lowered_after_an_edit(4, false), trees_lowered_after_an_edit(16, false));
+    assert!(large > small, "every file's tree is lowered when nothing of the map before is known: {small} over 4 files, {large} over 16");
 }

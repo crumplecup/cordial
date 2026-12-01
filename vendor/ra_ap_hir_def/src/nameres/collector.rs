@@ -1958,6 +1958,7 @@ impl<'db> DefCollector<'db> {
             locals: Vec::new(),
             external_changed: FxHashSet::default(),
             carried_externals: FxHashMap::default(),
+            carried_trees: FxHashMap::default(),
             unresolved: self
                 .def_map
                 .diagnostics
@@ -1992,6 +1993,13 @@ impl<'db> DefCollector<'db> {
                     .filter(|(reader, _)| self.taken_modules.contains(reader))
                     .map(|(reader, read)| (*reader, read.clone())),
             );
+            for module in &self.taken_modules {
+                let Some(file) = built.modules.get(module).and_then(|data| data.definition_source_file_id().file_id()) else { continue };
+                let file = file.file_id(self.db);
+                if let Some(stamp) = built.trees.get(&file) {
+                    reads.carried_trees.insert(file, *stamp);
+                }
+            }
         }
         let violated = self.taken_with_what_is_gone();
         if !violated.is_empty() {
@@ -2080,6 +2088,7 @@ impl FromPrevious {
             locals: built.reads.locals.clone(),
             external_changed: built.read_what_changed(db),
             carried_externals: FxHashMap::default(),
+            carried_trees: FxHashMap::default(),
         };
         let modules: FxHashMap<ModuleId, &ModuleData> =
             built.modules.iter().map(|(id, data)| (*id, &**data)).collect();
@@ -2118,7 +2127,7 @@ impl FromPrevious {
     }
 
     fn root(&self) -> ModuleId {
-        self.built.map.root
+        self.built.root
     }
 
     fn unaffected(&self, module: &ModuleId) -> bool {

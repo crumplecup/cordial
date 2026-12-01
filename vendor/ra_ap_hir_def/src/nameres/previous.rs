@@ -12,6 +12,14 @@ use triomphe::Arc;
 
 use crate::{ModuleId, item_tree::file_item_tree, nameres::{DefMap, ModuleData}};
 
+/// What a thing held when a map read it, in the way that the map can say whether it holds it still. A map made in this process says it by the address of the value, which is the
+/// same value when the query that made it did not run again; a map made in another process, and saved, says it by a hash of what the value held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stamp {
+    Address(usize),
+    Hash(u64),
+}
+
 /// The modules of other crates a map was made reading, by the module that read them, while it is made.
 pub(crate) struct Externals {
     /// The module being resolved for, when the module of another crate is read.
@@ -168,38 +176,65 @@ pub(crate) struct Reads {
     /// is said of the map made before, when the next is made.
     pub(crate) external_changed: rustc_hash::FxHashSet<ModuleId>,
     /// What the modules taken from the map made before had read of other crates: it is what that map recorded.
-    pub(crate) carried_externals: FxHashMap<ModuleId, Vec<(ModuleId, usize)>>,
+    pub(crate) carried_externals: FxHashMap<ModuleId, Vec<(ModuleId, Stamp)>>,
+    /// What the trees of the files of the modules taken from the map made before held: the files did not change, and their trees are not lowered to say what they hold.
+    pub(crate) carried_trees: FxHashMap<FileId, Stamp>,
 }
 
 /// What a crate's map was made from.
 pub(crate) struct Built {
     pub(crate) reads: Reads,
     /// The modules of other crates each module read, with the address of what each held when it was read.
-    pub(crate) externals: FxHashMap<ModuleId, Vec<(ModuleId, usize)>>,
+    pub(crate) externals: FxHashMap<ModuleId, Vec<(ModuleId, Stamp)>>,
     /// The modules of other crates read for no module in particular, with what each held.
-    pub(crate) unattributed: Vec<(ModuleId, usize)>,
+    pub(crate) unattributed: Vec<(ModuleId, Stamp)>,
     /// The path of each module from the root, as `crate::a::b`, and its own name. Plain data, read when the map
     /// was made: a module this map has that the next does not is deleted in the revision that makes the next, and a
     /// struct that was read in a revision cannot be deleted in it.
     pub(crate) paths: FxHashMap<ModuleId, (String, hir_expand::name::Name)>,
     /// What the map said of each module that has something to say (the diagnostics).
     pub(crate) diagnostics: FxHashMap<ModuleId, Vec<super::diagnostics::DefDiagnostic>>,
-    pub(crate) map: Arc<DefMap>,
+    /// The root of the map.
+    pub(crate) root: ModuleId,
     /// What each module of the map held, as the cells hold it.
     pub(crate) modules: FxHashMap<ModuleId, Arc<ModuleData>>,
     /// The address of the item tree each file of the map was made from. A tree that is made again with the same
     /// value keeps its address, as a query that does not change keeps its value; a tree that was dropped and made
     /// again, or that changed, does not.
-    pub(crate) trees: FxHashMap<FileId, usize>,
+    pub(crate) trees: FxHashMap<FileId, Stamp>,
 }
 
-/// The modules of each crate as the cells a restored state holds had them, taken once before any map is made in the
-/// process (see [`seed_from_cells`]).
-type Seeds = Option<FxHashMap<Crate, FxHashMap<ModuleId, crate::nameres::LazyModuleData>>>;
+/// What the cells and the record of a restored state hold of one crate's map, taken once before any map is made in the process (see [`seed_from_cells`]).
+struct Seed {
+    /// The modules, as the cells hold them.
+    modules: FxHashMap<ModuleId, crate::nameres::LazyModuleData>,
+    /// What the map was made from, which the state saved beside it: not for a crate that is not the workspace's, whose map nothing changes.
+    record: Option<Arc<Record>>,
+    /// What the map before it was, made of the two once a map is made of the crate, and kept until it is.
+    built: Option<std::sync::Arc<Built>>,
+}
+
+type Seeds = Option<FxHashMap<Crate, Seed>>;
 
 /// The maps each crate of a database made last.
 #[derive(Default)]
 pub(crate) struct Previous(Mutex<FxHashMap<Crate, std::sync::Arc<Built>>>, Mutex<Seeds>);
+
+/// What a map was made from, saved with it so that a process that takes up the state has what the process that made it had: which files' trees it was made from, what its modules
+/// read and did not find, which modules of other crates they read, and what it said of each module. A stamp here is a hash, since an address means nothing to another process.
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Record {
+    pub(crate) root: ModuleId,
+    /// The files whose item trees the map was made from, and what each held.
+    pub(crate) files: Vec<(crate::HirFileId, u64)>,
+    pub(crate) unresolved: Vec<ModuleId>,
+    pub(crate) globs: Vec<(ModuleId, ModuleId)>,
+    pub(crate) locals: Vec<(ModuleId, ModuleId)>,
+    /// The modules of other crates each module read, and what each held.
+    pub(crate) externals: Vec<(ModuleId, Vec<(ModuleId, u64)>)>,
+    pub(crate) unattributed: Vec<(ModuleId, u64)>,
+    pub(crate) diagnostics: Vec<(ModuleId, Vec<super::diagnostics::DefDiagnostic>)>,
+}
 
 /// Take, once, the modules of every crate from the cells that exist, when a state has just been restored. A
 /// process that was restored from a saved state has the cells of every crate's map and nothing that remembers the maps
@@ -223,13 +258,28 @@ pub(crate) fn seed_from_cells(db: &dyn SourceDatabase) {
         let ((module, data), _) = salsa::keyed::unrecorded(db, || (cell.module(db), cell.data(db).clone()));
         taken.entry(module.krate(db)).or_default().insert(unsafe { module.to_static() }, data);
     }
+    let crates = taken.len() as u64;
+    let modules = taken.values().map(|modules| modules.len() as u64).sum::<u64>();
+    // What each crate of the workspace's map was made from: a crate of another place is not changed by an edit, and its map is not made again.
+    let mut recorded = 0u64;
+    let seeded: FxHashMap<Crate, Seed> = taken
+        .into_iter()
+        .map(|(krate, modules)| {
+            let record = krate.origin(db).is_local().then(|| {
+                recorded += 1;
+                salsa::keyed::unrecorded(db, || Arc::clone(crate::nameres::crate_record(db, krate))).0
+            });
+            (krate, Seed { modules, record, built: None })
+        })
+        .collect();
     tracing::info!(
         target: "cordial::def_map",
-        crates = taken.len() as u64,
-        modules = taken.values().map(|modules| modules.len() as u64).sum::<u64>(),
-        "the modules the cells of a restored state hold, taken before the first map is made in this process"
+        crates,
+        modules,
+        recorded,
+        "the modules the cells of a restored state hold, and what the maps of the workspace's crates were made from, taken before the first map is made in this process"
     );
-    *seeds = Some(taken);
+    *seeds = Some(seeded);
 }
 
 /// The modules `krate` had in the cells of a restored state, once: the map made now says what changed against them.
@@ -237,12 +287,17 @@ pub(crate) fn take_seed(db: &dyn SourceDatabase, krate: Crate) -> Option<FxHashM
     let kept = salsa::plumbing::extension::<Previous, _>(db);
     // The data of the modules is decoded here, for the crate whose map is being made, and for no other.
     let seed = kept.1.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut().and_then(|seeds| seeds.remove(&krate))?;
-    Some(seed.into_iter().map(|(module, data)| (module, Arc::clone(data.arc()))).collect())
+    Some(seed.modules.into_iter().map(|(module, data)| (module, Arc::clone(data.arc()))).collect())
 }
 
 /// The address of the item tree of `file` as `krate` has it.
 fn tree_address(db: &dyn SourceDatabase, file: crate::EditionedFileId, krate: Crate) -> usize {
     std::ptr::from_ref(file_item_tree(db, file.into(), krate)) as usize
+}
+
+/// What the item tree of `file` as `krate` has holds, as a hash that means the same in every process.
+fn tree_hash(db: &dyn SourceDatabase, file: crate::HirFileId, krate: Crate) -> u64 {
+    crate::item_tree::file_item_tree_stamp(db, crate::item_tree::FileItemTreeKey::new(db, file, krate))
 }
 
 /// What the module of another crate holds now, by the address of its data: `None` when it is gone.
@@ -251,6 +306,26 @@ pub(crate) fn external_address(db: &dyn SourceDatabase, module: ModuleId) -> Opt
         return None;
     }
     module.def_map(db).try_module_data(db, module).map(|data| std::ptr::from_ref(data) as usize)
+}
+
+/// What the module of another crate holds now, by a hash of its data: `None` when it is gone.
+fn external_hash(db: &dyn SourceDatabase, module: ModuleId) -> Option<u64> {
+    use hir_expand::stable::{StableCx, StableHash as _};
+    if salsa::Database::existence(db, salsa::plumbing::AsId::as_id(&module)) != salsa::Existence::Exists {
+        return None;
+    }
+    let data = module.def_map(db).try_module_data(db, module)?;
+    let mut cx = StableCx::new(db);
+    data.stable_hash(&mut cx);
+    Some(cx.finish().hash)
+}
+
+/// What the module of another crate holds now, in the way `was` says it: `None` when it is gone.
+fn external_stamp(db: &dyn SourceDatabase, module: ModuleId, was: Stamp) -> Option<Stamp> {
+    match was {
+        Stamp::Address(_) => external_address(db, module).map(Stamp::Address),
+        Stamp::Hash(_) => external_hash(db, module).map(Stamp::Hash),
+    }
 }
 
 /// Keep `map`, which `krate` made, for the next one.
@@ -262,7 +337,7 @@ pub(crate) fn remember(
     reads: Reads,
     diagnostics: FxHashMap<ModuleId, Vec<super::diagnostics::DefDiagnostic>>,
     read: Externals,
-) {
+) -> Record {
     let mut reads = reads;
     reads.locals.extend(read.local.iter().flat_map(|(reader, modules)| modules.iter().map(move |module| (*reader, *module))));
     tracing::info!(
@@ -271,8 +346,8 @@ pub(crate) fn remember(
         read_for_no_module = read.unattributed.len() as u64,
         "what a map read of other crates"
     );
-    let snapshot = |module: ModuleId| (module, external_address(db, module).unwrap_or(0));
-    let mut externals: FxHashMap<ModuleId, Vec<(ModuleId, usize)>> = read
+    let snapshot = |module: ModuleId| (module, Stamp::Address(external_address(db, module).unwrap_or(0)));
+    let mut externals: FxHashMap<ModuleId, Vec<(ModuleId, Stamp)>> = read
         .by_module
         .into_iter()
         .map(|(reader, modules)| (reader, modules.into_iter().map(snapshot).collect()))
@@ -298,12 +373,20 @@ pub(crate) fn remember(
     let mut trees = FxHashMap::default();
     for data in modules.values() {
         if let Some(file) = data.definition_source_file_id().file_id() {
-            trees.entry(file.file_id(db)).or_insert_with(|| tree_address(db, file, krate));
+            let file_id = file.file_id(db);
+            trees.entry(file_id).or_insert_with(|| reads.carried_trees.get(&file_id).copied().unwrap_or_else(|| Stamp::Address(tree_address(db, file, krate))));
         }
     }
-    let built = Built { reads, externals, unattributed, paths, diagnostics, map: Arc::clone(map), modules, trees };
+    let built = Built { reads, externals, unattributed, paths, diagnostics, root: map.root, modules, trees };
+    // Only the map of a crate of the workspace is taken up after an edit: a crate of another place has none to say what it was made from, and hashing every tree and every module it read is for nothing.
+    let record = if krate.origin(db).is_local() { built.record(db, krate) } else { built.empty_record() };
     let kept = salsa::plumbing::extension::<Previous, _>(db);
     kept.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(krate, std::sync::Arc::new(built));
+    // What a restored state held of the crate is what this map replaces.
+    if let Some(seeds) = kept.1.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
+        seeds.remove(&krate);
+    }
+    record
 }
 
 /// Forget every crate's map, as a process that was restored from a saved state has none: its cells are there, from the
@@ -318,14 +401,119 @@ pub(crate) fn forget_all(db: &dyn SourceDatabase) {
 /// What `krate` made last, if it made anything in this database.
 pub(crate) fn recall(db: &dyn SourceDatabase, krate: Crate) -> Option<std::sync::Arc<Built>> {
     let kept = salsa::plumbing::extension::<Previous, _>(db);
-    kept.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&krate).cloned()
+    if let Some(built) = kept.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&krate).cloned() {
+        return Some(built);
+    }
+    // A process that took up a saved state has no map of its own yet: what the state held of the crate's map is what it was made from.
+    let mut seeds = kept.1.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let seed = seeds.as_mut()?.get_mut(&krate)?;
+    if seed.built.is_none() {
+        let record = Arc::clone(seed.record.as_ref()?);
+        seed.built = Some(std::sync::Arc::new(Built::from_record(db, &record, &seed.modules)));
+    }
+    seed.built.clone()
 }
 
 impl Built {
+    /// The map a saved state held, as what it was made of: the modules the cells hold, and what its record says.
+    fn from_record(db: &dyn SourceDatabase, record: &Record, cells: &FxHashMap<ModuleId, crate::nameres::LazyModuleData>) -> Self {
+        let modules: FxHashMap<ModuleId, Arc<ModuleData>> = cells.iter().map(|(module, data)| (*module, Arc::clone(data.arc()))).collect();
+        let mut paths = FxHashMap::default();
+        for &id in modules.keys() {
+            let mut names = Vec::new();
+            let mut at = id;
+            while let Some(parent) = at.containing_module_inside_def_map(db) {
+                names.push(at.name_or_empty(db));
+                at = *parent;
+            }
+            let own = id.name_or_empty(db);
+            names.reverse();
+            let path = format!("crate::{}", names.iter().map(|name| name.as_str().to_owned()).collect::<Vec<_>>().join("::"));
+            paths.insert(id, (path, own));
+        }
+        let mut trees = FxHashMap::default();
+        for (file, hash) in &record.files {
+            if let Some(file) = file.file_id() {
+                trees.insert(file.file_id(db), Stamp::Hash(*hash));
+            }
+        }
+        Self {
+            reads: Reads {
+                unresolved: record.unresolved.iter().copied().collect(),
+                globs: record.globs.clone(),
+                locals: record.locals.clone(),
+                external_changed: Default::default(),
+                carried_externals: FxHashMap::default(),
+                carried_trees: FxHashMap::default(),
+            },
+            externals: record
+                .externals
+                .iter()
+                .map(|(reader, read)| (*reader, read.iter().map(|(module, hash)| (*module, Stamp::Hash(*hash))).collect()))
+                .collect(),
+            unattributed: record.unattributed.iter().map(|(module, hash)| (*module, Stamp::Hash(*hash))).collect(),
+            paths,
+            diagnostics: record.diagnostics.iter().map(|(module, said)| (*module, said.clone())).collect(),
+            root: record.root,
+            modules,
+            trees,
+        }
+    }
+
+    /// The record of a map that nothing will take up: it says what the map's root is and nothing else.
+    fn empty_record(&self) -> Record {
+        Record {
+            root: self.root,
+            files: Vec::new(),
+            unresolved: Vec::new(),
+            globs: Vec::new(),
+            locals: Vec::new(),
+            externals: Vec::new(),
+            unattributed: Vec::new(),
+            diagnostics: Vec::new(),
+        }
+    }
+
+    /// What this map was made from, as a state saves it: the stamps of what it read, as hashes.
+    fn record(&self, db: &dyn SourceDatabase, krate: Crate) -> Record {
+        let mut hashes: FxHashMap<ModuleId, u64> = FxHashMap::default();
+        let mut hash_of = |module: ModuleId| *hashes.entry(module).or_insert_with(|| external_hash(db, module).unwrap_or(0));
+        let mut files: Vec<(crate::HirFileId, u64)> = Vec::new();
+        let mut seen = rustc_hash::FxHashSet::default();
+        for data in self.modules.values() {
+            let Some(file) = data.definition_source_file_id().file_id() else { continue };
+            if seen.insert(file) {
+                files.push((file.into(), tree_hash(db, file.into(), krate)));
+            }
+        }
+        files.sort_by_key(|(file, _)| format!("{file:?}"));
+        let mut unresolved: Vec<ModuleId> = self.reads.unresolved.iter().copied().collect();
+        unresolved.sort();
+        let mut externals: Vec<(ModuleId, Vec<(ModuleId, u64)>)> = self
+            .externals
+            .iter()
+            .map(|(reader, read)| (*reader, read.iter().map(|(module, _)| (*module, hash_of(*module))).collect()))
+            .collect();
+        externals.sort_by_key(|(reader, _)| *reader);
+        let unattributed = self.unattributed.iter().map(|(module, _)| (*module, hash_of(*module))).collect();
+        let mut diagnostics: Vec<_> = self.diagnostics.iter().map(|(module, said)| (*module, said.clone())).collect();
+        diagnostics.sort_by_key(|(module, _)| *module);
+        Record {
+            root: self.root,
+            files,
+            unresolved,
+            globs: self.reads.globs.clone(),
+            locals: self.reads.locals.clone(),
+            externals,
+            unattributed,
+            diagnostics,
+        }
+    }
+
     /// Whether anything read for no module in particular is not what it was.
     pub(crate) fn unattributed_changed(&self, db: &dyn SourceDatabase) -> bool {
         let _looking_back = LookingBack::new();
-        self.unattributed.iter().any(|(module, address)| external_address(db, *module) != Some(*address))
+        self.unattributed.iter().any(|(module, was)| external_stamp(db, *module, *was) != Some(*was))
     }
 
     /// The modules that read a module of another crate that is not what it was. Reading it again is what keeps the
@@ -334,9 +522,7 @@ impl Built {
         let _looking_back = LookingBack::new();
         self.externals
             .iter()
-            .filter(|(_, read)| {
-                read.iter().any(|(module, address)| external_address(db, *module) != Some(*address))
-            })
+            .filter(|(_, read)| read.iter().any(|(module, was)| external_stamp(db, *module, *was) != Some(*was)))
             .map(|(reader, _)| *reader)
             .collect()
     }
@@ -408,7 +594,12 @@ impl Built {
         for data in self.modules.values() {
             let Some(file) = data.definition_source_file_id().file_id() else { continue };
             let made_from = self.trees.get(&file.file_id(db)).copied();
-            if made_from != Some(tree_address(db, file, krate)) {
+            // The tree of a file a state saved is told by its hash, which keeps the memo that holds what the lowering of it read and does not lower it again when nothing it read changed.
+            let now = match made_from {
+                Some(Stamp::Hash(_)) => Stamp::Hash(tree_hash(db, file.into(), krate)),
+                _ => Stamp::Address(tree_address(db, file, krate)),
+            };
+            if made_from != Some(now) {
                 changed.insert(file.file_id(db));
             }
         }

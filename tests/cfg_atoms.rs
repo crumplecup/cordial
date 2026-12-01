@@ -1607,7 +1607,7 @@ fn making_the_map_of_one_crate_for_the_first_time_runs_nothing_of_another_crate_
     // The map of `app` is made, with what it needs; nothing of `dep` runs again for it.
     let of_dep: std::collections::BTreeMap<_, _> = ran
         .iter()
-        .filter(|(name, _)| !matches!(name.as_str(), "crate_local_def_map" | "external_def_map" | "local_def_map" | "file_item_tree_query" | "HirFileId::ast_id_map_" | "EditionedFileId::parse_" | "real_span_map" | "cfg_atom_enabled" | "crate_module_cell" | "crate_edition" | "crate_extra_attrs" | "crate_root_file" | "crate_display_name" | "crate_origin" | "crate_is_proc_macro"))
+        .filter(|(name, _)| !matches!(name.as_str(), "crate_local_def_map" | "external_def_map" | "local_def_map" | "file_item_tree_query" | "file_item_tree_stamp" | "HirFileId::ast_id_map_" | "EditionedFileId::parse_" | "real_span_map" | "cfg_atom_enabled" | "crate_module_cell" | "crate_edition" | "crate_extra_attrs" | "crate_root_file" | "crate_display_name" | "crate_origin" | "crate_is_proc_macro"))
         .collect();
     assert!(of_dep.is_empty(), "what `dep` has is not run again for a crate it does not use: {ran:?}");
 }

@@ -141,12 +141,33 @@ pub fn file_item_tree(db: &dyn SourceDatabase, file_id: HirFileId, krate: Crate)
 ///
 /// Immortal: each cfg context's input writes advance the revision, and a key that expired would put
 /// out of date what read it (a persisted definition map), which the next save would run again.
-#[salsa::interned(debug, revisions = usize::MAX)]
+#[salsa::interned(debug, revisions = usize::MAX, persist)]
 pub struct FileItemTreeKey {
     #[returns(copy)]
     pub file_id: HirFileId,
     #[returns(copy)]
     pub krate: Crate,
+}
+
+/// What the item tree of a file says, as a number that means the same in every process: the hash of what it holds. A query of its own and saved with the database, so that what
+/// asks whether a file's tree is what a map was made from depends on this answer: a restored state has the memo, which is valid when what the tree was made of is what it was
+/// (the text of the file and the cfg atoms the lowering read, which the memo carries), and the tree is not lowered to find that out.
+#[salsa::tracked(returns(copy), persist)]
+pub fn file_item_tree_stamp(db: &dyn SourceDatabase, key: FileItemTreeKey<'_>) -> u64 {
+    use std::fmt::Write as _;
+    use std::hash::Hasher as _;
+    struct Stream(rustc_hash::FxHasher);
+    impl std::fmt::Write for Stream {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.0.write(text.as_bytes());
+            Ok(())
+        }
+    }
+    let tree = file_item_tree(db, key.file_id(db), key.krate(db));
+    let mut stream = Stream(rustc_hash::FxHasher::default());
+    // What a tree prints is what it holds, and it is the same text for the same tree in every process.
+    let _ = write!(stream, "{tree:?}");
+    stream.0.finish()
 }
 
 #[salsa::interned(debug, revisions = usize::MAX)]

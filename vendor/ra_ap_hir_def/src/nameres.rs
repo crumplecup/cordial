@@ -1200,6 +1200,8 @@ pub(crate) struct DefMapPair {
     /// What the map says that no name resolution reads, so that a map that says something more of it (a macro
     /// defined, a derive with helpers, in a module the cfg adds) is the map it was.
     pub(crate) extras: Arc<DefMapExtras>,
+    /// What the map was made from, which a process that takes up the state needs to take what an edit did not change from it (see `previous`).
+    pub(crate) record: Arc<previous::Record>,
 }
 
 /// How a map differs from the one it was, as counts and a first example of each: what only the old one has, what only the
@@ -1343,6 +1345,13 @@ fn external_def_map(db: &dyn SourceDatabase, crate_id: Crate) -> Arc<DefMap> {
 #[salsa::tracked(returns(ref), persist)]
 fn crate_module_cells(db: &dyn SourceDatabase, crate_id: Crate) -> Arc<FxIndexMap<ModuleId, ModuleCell>> {
     Arc::clone(&crate_local_def_map(db, crate_id).cells)
+}
+
+/// What a crate's map was made from, as a query of its own and saved: a process that takes up the state reads it before anything is written, for the map it makes after an edit to
+/// take from the one before what the edit did not change.
+#[salsa::tracked(returns(ref), persist)]
+pub(crate) fn crate_record(db: &dyn SourceDatabase, crate_id: Crate) -> Arc<previous::Record> {
+    Arc::clone(&crate_local_def_map(db, crate_id).record)
 }
 
 #[salsa::tracked(returns(ref), persist)]
@@ -1493,8 +1502,8 @@ pub(crate) fn crate_local_def_map(db: &dyn SourceDatabase, crate_id: Crate) -> D
     let seeded = if recalled.is_none() { previous::take_seed(db, crate_id) } else { None };
     touch_changed_names(db, crate_id, recalled.as_deref().map(|built| &built.modules).or(seeded.as_ref()), &held);
     let def_map = Arc::new(def_map);
-    previous::remember(db, crate_id, &def_map, held, reads, said, read);
-    DefMapPair { def_map, local: Arc::new(local_def_map), cells: Arc::new(cells), extras: Arc::new(extras) }
+    let record = previous::remember(db, crate_id, &def_map, held, reads, said, read);
+    DefMapPair { def_map, local: Arc::new(local_def_map), cells: Arc::new(cells), extras: Arc::new(extras), record: Arc::new(record) }
 }
 
 #[salsa::tracked(returns(ref), persist)]
