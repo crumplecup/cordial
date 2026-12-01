@@ -70,11 +70,22 @@ fn adds_nothing_to_call(name: &str) -> bool {
     )
 }
 
+/// What one atom changes, when a context changes it.
+#[derive(Debug, Default)]
+struct AtomEffect {
+    /// The files it reaches: those that gate on it, and those that say a name a gate on it defines or that a derive a `cfg_attr` on it adds gives a method of,
+    /// or that are the file of a module a gate on it declares.
+    reaches: BTreeSet<FileId>,
+    /// Whether it makes every file read: a gate on a glob `use`, or a `cfg_attr` that adds a derive or an attribute that is not known to add nothing that
+    /// other code calls.
+    everything: bool,
+}
+
 /// The gates of the files of the crates, gathered once for a pass and looked up by what a context changes.
 ///
 /// The gates of a file are a function of its text alone, and a pass reads them for every context: a walk of every file, of the names it says and
 /// the atoms it gates on, for each of the contexts a package has, though most of what is asked is the same for all of them. The files are read
-/// once, into the lists of the files that say each atom and each name, and a context's answer is the union of the lists of what it changes.
+/// once, into what each atom reaches, and a context's answer is the union of what the atoms it changes reach.
 #[derive(Debug, Default)]
 pub(super) struct GateIndex {
     /// Whether a file was found that has no gates to read, which makes every file read in every context.
@@ -86,21 +97,15 @@ pub(super) struct GateIndex {
     known: BTreeSet<FileId>,
     /// How many files were listed, whether a source root holds them or not.
     listed: usize,
-    /// The names of the macros that make things under a cfg, of every file.
-    cfg_macros: BTreeSet<String>,
-    /// The files that read the cfg some way their gates do not say.
-    opaque: BTreeSet<FileId>,
-    /// The files that name an atom in a gate, by atom.
-    by_atom: BTreeMap<String, Vec<FileId>>,
-    /// The files that say a name, by name.
-    by_ident: BTreeMap<String, Vec<FileId>>,
-    /// The `cfg_attr`s of the files, by an atom each names: the file's, and what it adds.
-    effects: BTreeMap<String, Vec<Vec<AttrAdded>>>,
-    /// What a file's gates define for other code, the names of the modules they declare with a file of their own, and whether one is on a glob `use`.
-    defined: BTreeMap<FileId, (BTreeSet<String>, BTreeSet<String>, bool)>,
-    /// The files by each stem of a component of their path, and those whose path is not known.
-    by_stem: BTreeMap<String, Vec<FileId>>,
-    without_path: Vec<FileId>,
+    /// The files that are read in every context: those that read the cfg some way their gates do not say, and those that say the name of a macro that makes
+    /// things under a cfg.
+    always: BTreeSet<FileId>,
+    /// What each atom changes.
+    atoms: BTreeMap<String, AtomEffect>,
+    /// The atoms that each file is reached by: what its reading in a context can depend on.
+    depends: BTreeMap<FileId, BTreeSet<String>>,
+    /// The atoms that make every file read.
+    global: BTreeSet<String>,
 }
 
 impl GateIndex {
@@ -120,6 +125,13 @@ impl GateIndex {
             }
         });
         index.listed = files.len();
+        let mut cfg_macros: BTreeSet<String> = BTreeSet::new();
+        let mut by_ident: BTreeMap<String, Vec<FileId>> = BTreeMap::new();
+        let mut by_stem: BTreeMap<String, Vec<FileId>> = BTreeMap::new();
+        let mut without_path: Vec<FileId> = Vec::new();
+        // What each atom gates in a file, which is what the atom is, for the files that gate on it.
+        let mut names: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut modules: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for file in files {
             // A file that no source root holds is not one the workspace wrote: it has no text of its own to be a gate in.
             if !has_a_source_root(db, file) {
@@ -132,45 +144,94 @@ impl GateIndex {
                 continue;
             };
             index.known.insert(file);
-            index.cfg_macros.extend(gates.cfg_macros.iter().cloned());
+            cfg_macros.extend(gates.cfg_macros.iter().cloned());
             if gates.opaque {
-                index.opaque.insert(file);
-            }
-            for atom in &gates.atoms {
-                index.by_atom.entry(atom.clone()).or_default().push(file);
+                index.always.insert(file);
             }
             for ident in &gates.idents {
-                index.by_ident.entry(ident.clone()).or_default().push(file);
+                by_ident.entry(ident.clone()).or_default().push(file);
+            }
+            let mut defined = BTreeSet::new();
+            let mut module_files = BTreeSet::new();
+            for host in &gates.cfg_hosts {
+                defined.extend(host.defined.iter().cloned());
+                module_files.extend(host.module_file.iter().cloned());
+            }
+            for atom in &gates.atoms {
+                let effect = index.atoms.entry(atom.clone()).or_default();
+                effect.reaches.insert(file);
+                effect.everything |= gates.binds_unnamed;
+                names.entry(atom.clone()).or_default().extend(defined.iter().cloned());
+                modules.entry(atom.clone()).or_default().extend(module_files.iter().cloned());
             }
             for effect in &gates.cfg_attr_effects {
                 for atom in &effect.atoms {
-                    index.effects.entry(atom.clone()).or_default().push(effect.added.clone());
+                    for added in &effect.added {
+                        match added {
+                            // What a derive adds is methods, and what calls one names it: the names of the methods of the derives that are known.
+                            AttrAdded::Derive(traits) => {
+                                for name in traits {
+                                    match derived_methods(name) {
+                                        Some(methods) => names.entry(atom.clone()).or_default().extend(methods.iter().map(|method| (*method).to_owned())),
+                                        None => index.atoms.entry(atom.clone()).or_default().everything = true,
+                                    }
+                                }
+                            }
+                            AttrAdded::Attribute(name) if !adds_nothing_to_call(name) => index.atoms.entry(atom.clone()).or_default().everything = true,
+                            AttrAdded::Attribute(_) => {}
+                        }
+                    }
                 }
-            }
-            if !gates.atoms.is_empty() {
-                let mut defined = BTreeSet::new();
-                let mut module_files = BTreeSet::new();
-                for host in &gates.cfg_hosts {
-                    defined.extend(host.defined.iter().cloned());
-                    module_files.extend(host.module_file.iter().cloned());
-                }
-                index.defined.insert(file, (defined, module_files, gates.binds_unnamed));
             }
             match super::super::item_key::vfs_path_of(db, file).and_then(|path| path.as_path().map(|path| std::path::PathBuf::from(path.as_str()))) {
                 Some(path) => {
                     for part in path.components() {
                         let part = std::path::Path::new(part.as_os_str());
                         let stem = part.file_stem().map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
-                        let list = index.by_stem.entry(stem).or_default();
+                        let list = by_stem.entry(stem).or_default();
                         if list.last() != Some(&file) {
                             list.push(file);
                         }
                     }
                 }
-                None => index.without_path.push(file),
+                None => without_path.push(file),
+            }
+        }
+        for name in &cfg_macros {
+            index.always.extend(by_ident.get(name).into_iter().flatten().copied());
+        }
+        for (atom, effect) in &mut index.atoms {
+            for name in names.get(atom).into_iter().flatten() {
+                effect.reaches.extend(by_ident.get(name).into_iter().flatten().copied());
+            }
+            if let Some(declared) = modules.get(atom).filter(|declared| !declared.is_empty()) {
+                for module in declared {
+                    effect.reaches.extend(by_stem.get(module).into_iter().flatten().copied());
+                }
+                effect.reaches.extend(without_path.iter().copied());
+            }
+            if effect.everything {
+                index.global.insert(atom.clone());
+            }
+            for file in &effect.reaches {
+                index.depends.entry(*file).or_default().insert(atom.clone());
             }
         }
         index
+    }
+
+    /// What of `context` a reading of `file` depends on: the atoms it changes that reach the file, and those that make every file read. `None` when the file is read
+    /// whatever the context changes, or when nothing is known of it: its reading is of the context as a whole.
+    pub(super) fn what_the_file_depends_on(&self, file: FileId, context: &SemanticContextKey) -> Option<SemanticContextKey> {
+        if !self.known.contains(&file) || self.always.contains(&file) || self.unknown {
+            return None;
+        }
+        let depends = self.depends.get(&file);
+        let of_the_file = |atom: &&String| depends.is_some_and(|atoms| atoms.contains(*atom)) || self.global.contains(*atom);
+        Some(SemanticContextKey::new(
+            context.enabled().iter().filter(of_the_file).cloned().collect::<Vec<_>>(),
+            context.disabled().iter().filter(of_the_file).cloned().collect::<Vec<_>>(),
+        ))
     }
 }
 
@@ -179,12 +240,14 @@ impl GateIndex {
 pub(super) struct Relevance {
     /// Every file is read: no way is known to say which are not.
     everything: bool,
-    /// The files that hold a gate on an atom the context changes, or read the cfg some way their gates do not say.
-    held: BTreeSet<FileId>,
-    /// The files the context reaches by what they say or by the module they are the file of, besides those it holds.
+    /// The files the context reaches, besides those read in every context.
     reached: BTreeSet<FileId>,
+    /// The files that are read in every context.
+    always: BTreeSet<FileId>,
     /// The files whose gates were looked at: any other is read.
     known: BTreeSet<FileId>,
+    /// How many files hold a gate on an atom the context changes.
+    held: usize,
 }
 
 impl Relevance {
@@ -197,69 +260,31 @@ impl Relevance {
             return relevance;
         }
         relevance.everything = index.unknown;
-        let atoms: BTreeSet<String> = context.enabled().iter().chain(context.disabled()).cloned().collect();
-        let mut names: BTreeSet<String> = index.cfg_macros.clone();
-        let mut module_files: BTreeSet<String> = BTreeSet::new();
-        let (mut unknown_derives, mut unknown_attributes) = (0u32, 0u32);
-        relevance.held.extend(index.opaque.iter().copied());
-        let mut glob_gate = false;
-        for atom in &atoms {
-            for file in index.by_atom.get(atom).into_iter().flatten() {
-                relevance.held.insert(*file);
-                if let Some((defined, modules, glob)) = index.defined.get(file) {
-                    names.extend(defined.iter().cloned());
-                    module_files.extend(modules.iter().cloned());
-                    glob_gate |= *glob;
-                }
+        relevance.always = index.always.clone();
+        for atom in context.enabled().iter().chain(context.disabled()) {
+            if let Some(effect) = index.atoms.get(atom) {
+                relevance.reached.extend(effect.reaches.iter().copied());
+                relevance.everything |= effect.everything;
             }
-            for added in index.effects.get(atom).into_iter().flatten().flatten() {
-                match added {
-                    // What a derive adds is methods, and what calls one names it: the names of the methods of the derives that are known.
-                    AttrAdded::Derive(traits) => {
-                        for name in traits {
-                            match derived_methods(name) {
-                                Some(methods) => names.extend(methods.iter().map(|method| (*method).to_owned())),
-                                None => unknown_derives += 1,
-                            }
-                        }
-                    }
-                    AttrAdded::Attribute(name) if !adds_nothing_to_call(name) => unknown_attributes += 1,
-                    AttrAdded::Attribute(_) => {}
-                }
-            }
-        }
-        // What a gate gives other code is the names it defines: a glob brings in names it does not say.
-        relevance.everything |= glob_gate || unknown_derives > 0 || unknown_attributes > 0;
-        for name in &names {
-            relevance.reached.extend(index.by_ident.get(name).into_iter().flatten().copied());
-        }
-        if !module_files.is_empty() {
-            for module in &module_files {
-                relevance.reached.extend(index.by_stem.get(module).into_iter().flatten().copied());
-            }
-            relevance.reached.extend(index.without_path.iter().copied());
         }
         relevance.known = index.known.clone();
+        relevance.held = relevance.reached.len();
         tracing::info!(
             target: "cordial::semantic::relevance",
             %context,
             everything = u64::from(relevance.everything),
-            unknown_derives = u64::from(unknown_derives),
-            unknown_attributes = u64::from(unknown_attributes),
-            glob_gates = u64::from(glob_gate),
             files_without_gates = u64::from(index.no_gates),
-            held_files = relevance.held.len() as u64,
             reached_files = relevance.reached.len() as u64,
+            files_read_always = index.always.len() as u64,
             considered_files = index.listed as u64,
-            names = names.len() as u64,
             "what a context can change what is read of"
         );
         relevance
     }
 
-    /// How many files hold a gate on an atom the context changes, or read the cfg some way their gates do not say.
+    /// How many files the context reaches by an atom it changes.
     pub(super) fn held_files(&self) -> usize {
-        self.held.len()
+        self.held
     }
 
     /// Whether every file is read in the context.
@@ -269,6 +294,6 @@ impl Relevance {
 
     /// Whether what is read of `file` can differ in the context.
     pub(super) fn reaches(&self, file: FileId) -> bool {
-        self.everything || self.held.contains(&file) || !self.known.contains(&file) || self.reached.contains(&file)
+        self.everything || !self.known.contains(&file) || self.always.contains(&file) || self.reached.contains(&file)
     }
 }

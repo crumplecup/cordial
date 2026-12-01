@@ -13,7 +13,7 @@ impl SourceDatabase {
         &self,
         root: &Path,
         context: Option<&crate::ContextCrates>,
-        unchanged: &dyn Fn(&Path, ra_ap_vfs::FileId) -> bool,
+        unchanged: &mut dyn FnMut(&Path, ra_ap_vfs::FileId) -> bool,
     ) -> CordialResult<SourceObservability> {
         let held = self.held_files(root)?;
         SourceObservability::collect_with(root, &held, |path, tree| {

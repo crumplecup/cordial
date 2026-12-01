@@ -87,6 +87,7 @@ fn said(graph: &CrateIr) -> Result<BTreeMap<String, serde_json::Value>> {
             continue;
         };
         let mut value = serde_json::json!({
+            "active": graph.active_contexts(node.id()).into_diagnostic().map(|active| format!("{active:?}"))?,
             "facts": graph.semantic_function(node.id()).into_diagnostic().map(|facts| serde_json::to_value(facts).unwrap_or_default())?,
             "contexts": graph
                 .semantic_context_functions(node.id())
@@ -216,7 +217,7 @@ fn a_cfg_attr_that_turns_a_compiler_feature_on_does_not_read_every_file() -> Res
     let features: &[(&str, &str)] = &[("src/compiler_feature.rs", "#[cfg_attr(kani, feature(rustc_private))]\npub struct Plain(pub u8);\n")];
     let (skipped_files, _, record) = skipped_with(true, features)?;
     let value = |name: &str| record.get(name).copied().unwrap_or(0);
-    assert_eq!(value("semantic.relevance.unknown_attributes"), 0, "{:?}", record.iter().filter(|(name, _)| name.contains("relevance")).collect::<Vec<_>>());
+    assert_eq!(value("semantic.relevance.everything"), 0, "{:?}", record.iter().filter(|(name, _)| name.contains("relevance")).collect::<Vec<_>>());
     assert!(skipped_files >= 40, "the files nothing reaches are skipped: {skipped_files}");
     Ok(())
 }
@@ -228,7 +229,7 @@ fn a_derive_that_is_not_known_on_an_atom_of_the_context_reads_every_file() -> Re
     let unknown: &[(&str, &str)] = &[("src/unknown.rs", "#[cfg_attr(kani, derive(SomethingNobodyKnows))]\npub struct Odd(pub u8);\n")];
     let (skipped_files, _, record) = skipped_with(true, unknown)?;
     let value = |name: &str| record.get(name).copied().unwrap_or(0);
-    assert!(value("semantic.relevance.unknown_derives") >= 1, "the derive that is not known is said: {:?}", record.iter().filter(|(name, _)| name.contains("relevance")).collect::<Vec<_>>());
+    assert!(value("semantic.relevance.everything") >= 1, "the context that has the derive that is not known says it reads every file: {:?}", record.iter().filter(|(name, _)| name.contains("relevance")).collect::<Vec<_>>());
     assert_eq!(skipped_files, 0, "every file is read: {skipped_files}");
     Ok(())
 }
@@ -245,5 +246,49 @@ fn a_file_that_says_a_name_that_is_only_inside_a_gated_module_is_not_read() -> R
     let (skipped_files, _, record) = skipped_with(true, inside)?;
     // The 40 plain files, the two of the shapes that no gate reaches, and the file that has a function of that name of its own.
     assert!(skipped_files >= 43, "{skipped_files} files skipped, of which the one with the name is one: {:?}", record.iter().filter(|(name, _)| name.contains("relevance")).collect::<Vec<_>>());
+    Ok(())
+}
+
+/// Contexts that change some of the same atoms: what reaches a file in one of them reaches it in the others.
+fn overlapping() -> SemanticCargoOptions {
+    SemanticCargoOptions::default()
+        .with_cfg_contexts(vec![
+            SemanticContextKey::enabling(["kani"]),
+            SemanticContextKey::enabling(["kani", "loom"]),
+            SemanticContextKey::enabling(["loom"]),
+            SemanticContextKey::enabling(["kani", "shuttle"]),
+            SemanticContextKey::new(Vec::<String>::new(), ["kani"]),
+        ])
+        .with_cfg_planning(CfgPlanning::Explicit)
+}
+
+fn run_overlapping(reusing: bool) -> Result<(BTreeMap<String, serde_json::Value>, u64, u64)> {
+    cordial::reuse_file_readings(reusing);
+    let project_dir = tempfile::tempdir().into_diagnostic()?;
+    let paths = project(project_dir.path(), DERIVED)?;
+    let state = tempfile::tempdir().into_diagnostic()?;
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
+    let store = StoreLayout::from_root(project_dir.path().join("store"), "specimen".to_owned());
+    cordial::write_run_metrics(&store).into_diagnostic()?;
+    let before = cordial::read_run_metrics(&store);
+    let mut session = SourceDatabase::load_saved(project_dir.path(), &overlapping(), Some(saved)).into_diagnostic()?;
+    let graph = session.project(&CrateTarget::new("gated", project_dir.path()), &paths).into_diagnostic()?;
+    cordial::write_run_metrics(&store).into_diagnostic()?;
+    let after = cordial::read_run_metrics(&store);
+    let grew = |name: &str| after.values().get(name).copied().unwrap_or(0).saturating_sub(before.values().get(name).copied().unwrap_or(0));
+    Ok((said(&graph)?, grew("semantic.contexts.files_read"), grew("semantic.contexts.files_reused")))
+}
+
+#[test]
+fn a_file_read_in_one_context_is_given_to_the_contexts_that_change_the_same_of_what_reaches_it() -> Result<()> {
+    cordial::init_tracing();
+    let (alone, read_alone, reused_alone) = run_overlapping(false)?;
+    let (shared, read, reused) = run_overlapping(true)?;
+    cordial::reuse_file_readings(true);
+    assert!(alone.len() > 10, "not vacuous: {} functions", alone.len());
+    assert_eq!(shared, alone, "what the contexts say of the functions when a reading is given to the others is what reading each says");
+    assert_eq!(reused_alone, 0, "no reading is given when every context reads");
+    assert!(reused > 0, "a reading is given: {reused} of {}", read + reused);
+    assert!(read < read_alone, "fewer files are read: {read} against {read_alone}");
     Ok(())
 }

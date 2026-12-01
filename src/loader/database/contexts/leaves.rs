@@ -36,23 +36,17 @@ impl SourceDatabase {
     #[hotpath::measure(impl_type = "SourceDatabase")]
     pub(in crate::loader::database) fn merge_context_observability(
         &self,
-        graph: &mut CrateIr,
+        inventory: &mut crate::ir::SourceObservability,
         context: &crate::ContextCrates,
-        unchanged: &dyn Fn(&std::path::Path, ra_ap_ide_db::base_db::FileId) -> bool,
+        unchanged: &mut dyn FnMut(&std::path::Path, ra_ap_ide_db::base_db::FileId) -> bool,
     ) -> CordialResult<()> {
-        use crate::IrView;
-        let mut inventory = graph.source_observability()?;
         let seen = {
             let _project = crate::Segment::begin("project");
             self.project_observability(inventory.crate_root(), Some(context), unchanged)?
         };
         let _merge = crate::Segment::begin("merge");
         inventory.merge_context(seen);
-        graph.set_attr(
-            graph.root(),
-            crate::ir::ATTR_SOURCE_OBSERVABILITY,
-            serde_json::to_value(inventory)?,
-        )
+        Ok(())
     }
 
     /// Record, under `ATTR_LEAF_FUNCTIONS`, what each function of the crate's

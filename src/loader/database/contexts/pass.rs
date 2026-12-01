@@ -8,6 +8,7 @@
 
 use super::LocalCfgs;
 use super::activity::Activity;
+use super::file_results::{FileResults, FunctionReading};
 use super::merge::{Pending, declares_a_name_twice, group};
 use super::plan::{Covered, asked};
 use crate::loader::database::{
@@ -295,6 +296,9 @@ impl SourceDatabase {
         // The gates of the files, read once while the crates have the ordinary cfg: they are a function of the text alone.
         let gate_index = super::relevance::GateIndex::of(&self.db, &cfgs.cfgs().map(|(krate, _)| *krate).collect());
         let mut activity = Activity::default();
+        let mut results = FileResults::default();
+        // The observability inventory the contexts are merged into, held for the pass and written once: it was read from the graph and written back for each.
+        let mut inventory: Option<crate::ir::SourceObservability> = None;
         while let Some(pending) = wanted.next_after(Some(&current)) {
             current = pending.key().clone();
             let context = pending.key().clone();
@@ -344,10 +348,11 @@ impl SourceDatabase {
                 context: &added,
                 unresolved: &unresolved,
                 relevance: &relevance,
+                gates: &gate_index,
             };
             let stage = std::time::Instant::now();
             let harvest = crate::Segment::begin("harvest");
-            let outcome = self.harvest(&context, index, &files, graph, &mut activity);
+            let outcome = self.harvest(&context, index, &files, graph, &mut activity, &mut results);
             let harvested = stage.elapsed();
             drop(harvest);
             if let Some(modules) = run.as_ref().and_then(|run| run.modules()) {
@@ -359,9 +364,24 @@ impl SourceDatabase {
                 #[cfg(feature = "tracing")]
                 {
                     let _observability = crate::Segment::begin("observability");
-                    self.merge_context_observability(graph, &added, &|path, file| {
-                        !unresolved.contains(path) && !relevance.reaches(file)
-                    })?;
+                    if inventory.is_none() {
+                        inventory = Some(crate::IrView::source_observability(graph)?);
+                    }
+                    if let Some(inventory) = inventory.as_mut() {
+                        // What a file said in an earlier context that changes the same of what reaches it is in the inventory already.
+                        self.merge_context_observability(inventory, &added, &mut |path, file| {
+                            if unresolved.contains(path) {
+                                return false;
+                            }
+                            if !relevance.reaches(file) {
+                                return true;
+                            }
+                            match gate_index.what_the_file_depends_on(file, &context) {
+                                Some(reaching) => results.merged_observability(path, reaching),
+                                None => false,
+                            }
+                        })?;
+                    }
                 }
                 let merged = stage.elapsed();
                 let stage = std::time::Instant::now();
@@ -402,6 +422,9 @@ impl SourceDatabase {
             let state = self.contexts_state(analysed, &wanted, &covered);
             if crate::result_store::active() {
                 activity.write(graph)?;
+                if let Some(inventory) = inventory.as_ref() {
+                    graph.set_attr(graph.root(), crate::ir::ATTR_SOURCE_OBSERVABILITY, serde_json::to_value(inventory)?)?;
+                }
             }
             self.stage_done(graph, Some(&state), &format!("context-{}", analysed.len()));
             drop(kept);
@@ -440,6 +463,9 @@ impl SourceDatabase {
             crate::process_memory::log("cfg context analysed");
         }
         activity.write(graph)?;
+        if let Some(inventory) = inventory.take() {
+            graph.set_attr(graph.root(), crate::ir::ATTR_SOURCE_OBSERVABILITY, serde_json::to_value(inventory)?)?;
+        }
         if let Some(error) = failure {
             return Err(error);
         }
@@ -595,6 +621,7 @@ impl SourceDatabase {
         files: &Files<'_>,
         graph: &mut CrateIr,
         activity: &mut Activity,
+        results: &mut FileResults,
     ) -> CordialResult<()> {
         self.say_the_crates(&format!("flipped {context}"), Some(&files.context.crate_set()));
         attach_db(&self.db, || {
@@ -671,6 +698,28 @@ impl SourceDatabase {
                 if files.unresolved.contains(path) {
                     self.record_context_attributes(path, file, context, files.nodes, graph)?;
                 }
+                // The contexts that change the same of what reaches the file read it the same: the reading is kept, and the others are given it.
+                let reaching = (!files.unresolved.contains(path)).then(|| files.gates.what_the_file_depends_on(file, context)).flatten();
+                if let Some(reading) = reaching.as_ref().and_then(|reaching| results.get(path, reaching)) {
+                    results.reused += 1;
+                    for function in reading.iter() {
+                        activity.push(function.node, index);
+                        functions += 1;
+                        definitions.insert(function.id, function.node);
+                        if function.new {
+                            new_here += 1;
+                            locator.record_trait_implementation(graph, function.id, function.node)?;
+                        }
+                        if let Some((facts, called)) = &function.kept {
+                            kept += 1;
+                            calls.extend(called.iter().map(|target| (function.node, *target)));
+                            push_facts(graph, function.node, SemanticContextFunction::new(context.clone(), facts.clone()))?;
+                        }
+                    }
+                    continue;
+                }
+                results.read += 1;
+                let mut reading: Vec<FunctionReading> = Vec::new();
                 let tree = time.of(Reading::Parse, || sema.parse(sema.attach_first_edition(file)));
                 for function in tree.syntax().descendants().filter_map(ast::Fn::cast) {
                     let range = function.syntax().text_range();
@@ -693,6 +742,7 @@ impl SourceDatabase {
                     functions += 1;
                     let ordinary = time.of(Reading::Compare, || crate::IrView::semantic_function(graph, node))?;
                     let new = ordinary.is_none();
+                    let id = types::identity(&self.db, definition.into());
                     if new {
                         new_here += 1;
                         time.of(Reading::Graph, || {
@@ -713,6 +763,7 @@ impl SourceDatabase {
                                 "semantic function source",
                             ));
                         }
+                        reading.push(FunctionReading { node, id, new, kept: None });
                         continue;
                     };
                     let compared = std::time::Instant::now();
@@ -720,6 +771,7 @@ impl SourceDatabase {
                     let same = ordinary.as_ref() == Some(&here);
                     time.compare += compared.elapsed();
                     if same {
+                        reading.push(FunctionReading { node, id, new, kept: None });
                         continue;
                     }
                     if let Some(ordinary) = ordinary.as_ref() {
@@ -757,11 +809,14 @@ impl SourceDatabase {
 
                     kept += 1;
                     let facts = super::super::queries::in_file(&self.db, definition, facts);
+                    let mut called = Vec::new();
                     for call in facts.calls() {
                         if let crate::SemanticCallTarget::Function(target) = call.target() {
                             calls.push((node, *target));
+                            called.push(*target);
                         }
                     }
+                    reading.push(FunctionReading { node, id, new, kept: Some((facts.clone(), called)) });
                     time.of(Reading::Graph, || {
                         push_facts(
                             graph,
@@ -769,6 +824,9 @@ impl SourceDatabase {
                             SemanticContextFunction::new(context.clone(), facts),
                         )
                     })?;
+                }
+                if let Some(reaching) = reaching {
+                    results.keep(path, reaching, reading);
                 }
             }
             say_file(file_started, functions);
@@ -781,6 +839,8 @@ impl SourceDatabase {
                 kept,
                 skipped_files,
                 skipped_functions,
+                files_read = results.read,
+                files_reused = results.reused,
                 differing = ?differing,
                 differing_together = ?differing_together,
                 identity_changes = ?identity_changes,
@@ -884,6 +944,8 @@ struct Files<'a> {
     unresolved: &'a BTreeSet<PathBuf>,
     /// What the context can change what is read of, by file.
     relevance: &'a super::relevance::Relevance,
+    /// What of a context reaches each file.
+    gates: &'a super::relevance::GateIndex,
 }
 
 /// Add the calls `node` makes into other crates in this context to those already

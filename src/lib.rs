@@ -428,7 +428,7 @@ pub use isolation::{
 pub use loader::path_has_fixtures;
 pub use loader::{
     CHUNKS, CfgPlanning, ChunkDir, ChunkEntry, ChunkError, ChunkReadError, Chunked, ChunkedReader,
-    ContextCrates, CrateTarget, LoadView, SavedState, SemanticCargoOptions, SourceDatabase, certify_flips, skip_unreached_files,
+    ContextCrates, CrateTarget, LoadView, SavedState, SemanticCargoOptions, SourceDatabase, certify_flips, reuse_file_readings, skip_unreached_files,
     SourceFile, SourceLoadView, SourceLoader, SourceSyntax, SyncOutcome, chunked_reader,
     module_path_from_src_file, quality_scan_trees, write_chunked, Prefetch, PrefetchReport, take_file_wait_micros,
 };

@@ -17,6 +17,7 @@
 //! accumulate.
 
 mod activity;
+mod file_results;
 mod flip;
 pub use flip::certify_flips;
 mod flips;
@@ -27,6 +28,7 @@ mod merge;
 mod pass;
 mod plan;
 mod relevance;
+pub use file_results::reuse_file_readings;
 pub use relevance::skip_unreached_files;
 
 #[cfg(not(feature = "tracing"))]
