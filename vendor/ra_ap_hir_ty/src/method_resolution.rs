@@ -794,14 +794,95 @@ struct BlanketImplsOfTrait {
     trait_: TraitId,
 }
 
+/// The trait impls of a crate, in a cell that what reads them reads by key and not as a whole.
+///
+/// The impls of the crate are one value, and a flip that gates one derive changes it: every query that took one trait for one type out of it was made out of date
+/// by that, and ran again to find the same answer (236,000 runs in the contexts of an incremental run of cordial, for 17,000 of them out of date). The cell is a
+/// tracked struct that what reads depends on being the crate's and not on what it holds; it reads the impls of one trait for one type by the key of the trait and the
+/// type (`salsa::keyed`), and making the cell says which keys are not what they were.
+#[salsa::tracked(debug, persist)]
+struct TraitImplsCellLt<'db> {
+    #[returns(copy)]
+    krate: Crate,
+    #[tracked]
+    #[returns(ref)]
+    impls: Arc<TraitImpls<'db>>,
+}
+
+#[salsa::tracked(returns(copy), persist)]
+fn trait_impls_cell(db: &dyn HirDatabase, krate: Crate) -> TraitImplsCellLt<'_> {
+    let impls = Arc::clone(trait_impls_for_crate(db, krate));
+    touch_the_impls_that_changed(db, krate, &impls);
+    TraitImplsCellLt::new(db, krate, impls)
+}
+
+/// What the impls of a crate say of each trait and type, as a number: the keys of the last impls a crate made in this database, to say which are not what they were.
+type ImplKey = (TraitId, Option<saved::SavedSimplified>);
+
+#[derive(Default)]
+struct PreviousImpls(std::sync::Mutex<FxHashMap<Crate, FxHashMap<ImplKey, u64>>>);
+
+fn impls_by_key(impls: &TraitImpls<'_>) -> FxHashMap<ImplKey, u64> {
+    use std::hash::{Hash, Hasher};
+    let mut found = FxHashMap::default();
+    for (&trait_, one) in &impls.map {
+        if !one.blanket_impls.is_empty() {
+            let mut hasher = rustc_hash::FxHasher::default();
+            one.blanket_impls.hash(&mut hasher);
+            found.insert((trait_, None), hasher.finish());
+        }
+        for (self_ty, (regular, derived)) in &one.non_blanket_impls {
+            if let Ok(saved) = saved::SavedSimplified::of::<serde::de::value::Error>(self_ty) {
+                let mut hasher = rustc_hash::FxHasher::default();
+                regular.hash(&mut hasher);
+                derived.hash(&mut hasher);
+                found.insert((trait_, Some(saved)), hasher.finish());
+            }
+        }
+    }
+    found
+}
+
+/// Say which (trait, type) keys of the crate's impls are not what they were when the impls were last made in this database: every key of the crate when they were not.
+fn touch_the_impls_that_changed(db: &dyn HirDatabase, krate: Crate, impls: &TraitImpls<'_>) {
+    let now = impls_by_key(impls);
+    let kept = salsa::plumbing::extension::<PreviousImpls, _>(db);
+    let before = kept.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(krate, now.clone());
+    let Some(before) = before else {
+        salsa::keyed::touch_all(db, salsa::plumbing::AsId::as_id(&krate));
+        return;
+    };
+    let touch = |key: &ImplKey| {
+        let id = match key {
+            (trait_, None) => salsa::plumbing::AsId::as_id(&BlanketImplsOfTrait::new(db, krate, *trait_)),
+            (trait_, Some(ty)) => salsa::plumbing::AsId::as_id(&TraitImplsForType::new(db, krate, *trait_, ty.clone())),
+        };
+        salsa::keyed::touch(db, id);
+    };
+    for (key, hash) in &now {
+        if before.get(key) != Some(hash) {
+            touch(key);
+        }
+    }
+    for key in before.keys().filter(|key| !now.contains_key(*key)) {
+        touch(key);
+    }
+}
+
 /// The impls of a trait that a crate has for a type, as a query of the crate, the trait and the type: what the solver asks, and so what a body that needs
 /// the impls of a trait for a type depends on, and not on the index of every trait of the crate, which a flip that gates a derive of another trait changes.
 #[salsa::tracked(returns(ref), persist)]
 fn trait_impls_for_type(db: &dyn HirDatabase, key: TraitImplsForType) -> (Box<[ImplId]>, Box<[BuiltinDeriveImplId]>) {
     match key.ty(db).to::<serde::de::value::Error>() {
         Ok(self_ty) => {
-            let (regular, derived) = trait_impls_for_crate(db, key.krate(db)).for_trait_and_self_ty(key.trait_(db), &self_ty);
-            (regular.into(), derived.into())
+            let krate = key.krate(db);
+            let cell = trait_impls_cell(db, krate);
+            let (found, durability) = salsa::keyed::unrecorded(db, || {
+                let (regular, derived) = cell.impls(db).for_trait_and_self_ty(key.trait_(db), &self_ty);
+                (Box::<[ImplId]>::from(regular), Box::<[BuiltinDeriveImplId]>::from(derived))
+            });
+            salsa::keyed::read(db, salsa::plumbing::AsId::as_id(&krate), salsa::plumbing::AsId::as_id(&key), durability);
+            found
         }
         Err(_) => Default::default(),
     }
@@ -809,7 +890,11 @@ fn trait_impls_for_type(db: &dyn HirDatabase, key: TraitImplsForType) -> (Box<[I
 
 #[salsa::tracked(returns(ref), persist)]
 fn blanket_trait_impls(db: &dyn HirDatabase, key: BlanketImplsOfTrait) -> Box<[ImplId]> {
-    trait_impls_for_crate(db, key.krate(db)).blanket_impls(key.trait_(db)).into()
+    let krate = key.krate(db);
+    let cell = trait_impls_cell(db, krate);
+    let (found, durability) = salsa::keyed::unrecorded(db, || Box::<[ImplId]>::from(cell.impls(db).blanket_impls(key.trait_(db))));
+    salsa::keyed::read(db, salsa::plumbing::AsId::as_id(&krate), salsa::plumbing::AsId::as_id(&key), durability);
+    found
 }
 
 #[salsa::tracked]

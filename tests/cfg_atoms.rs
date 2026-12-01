@@ -2013,6 +2013,38 @@ fn work_again_by_flipping(files: &[(&str, &str)], flipped: &CfgOptions) -> (usiz
     })
 }
 
+/// What a flip that gates one impl makes of the lookups of the impls of a trait for a type: only the lookup of that trait and that type runs again. The impls of the
+/// crate are one value, and every lookup that took its trait and type out of it was made out of date by the flip (236,000 runs in the contexts of one incremental run of
+/// cordial); the lookups are read by key, and a map that is made again says which keys changed.
+#[test]
+fn a_flip_that_gates_one_impl_runs_again_only_the_lookup_of_its_trait_and_type() {
+    let _serial = SERIAL.lock().unwrap();
+    let mut text = String::new();
+    for n in 0..12 {
+        text.push_str(&format!("pub struct Ty{n};\npub trait Tr{n} {{ fn go{n}(&self) -> u8; }}\nimpl Tr{n} for Ty{n} {{ fn go{n}(&self) -> u8 {{ {n} }} }}\npub fn asks{n}(t: &Ty{n}) -> u8 {{ t.go{n}() }}\n"));
+    }
+    text.push_str("pub struct Extra;\n#[cfg(feature = \"a\")]\nimpl Tr0 for Extra { fn go0(&self) -> u8 { 9 } }\npub fn asks_extra(e: &Extra) -> u8 { e.go0() }\n");
+    let executed = Runs::default();
+    let subscriber = tracing_subscriber::registry().with(executed.clone());
+    let (on, off) = tracing::subscriber::with_default(subscriber, || {
+        let (mut db, krate) = crate_of(&[("lib.rs", &text)], CfgOptions::default());
+        infer_bodies(&db, krate);
+        let before = executed.now();
+        krate.set_cfg_options(&mut db).to(atoms(&["a"]));
+        infer_bodies(&db, krate);
+        let on = executed.since(&before);
+        let before = executed.now();
+        krate.set_cfg_options(&mut db).to(CfgOptions::default());
+        infer_bodies(&db, krate);
+        (on, executed.since(&before))
+    });
+    for (way, ran) in [("on", &on), ("off", &off)] {
+        let lookups = ran.get("trait_impls_for_type").copied().unwrap_or(0);
+        assert!(lookups <= 2, "{way}: the lookups that run again are those of the trait and the type the impl is of, and not each of the 12 pairs: {lookups}: {ran:?}");
+    }
+    assert!(on.get("trait_impls_for_type").copied().unwrap_or(0) >= 1, "not vacuous: the lookup of the impl the flip adds runs: {on:?}");
+}
+
 const TRAITS_AND_TYPES: &str = "pub struct A;\npub struct B;\n\
     pub trait One { fn one(&self) -> u8; }\npub trait Two { fn two(&self) -> u8; }\n\
     impl One for A { fn one(&self) -> u8 { 1 } }\nimpl Two for B { fn two(&self) -> u8 { 2 } }\n\
