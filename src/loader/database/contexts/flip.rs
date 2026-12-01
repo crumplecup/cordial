@@ -226,7 +226,9 @@ impl SourceDatabase {
                 (*krate, keys.into_iter().collect())
             })
             .collect();
-        let modules = tracing::enabled!(target: "cordial::def_map", tracing::Level::INFO).then(|| {
+        // The audit of each flip hashes every module of every crate, which is a walk of the package for each context: it is asked for by a log that
+        // says it is wanted (debug), and not by the one every run has.
+        let modules = tracing::enabled!(target: "cordial::def_map", tracing::Level::DEBUG).then(|| {
             cfgs.cfgs()
                 .map(|(krate, _)| (*krate, self.module_hashes(*krate)))
                 .collect()

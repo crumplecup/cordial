@@ -282,3 +282,67 @@ fn what_the_contexts_say_of_the_activity_of_a_function_is_written_once_and_a_fil
     assert!(scans <= paths.len() as u64, "a file is scanned for its functions once and not by each of the {} contexts: {scans} scans of {} files", ATOMS.len(), paths.len());
     Ok(())
 }
+
+/// What the contexts of a run after a leaf file was edited verified and ran, summed, over a package of `files` files.
+fn spent_by_the_contexts_of_a_run_after_an_edit(files: usize) -> Result<BTreeMap<String, u64>> {
+    cordial::init_tracing();
+    let root = workspace(files)?;
+    let state = tempfile::tempdir().into_diagnostic()?;
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
+    let options = SemanticCargoOptions::default()
+        .with_cfg_contexts(ATOMS.iter().map(|atom| SemanticContextKey::enabling([*atom])).chain([SemanticContextKey::new(Vec::<String>::new(), ["feature=\"allows\""])]).collect())
+        .with_cfg_planning(CfgPlanning::Explicit);
+    let paths = paths(root.path(), files);
+    ran_in(root.path(), &options, &saved, &paths)?;
+    let mut text = std::fs::read_to_string(root.path().join("src/m0.rs")).into_diagnostic()?;
+    text.push_str("\npub const EDIT: u32 = 1;\n");
+    std::fs::write(root.path().join("src/m0.rs"), text).into_diagnostic()?;
+    let store = cordial::StoreLayout::from_root(root.path().join("store"), "specimen".to_owned());
+    cordial::write_run_metrics(&store).into_diagnostic()?;
+    let before = cordial::read_run_metrics(&store);
+    SourceDatabase::load_saved(root.path(), &options, Some(saved))
+        .into_diagnostic()?
+        .project(&CrateTarget::new("host", root.path()), &paths)
+        .into_diagnostic()?;
+    cordial::write_run_metrics(&store).into_diagnostic()?;
+    let after = cordial::read_run_metrics(&store);
+    let mut sums: BTreeMap<String, u64> = BTreeMap::new();
+    // What the first contexts pay once for the run (the gates of every file are read, and each module is found) is not what a context costs: the two that
+    // verified the most are left out, and the rest are summed.
+    let mut each: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
+    for (name, value) in after.values() {
+        if let Some(rest) = name.strip_prefix("context_cost.") {
+            let (context, part) = rest.rsplit_once('.').unwrap_or((rest, rest));
+            let was = before.values().get(name).copied().unwrap_or(0);
+            each.entry(context.to_owned()).or_default().insert(part.to_owned(), value.saturating_sub(was));
+        }
+    }
+    let mut by_cost: Vec<(u64, String)> = each.iter().map(|(context, parts)| (parts.get("verified_memos").copied().unwrap_or(0), context.clone())).collect();
+    by_cost.sort();
+    for (_, context) in by_cost.iter().rev().take(2) {
+        each.remove(context);
+    }
+    for parts in each.values() {
+        for (part, value) in parts {
+            *sums.entry(part.clone()).or_default() += value;
+        }
+    }
+    Ok(sums)
+}
+
+#[test]
+fn what_a_context_after_the_first_two_verifies_grows_by_no_more_than_a_memo_for_each_file_nothing_reaches() -> Result<()> {
+    let small = spent_by_the_contexts_of_a_run_after_an_edit(12)?;
+    let large = spent_by_the_contexts_of_a_run_after_an_edit(36)?;
+    tracing::info!(target: "cordial::specimen", ?small, ?large, "what the contexts of a run after an edit spent");
+    // A context walks nothing of a file that no gate reaches and nothing says: what it runs or finds out of date does not grow, and the memos it verifies
+    // grow by no more than one for each file and context, and the edges they walk by eight (before the gates were read once, the owners and cells of
+    // modules were found by key, and the inventories of files a context cannot change were not read, it was eight memos and forty-five edges).
+    let contexts = ATOMS.len() as u64 + 1 - 2;
+    let added = 24;
+    for (part, allowed) in [("executed", 0), ("stale_memos", 0), ("verified_memos", added * contexts), ("verified_edges", added * contexts * 8)] {
+        let (a, b) = (small.get(part).copied().unwrap_or(0), large.get(part).copied().unwrap_or(0));
+        assert!(b <= a + allowed, "the contexts' {part} grow with the files: {a} over 12 files, {b} over 36, and {allowed} are allowed: {small:?} {large:?}");
+    }
+    Ok(())
+}

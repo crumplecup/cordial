@@ -292,6 +292,8 @@ impl SourceDatabase {
         let mut failure = None;
         // The context the cfg is as of: a flip is written over it, so the nearest one is taken next.
         let mut current = ordinary.clone();
+        // The gates of the files, read once while the crates have the ordinary cfg: they are a function of the text alone.
+        let gate_index = super::relevance::GateIndex::of(&self.db, &cfgs.cfgs().map(|(krate, _)| *krate).collect());
         let mut activity = Activity::default();
         while let Some(pending) = wanted.next_after(Some(&current)) {
             current = pending.key().clone();
@@ -314,7 +316,7 @@ impl SourceDatabase {
             // what a saved state keeps.
             let relevance = {
                 let _relevance = crate::Segment::begin("relevance");
-                super::relevance::Relevance::of(&self.db, &context, &cfgs.cfgs().map(|(krate, _)| *krate).collect())
+                super::relevance::Relevance::of(&gate_index, &context)
             };
             let enter = crate::Segment::begin("enter");
             let added = self.flip_context(cfgs, &context);
@@ -357,7 +359,9 @@ impl SourceDatabase {
                 #[cfg(feature = "tracing")]
                 {
                     let _observability = crate::Segment::begin("observability");
-                    self.merge_context_observability(graph, &added)?;
+                    self.merge_context_observability(graph, &added, &|path, file| {
+                        !unresolved.contains(path) && !relevance.reaches(file)
+                    })?;
                 }
                 let merged = stage.elapsed();
                 let stage = std::time::Instant::now();
@@ -641,7 +645,7 @@ impl SourceDatabase {
                 file_started = Some((path.as_ref(), functions));
                 // The context reads the files of the ordinary crates: the file is the ordinary build's.
                 let file = self.file_id(path)?;
-                if !files.unresolved.contains(path) && !relevance.reaches(&self.db, file) {
+                if !files.unresolved.contains(path) && !relevance.reaches(file) {
                     // Nothing in it can differ: what is active in it is what the ordinary build has active, and no memo of a function
                     // of it is read.
                     skipped_files += 1;

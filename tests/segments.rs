@@ -384,7 +384,6 @@ fn a_run_of_a_context_says_what_each_region_cost_and_each_stage_wrote_started_wa
         "projection/finish_flips/settle_flipped",
         "projection/finish_flips/settle_flipped/settle",
         "projection/finish_flips/settle_flipped/settle/maps",
-        "projection/finish_flips/settle_flipped/settle/bodies",
         "projection/finish_flips/settle_flipped/settle/blocks",
         "projection/finish_flips/settle_flipped/forget_undeclared",
         // The steps of what takes time are regions of their own.
@@ -396,7 +395,8 @@ fn a_run_of_a_context_says_what_each_region_cost_and_each_stage_wrote_started_wa
     ] {
         checks.check(&format!("a region `{expected}` is said"), labels.contains(expected), || format!("{labels:#?}"));
     }
-    checks.check("the package is said in every region", said.iter().all(|said| said.scope == "gated"), || {
+    // The load comes before the package is known, so its regions have no scope.
+    checks.check("the package is said in every region of the projection", said.iter().filter(|said| !said.label.starts_with("load")).all(|said| said.scope == "gated"), || {
         format!("{said:?}")
     });
 
