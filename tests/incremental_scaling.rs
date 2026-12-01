@@ -300,10 +300,21 @@ fn spent_by_the_contexts_of_a_run_after_an_edit(files: usize) -> Result<BTreeMap
     let store = cordial::StoreLayout::from_root(root.path().join("store"), "specimen".to_owned());
     cordial::write_run_metrics(&store).into_diagnostic()?;
     let before = cordial::read_run_metrics(&store);
-    SourceDatabase::load_saved(root.path(), &options, Some(saved))
-        .into_diagnostic()?
-        .project(&CrateTarget::new("host", root.path()), &paths)
-        .into_diagnostic()?;
+    // The queries a run executes are counted by the layer that reads Salsa's events (and the rows of the contexts by the one that reads the run's own): without them a run says it executed none.
+    {
+        use tracing_subscriber::{Layer, layer::SubscriberExt};
+        let counting = tracing_subscriber::registry()
+            .with(cordial::LiveLayer.with_filter(cordial::live_filter()))
+            .with(cordial::MetricsLayer.with_filter(cordial::metrics_filter_with(false)))
+            .with(cordial::tracing_fmt_layer());
+        tracing::subscriber::with_default(counting, || {
+            SourceDatabase::load_saved(root.path(), &options, Some(saved))
+                .into_diagnostic()?
+                .project(&CrateTarget::new("host", root.path()), &paths)
+                .into_diagnostic()
+                .map(|_| ())
+        })?;
+    }
     cordial::write_run_metrics(&store).into_diagnostic()?;
     let after = cordial::read_run_metrics(&store);
     let mut sums: BTreeMap<String, u64> = BTreeMap::new();
