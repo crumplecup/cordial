@@ -563,6 +563,13 @@ struct InherentForType {
     name: Option<Name>,
 }
 
+/// Whether the impls of `krate` are asked by key: those of a crate of the workspace, which a flip of its cfg changes. A library's never change, and what asks for
+/// them depends on nothing that does: a query for each (crate, trait, type) of the hundreds of crates a package depends on was 6.8 million runs in a cold run
+/// of cordial, for answers that a lookup in the crate's index gives.
+fn impls_are_asked_by_key(db: &dyn HirDatabase, krate: Crate) -> bool {
+    krate.origin(db).is_local()
+}
+
 /// The inherent impls of a crate, in a cell that what reads them reads by key (see [`TraitImplsCellLt`]).
 #[salsa::tracked(debug, persist)]
 struct InherentImplsCellLt<'db> {
@@ -644,8 +651,8 @@ fn crate_inherent_impls_for_type<'db>(
     callback: &mut dyn FnMut(&[ImplId]),
 ) {
     match saved::SavedSimplified::of::<serde::de::value::Error>(self_ty) {
-        Ok(ty) => callback(inherent_impls_of_type(db, InherentForType::new(db, krate, ty, name.cloned()))),
-        Err(_) => callback(InherentImpls::for_crate(db, krate).for_self_ty(self_ty)),
+        Ok(ty) if impls_are_asked_by_key(db, krate) => callback(inherent_impls_of_type(db, InherentForType::new(db, krate, ty, name.cloned()))),
+        _ => callback(InherentImpls::for_crate(db, krate).for_self_ty(self_ty)),
     }
 }
 
@@ -1118,7 +1125,11 @@ impl<'db> TraitImpls<'db> {
             try_visit!(for_each(impl_.blanket_impls(trait_)));
         }
         for &dep in crates_with_trait_impls(db, krate) {
-            try_visit!(for_each(blanket_trait_impls(db, BlanketImplsOfTrait::new(db, dep, trait_))));
+            if impls_are_asked_by_key(db, dep) {
+                try_visit!(for_each(blanket_trait_impls(db, BlanketImplsOfTrait::new(db, dep, trait_))));
+            } else {
+                try_visit!(for_each(Self::for_crate(db, dep).blanket_impls(trait_)));
+            }
         }
         R::output()
     }
@@ -1137,11 +1148,11 @@ impl<'db> TraitImpls<'db> {
         let saved = saved::SavedSimplified::of::<serde::de::value::Error>(self_ty).ok();
         for &dep in crates_with_trait_impls(db, krate) {
             match &saved {
-                Some(ty) => {
+                Some(ty) if impls_are_asked_by_key(db, dep) => {
                     let (regular, derived) = trait_impls_for_type(db, TraitImplsForType::new(db, dep, trait_, ty.clone()));
                     try_visit!(for_each(regular, derived));
                 }
-                None => {
+                _ => {
                     let (regular, derived) = Self::for_crate(db, dep).for_trait_and_self_ty(trait_, self_ty);
                     try_visit!(for_each(regular, derived));
                 }

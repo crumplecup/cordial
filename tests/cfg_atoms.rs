@@ -555,14 +555,25 @@ fn two_crates(
     dep_cfg: CfgOptions,
     app_cfg: CfgOptions,
 ) -> (RootDatabase, Crate, Crate) {
+    two_crates_of_origin(dep_files, app_files, dep_cfg, app_cfg, CrateOrigin::Local { repo: None, name: None })
+}
+
+/// [`two_crates`], with `dep` of the origin given: a library's cfg is never flipped.
+fn two_crates_of_origin(
+    dep_files: &[(&str, &str)],
+    app_files: &[(&str, &str)],
+    dep_cfg: CfgOptions,
+    app_cfg: CfgOptions,
+    dep_origin: CrateOrigin,
+) -> (RootDatabase, Crate, Crate) {
     let mut db = RootDatabase::default();
     let mut graph = CrateGraphBuilder::default();
     let mut set = FileSet::default();
     let mut change = FileChange::default();
     let mut next = 0u32;
     let mut roots = Vec::new();
-    for (directory, files, cfg) in
-        [("dep", dep_files, dep_cfg), ("app", app_files, app_cfg)]
+    for (directory, files, cfg, origin) in
+        [("dep", dep_files, dep_cfg, dep_origin.clone()), ("app", app_files, app_cfg, CrateOrigin::Local { repo: None, name: None })]
     {
         let first = next;
         for (name, text) in files {
@@ -579,7 +590,7 @@ fn two_crates(
             cfg,
             None,
             Env::default(),
-            CrateOrigin::Local { repo: None, name: None },
+            origin,
             Vec::new(),
             false,
             triomphe::Arc::new(AbsPathBuf::assert("/".into())),
@@ -2072,6 +2083,31 @@ fn a_flip_that_gates_one_inherent_impl_runs_again_only_the_lookup_of_its_type() 
         let lookups = ran.get("inherent_impls_of_type").copied().unwrap_or(0);
         assert!(lookups <= 2, "{way}: only the lookup of the type the impl is of runs again, and not each of the 13 types: {lookups}: {ran:?}");
     }
+}
+
+/// What asking the impls of a trait for a type of the crates a package depends on runs: a query for each crate that is a library is a run for each of the hundreds a package
+/// has (6.8 million in a cold run of cordial, from 2.8 million queries to 10), and a library's impls never change. A crate of the workspace is asked by key, a library's index is read.
+#[test]
+fn the_impls_of_a_library_are_read_from_its_index_and_not_asked_for_by_key() {
+    let _serial = SERIAL.lock().unwrap();
+    let dep = "pub trait Tr { fn go(&self) -> u8; }\npub struct T;\nimpl Tr for T { fn go(&self) -> u8 { 1 } }\nimpl T { pub fn own(&self) -> u8 { 2 } }\nimpl<X> Blank for X {}\npub trait Blank {}\n";
+    let app = "pub fn asks(t: &dep::T) -> u8 { use dep::Tr; t.go() + t.own() }\n";
+    let executed_by = |origin: CrateOrigin| {
+        let executed = Runs::default();
+        let subscriber = tracing_subscriber::registry().with(executed.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            let (db, _dep, app_crate) = two_crates_of_origin(&[("lib.rs", dep)], &[("lib.rs", app)], CfgOptions::default(), CfgOptions::default(), origin);
+            infer_bodies(&db, app_crate);
+            executed.now()
+        })
+    };
+    let queries = |ran: &std::collections::BTreeMap<String, usize>| {
+        ["trait_impls_for_type", "blanket_trait_impls", "inherent_impls_of_type"].iter().map(|name| ran.get(*name).copied().unwrap_or(0)).sum::<usize>()
+    };
+    let library = executed_by(CrateOrigin::Library { repo: None, name: ra_ap_hir::Symbol::intern("dep") });
+    let local = executed_by(CrateOrigin::Local { repo: None, name: None });
+    assert_eq!(queries(&library), 0, "no query is made for the impls of a library: {library:?}");
+    assert!(queries(&local) > 0, "not vacuous: the impls of a crate of the workspace are asked by key: {local:?}");
 }
 
 const TRAITS_AND_TYPES: &str = "pub struct A;\npub struct B;\n\
