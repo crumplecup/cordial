@@ -563,17 +563,74 @@ struct InherentForType {
     name: Option<Name>,
 }
 
+/// The inherent impls of a crate, in a cell that what reads them reads by key (see [`TraitImplsCellLt`]).
+#[salsa::tracked(debug, persist)]
+struct InherentImplsCellLt<'db> {
+    #[returns(copy)]
+    krate: Crate,
+    #[tracked]
+    #[returns(ref)]
+    impls: InherentImpls<'db>,
+}
+
+#[salsa::tracked(returns(copy), persist)]
+fn inherent_impls_cell(db: &dyn HirDatabase, krate: Crate) -> InherentImplsCellLt<'_> {
+    let impls = InherentImpls { map: inherent_impls_for_crate(db, krate).map.clone() };
+    touch_the_inherent_impls_that_changed(db, krate, &impls);
+    InherentImplsCellLt::new(db, krate, impls)
+}
+
+#[derive(Default)]
+struct PreviousInherent(std::sync::Mutex<FxHashMap<Crate, FxHashMap<saved::SavedSimplified, u64>>>);
+
+/// Say which types of the crate have other inherent impls than when they were last made in this database: every type of the crate when they were not made before.
+fn touch_the_inherent_impls_that_changed(db: &dyn HirDatabase, krate: Crate, impls: &InherentImpls<'_>) {
+    use std::hash::{Hash, Hasher};
+    let mut now: FxHashMap<saved::SavedSimplified, u64> = FxHashMap::default();
+    for (self_ty, found) in &impls.map {
+        if let Ok(saved) = saved::SavedSimplified::of::<serde::de::value::Error>(self_ty) {
+            let mut hasher = rustc_hash::FxHasher::default();
+            found.hash(&mut hasher);
+            now.insert(saved, hasher.finish());
+        }
+    }
+    let kept = salsa::plumbing::extension::<PreviousInherent, _>(db);
+    let before = kept.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(krate, now.clone());
+    let Some(before) = before else {
+        salsa::keyed::touch_all(db, salsa::plumbing::AsId::as_id(&krate));
+        return;
+    };
+    let touch = |ty: &saved::SavedSimplified| {
+        salsa::keyed::touch(db, salsa::plumbing::AsId::as_id(&InherentForType::new(db, krate, ty.clone(), None)));
+    };
+    for (ty, hash) in &now {
+        if before.get(ty) != Some(hash) {
+            touch(ty);
+        }
+    }
+    for ty in before.keys().filter(|ty| !now.contains_key(*ty)) {
+        touch(ty);
+    }
+}
+
 /// The inherent impls `krate` has for a type: the one thing of the crate's index that asking about the type depends on. A body that calls a method on a type
-/// asked the whole index of the crate for it, and so ran again when an impl of any other type was added or gated; the answer here is the same then.
+/// asked the whole index of the crate for it, and so ran again when an impl of any other type was added or gated; the answer here is the same then. The impls of
+/// the type are read by the key of the type (the key with no name), and the impls that have an item of the name are taken from them by what each says.
 #[salsa::tracked(returns(ref), persist)]
 fn inherent_impls_of_type(db: &dyn HirDatabase, key: InherentForType) -> Box<[ImplId]> {
     match key.ty(db).to::<serde::de::value::Error>() {
-        Ok(self_ty) => InherentImpls::for_crate(db, key.krate(db))
-            .for_self_ty(&self_ty)
-            .iter()
-            .copied()
-            .filter(|&impl_| key.name(db).as_ref().is_none_or(|name| impl_.impl_items(db).items.iter().any(|(item, _)| item == name)))
-            .collect(),
+        Ok(self_ty) => {
+            let krate = key.krate(db);
+            let cell = inherent_impls_cell(db, krate);
+            let (found, durability) = salsa::keyed::unrecorded(db, || Box::<[ImplId]>::from(cell.impls(db).for_self_ty(&self_ty)));
+            let of_the_type = InherentForType::new(db, krate, key.ty(db).clone(), None);
+            salsa::keyed::read(db, salsa::plumbing::AsId::as_id(&krate), salsa::plumbing::AsId::as_id(&of_the_type), durability);
+            found
+                .iter()
+                .copied()
+                .filter(|&impl_| key.name(db).as_ref().is_none_or(|name| impl_.impl_items(db).items.iter().any(|(item, _)| item == name)))
+                .collect()
+        }
         Err(_) => Box::default(),
     }
 }

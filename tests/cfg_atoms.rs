@@ -2045,6 +2045,35 @@ fn a_flip_that_gates_one_impl_runs_again_only_the_lookup_of_its_trait_and_type()
     assert!(on.get("trait_impls_for_type").copied().unwrap_or(0) >= 1, "not vacuous: the lookup of the impl the flip adds runs: {on:?}");
 }
 
+/// The same for the inherent impls: a flip that gates the impl of one type runs again the lookup of that type, and not the lookups of the other types of the crate.
+#[test]
+fn a_flip_that_gates_one_inherent_impl_runs_again_only_the_lookup_of_its_type() {
+    let _serial = SERIAL.lock().unwrap();
+    let mut text = String::new();
+    for n in 0..12 {
+        text.push_str(&format!("pub struct Ty{n};\nimpl Ty{n} {{ pub fn go{n}(&self) -> u8 {{ {n} }} }}\npub fn asks{n}(t: &Ty{n}) -> u8 {{ t.go{n}() }}\n"));
+    }
+    text.push_str("pub struct Extra;\n#[cfg(feature = \"a\")]\nimpl Extra { pub fn extra(&self) -> u8 { 9 } }\npub fn asks_extra(e: &Extra) -> u8 { e.extra() }\n");
+    let executed = Runs::default();
+    let subscriber = tracing_subscriber::registry().with(executed.clone());
+    let (on, off) = tracing::subscriber::with_default(subscriber, || {
+        let (mut db, krate) = crate_of(&[("lib.rs", &text)], CfgOptions::default());
+        infer_bodies(&db, krate);
+        let before = executed.now();
+        krate.set_cfg_options(&mut db).to(atoms(&["a"]));
+        infer_bodies(&db, krate);
+        let on = executed.since(&before);
+        let before = executed.now();
+        krate.set_cfg_options(&mut db).to(CfgOptions::default());
+        infer_bodies(&db, krate);
+        (on, executed.since(&before))
+    });
+    for (way, ran) in [("on", &on), ("off", &off)] {
+        let lookups = ran.get("inherent_impls_of_type").copied().unwrap_or(0);
+        assert!(lookups <= 2, "{way}: only the lookup of the type the impl is of runs again, and not each of the 13 types: {lookups}: {ran:?}");
+    }
+}
+
 const TRAITS_AND_TYPES: &str = "pub struct A;\npub struct B;\n\
     pub trait One { fn one(&self) -> u8; }\npub trait Two { fn two(&self) -> u8; }\n\
     impl One for A { fn one(&self) -> u8 { 1 } }\nimpl Two for B { fn two(&self) -> u8 { 2 } }\n\
