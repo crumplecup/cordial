@@ -33,7 +33,7 @@ mod diff_outputs;
 mod eviction;
 mod execute;
 mod fetch;
-mod maybe_changed_after;
+pub(crate) mod maybe_changed_after;
 mod memo;
 mod specify;
 mod sync;
@@ -1155,7 +1155,8 @@ where
                 memos,
                 already_current = current,
                 unchanged_after_walking = unchanged,
-                changed_and_run_again = changed,
+                changed_and_run_again = if maybe_changed_after::runs_nothing() { 0 } else { changed },
+                changed_and_left = if maybe_changed_after::runs_nothing() { changed } else { 0 },
                 micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
                 "verified the persisted memos before they are saved"
             );

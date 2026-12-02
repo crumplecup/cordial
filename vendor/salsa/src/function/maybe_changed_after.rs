@@ -82,6 +82,27 @@ impl VerifyResult {
     }
 }
 
+thread_local! {
+    static RUNS_NOTHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the thread is verifying without running queries (see [`running_nothing`]).
+pub(crate) fn runs_nothing() -> bool {
+    RUNS_NOTHING.with(std::cell::Cell::get)
+}
+
+/// Do `walk` with verification on this thread running no query: what could only be told by running one is changed.
+pub(crate) fn running_nothing<R>(walk: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RUNS_NOTHING.with(|flag| flag.set(self.0));
+        }
+    }
+    let _restore = Restore(RUNS_NOTHING.with(|flag| flag.replace(true)));
+    walk()
+}
+
 impl<C> IngredientImpl<C>
 where
     C: Configuration,
@@ -243,6 +264,11 @@ where
                 old_memo,
             } => {
                 let old_memo = old_memo.downcast::<C>();
+
+                // A walk that runs nothing takes what it would have to run as changed: the memo that asked stays unverified.
+                if runs_nothing() {
+                    return Some(VerifyResult::changed());
+                }
 
                 if !old_memo.holds_value() {
                     return Some(VerifyResult::changed());

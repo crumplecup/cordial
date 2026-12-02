@@ -427,6 +427,12 @@ mod persistence {
             }
         }
 
+        /// [`Self::verify_persisted_memos_part`] running no query: what each memo read is walked and compared by revision, and a memo that could only be shown
+        /// current by running something is left as it is, unverified. A save stores what the run has and calculates nothing.
+        pub fn verify_persisted_memos_without_running_part(&self, part: usize, parts: usize) {
+            crate::function::maybe_changed_after::running_nothing(|| self.verify_persisted_memos_part(part, parts));
+        }
+
         /// Set up every tracked function whose database view has been registered, without calling
         /// any. A tracked function is otherwise set up the first time it is called, and a restored
         /// memo that depends on one is verified before anything has called it: call this after

@@ -734,8 +734,6 @@ impl SavedState {
     }
 }
 
-/// How many parts each thread's share of the persisted memos is cut into.
-const PARTS_PER_THREAD: usize = 8;
 
 /// Stack for a verifying thread, as a priming worker has.
 const VERIFY_STACK_BYTES: usize = 64 * 1024 * 1024;
@@ -934,17 +932,13 @@ impl super::SourceDatabase {
         }
     }
 
-    /// Verify every persisted memo at the current revision, a part of them on each of several
-    /// threads. Verifying one is a walk through what it reads, which the memos share a great deal of
-    /// and which a thread only reads, so the parts go as queries do on several handles of one
-    /// database. More parts than threads, so a thread that finishes early takes another: some
-    /// parts walk through far more than others.
+    /// Mark verified the persisted memos that what they read shows to be current, without running a query, the ingredients shared
+    /// between several threads. A save stores what the run has: what is not shown current is written as it is held.
     #[instrument(level = "debug", skip(self))]
     #[hotpath::measure(impl_type = "SourceDatabase")]
     fn verify_persisted_in_parallel(&self) {
         use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
-        let parts = threads * PARTS_PER_THREAD;
         // Inferring a body recurses deeply, as it does for a priming worker.
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
@@ -954,7 +948,7 @@ impl super::SourceDatabase {
         let Ok(pool) = pool else {
             tracing::warn!("could not start the verifying threads: verifying on this one");
             ra_ap_hir::attach_db(&self.db, || {
-                <dyn salsa::Database>::verify_persisted_memos(&self.db);
+                <dyn salsa::Database>::verify_persisted_memos_without_running_part(&self.db, 0, 1);
             });
             return;
         };
@@ -974,8 +968,9 @@ impl super::SourceDatabase {
                     });
                 });
         });
-        // Then the rest, a part of the memos on each thread, by walking what they read. A handle
-        // of its own for each part, and the subscriber of this thread for the others.
+        // Then the rest, a part of the memos on each thread, by walking what they read and running nothing: what is shown current
+        // by revisions is verified, and what is not is written as it is held, with its own stamps, for the next run to ask about.
+        let parts = threads * PARTS_PER_THREAD;
         let handles: Vec<_> = (0..parts).map(|_| self.db.clone()).collect();
         pool.install(|| {
             handles.into_par_iter().enumerate().for_each(|(part, db)| {
@@ -1028,6 +1023,9 @@ impl super::SourceDatabase {
     }
 }
 
+/// How many parts each thread's share of the persisted memos is cut into: some parts walk through far more than others.
+const PARTS_PER_THREAD: usize = 8;
+
 // Named worker boundaries retain dependency attribution on the worker's thread.
 #[hotpath::measure]
 fn verify_closure_part(db: &RootDatabase, part: usize, parts: usize) {
@@ -1040,6 +1038,6 @@ fn verify_closure_part(db: &RootDatabase, part: usize, parts: usize) {
 #[hotpath::measure]
 fn verify_query_part(db: &RootDatabase, part: usize, parts: usize) {
     salsa::attach(db, || {
-        <dyn salsa::Database>::verify_persisted_memos_part(db, part, parts);
+        <dyn salsa::Database>::verify_persisted_memos_without_running_part(db, part, parts);
     });
 }
