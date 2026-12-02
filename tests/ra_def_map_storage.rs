@@ -1694,7 +1694,7 @@ fn held_trees(db: &mut RootDatabase, keys: &[salsa::Id]) -> u64 {
         keys,
         false,
         true,
-        &["file_item_tree_query", "block_item_tree_query"],
+        &["file_item_tree_query", "macro_item_tree_query", "block_item_tree_query"],
         &mut |_, count| held += count,
     );
     held
@@ -1705,7 +1705,7 @@ fn all_held_trees(db: &mut RootDatabase) -> u64 {
     db.values_in_memory(
         false,
         true,
-        &["file_item_tree_query", "block_item_tree_query"],
+        &["file_item_tree_query", "macro_item_tree_query", "block_item_tree_query"],
         &mut |_, count| held += count,
     );
     held
@@ -3874,7 +3874,8 @@ fn executed_flipping_in_after_a_restore(calls: usize, installed: FlippedMapInsta
     cordial::LiveStatus::global().ran_since(&before, usize::MAX).into_iter().collect()
 }
 
-/// A process that took up the state, and is told the map a flip made in the process before it, makes the flip without making again what the flip's macro calls expand to.
+/// A process that took up the state, and is told the map a flip made in the process before it, makes the flip without making again what the flip's macro calls expand to. The
+/// item tree of each expansion is saved with the state, so that is so whether or not the map was told: without it the map is collected again, from trees that are not made again.
 #[test]
 fn a_flip_in_after_a_restore_does_not_expand_again_what_the_flip_made_when_its_map_is_installed() {
     let _fixture = FIXTURE.lock().unwrap();
@@ -3882,8 +3883,8 @@ fn a_flip_in_after_a_restore_does_not_expand_again_what_the_flip_made_when_its_m
     let with = executed_flipping_in_after_a_restore(12, FlippedMapInstalled::Installed);
     let of = |ran: &std::collections::BTreeMap<String, u64>, query: &str| ran.get(query).copied().unwrap_or(0);
     // What a macro call makes is parsed, given ast ids and lowered to an item tree once for each call; the file that holds the calls is one file.
-    for (query, allowed) in [("MacroCallId::parse_macro_expansion_", 0), ("HirFileId::ast_id_map_", 1), ("file_item_tree_query", 1)] {
-        assert!(of(&without, query) >= 12, "not vacuous: without the map the flip in makes {query} for each call: {without:?}");
+    for (query, allowed) in [("MacroCallId::parse_macro_expansion_", 0), ("HirFileId::ast_id_map_", 1), ("file_item_tree_query", 1), ("macro_item_tree_query", 0)] {
+        assert!(of(&without, query) <= allowed, "without the map the flip in makes {query} again for the calls: {without:?}");
         assert!(of(&with, query) <= allowed, "with the map installed the flip in makes {query} again for the calls: {with:?}");
     }
 }

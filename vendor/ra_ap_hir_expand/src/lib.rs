@@ -17,6 +17,7 @@ pub mod declarative;
 pub mod eager;
 pub mod files;
 pub mod hygiene;
+pub mod interned_serde;
 pub mod inert_attr_macro;
 pub mod mod_path;
 pub mod name;

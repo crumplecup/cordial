@@ -237,7 +237,7 @@ fn what_only_the_context_makes_and_is_saved_is_not_made_again_by_the_run_after_i
     // And the parse of what each call expands to, its ast ids and its item tree, which are not saved: the map the context's flip made is, and the flip is made from it.
     // What is left is the files' own: the three files (the root, one more and the module of the calls) are each read in the flipped state, and each has its ast ids made for the
     // state it is in. None of it is a call's: the calls are twelve.
-    for (query, allowed) in [("macrocallid_parse_macro_expansion", 0), ("hirfileid_ast_id_map", 6), ("file_item_tree_query", 3)] {
+    for (query, allowed) in [("macrocallid_parse_macro_expansion", 0), ("hirfileid_ast_id_map", 6), ("macro_item_tree_query", 0)] {
         assert!(of(&first, query) >= 12, "not vacuous: the first run's contexts make {query} for each call: {first:?}");
         assert!(of(&second, query) <= allowed, "the run after makes {query} again for the calls: {second:?}");
     }

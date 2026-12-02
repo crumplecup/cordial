@@ -147,6 +147,7 @@ package = "ra_ap_syntax-bridge"
 
 [dependencies.thin-vec]
 version = "0.2.16"
+features = ["serde"]
 
 [dependencies.tracing]
 version = "0.1.41"
