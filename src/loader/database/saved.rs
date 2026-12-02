@@ -227,7 +227,17 @@ impl SavedState {
         let expansions = rmp_serde::to_vec(&ra_ap_hir_expand::export_proc_macro_expansions(database))
             .map_err(|error| self.encoding(&error))?;
         // What the flips of each context made of the maps, for the next process to make them from.
-        let flipped = rmp_serde::to_vec(&ra_ap_hir_def::nameres::export_flipped_maps(&*database)).map_err(|error| self.encoding(&error))?;
+        let maps = ra_ap_hir_def::nameres::export_flipped_maps(&*database);
+        let flipped = rmp_serde::to_vec(&maps).map_err(|error| self.encoding(&error))?;
+        tracing::info!(
+            target: "cordial::cache",
+            contexts = maps.len() as u64,
+            maps = maps.values().map(Vec::len).sum::<usize>() as u64,
+            modules_that_differ = maps.values().flatten().map(|map| map.sizes().0).sum::<usize>() as u64,
+            modules = maps.values().flatten().map(|map| map.sizes().1).sum::<usize>() as u64,
+            bytes = flipped.len() as u64,
+            "the maps the flips of each context made, kept in the state"
+        );
         super::cold_texts::attach_library_sources(database, vfs);
         let database: &mut dyn salsa::Database = database;
         crate::host::event("analysis state: encoding the memos".to_owned());

@@ -291,3 +291,46 @@ fn putting_the_ordinary_cfg_back_lowers_no_item_tree_again() -> Result<()> {
     assert_eq!(lowered_when_it_flips_out, 0, "the flip out lowers item trees again: {by_region:?}");
     Ok(())
 }
+
+/// What the whole of a run executes, by query, for two runs on the same state with nothing edited between them: the second is the floor of a restored run.
+fn executed_by_two_whole_runs(files: usize, shape: Shape) -> Result<(std::collections::BTreeMap<String, u64>, std::collections::BTreeMap<String, u64>)> {
+    cordial::init_tracing();
+    let root = workspace(files, shape, "#[cfg_attr(not(kani), tracing::instrument)]")?;
+    let state = tempfile::tempdir().into_diagnostic()?;
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
+    let options = SemanticCargoOptions::default()
+        .with_cfg_contexts(vec![SemanticContextKey::enabling(["kani"])])
+        .with_cfg_planning(CfgPlanning::Explicit);
+    let mut paths: Vec<PathBuf> = vec![root.path().join("src/lib.rs")];
+    paths.extend((0..files).map(|file| root.path().join(format!("src/m{file}.rs"))));
+    if shape.calls > 0 {
+        paths.push(root.path().join("src/made.rs"));
+    }
+    if shape.gated {
+        paths.push(root.path().join("src/proofs.rs"));
+    }
+    let run = || -> Result<std::collections::BTreeMap<String, u64>> {
+        let before = cordial::LiveStatus::global().run_counts();
+        SourceDatabase::load_saved(root.path(), &options, Some(saved.clone()))
+            .into_diagnostic()?
+            .project(&CrateTarget::new("host", root.path()), &paths)
+            .into_diagnostic()?;
+        Ok(cordial::LiveStatus::global().ran_since(&before, usize::MAX).into_iter().collect())
+    };
+    let first = run()?;
+    let second = run()?;
+    Ok((first, second))
+}
+
+/// A run that changes nothing, on the state a run saved, executes what its flips need of the files they reach, and nothing for each macro call that only the context declares: the
+/// calls are 6 or 30 and the run after executes the same.
+#[test]
+fn a_run_that_changes_nothing_executes_nothing_for_each_macro_call_only_the_context_declares() -> Result<()> {
+    let (few_first, few) = executed_by_two_whole_runs(1, Shape { calls: 6, ..Shape::default() })?;
+    let (many_first, many) = executed_by_two_whole_runs(1, Shape { calls: 30, ..Shape::default() })?;
+    let total = |ran: &std::collections::BTreeMap<String, u64>| -> u64 { ran.iter().filter(|(name, _)| name.as_str() != "new_revision").map(|(_, count)| *count).sum() };
+    assert!(total(&many_first) > total(&few_first) + 24, "not vacuous: the first run makes work for each call: {} over 6 calls, {} over 30", total(&few_first), total(&many_first));
+    let by_query = |ran: &std::collections::BTreeMap<String, u64>| ran.iter().filter(|(_, count)| **count > 0).map(|(name, count)| format!("{name} {count}")).collect::<Vec<_>>();
+    assert_eq!(total(&many), total(&few), "the run after executes more for more calls: {:?} against {:?}", by_query(&few), by_query(&many));
+    Ok(())
+}
