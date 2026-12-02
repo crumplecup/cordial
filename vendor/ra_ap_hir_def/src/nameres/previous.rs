@@ -362,6 +362,18 @@ fn said_module(db: &dyn SourceDatabase, module: ModuleId) -> String {
     format!("{} of {}", names.join("::"), super::crate_label(module.krate(db)))
 }
 
+/// The names the scope of a module holds, sorted, for the log.
+#[tracing::instrument(level = "trace", skip(db))]
+fn said_names(db: &dyn SourceDatabase, module: ModuleId) -> Vec<String> {
+    let mut names: Vec<String> = module
+        .def_map(db)
+        .try_module_data(db, module)
+        .map(|data| data.scope.entries().map(|(name, _)| name.as_str().to_owned()).collect())
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
 /// What the module of another crate holds now, by the address of its data: `None` when it is gone.
 pub(crate) fn external_address(db: &dyn SourceDatabase, module: ModuleId) -> Option<usize> {
     if salsa::Database::existence(db, salsa::plumbing::AsId::as_id(&module)) != salsa::Existence::Exists {
@@ -418,10 +430,22 @@ pub(crate) fn remember(
     let unattributed: Vec<(ModuleId, Stamp)> = read.unattributed.into_iter().map(snapshot).collect();
     let mut read_hashes: FxHashMap<ModuleId, u64> = FxHashMap::default();
     for &(module, stamp) in externals.values().flatten().chain(&unattributed) {
-        read_hashes.entry(module).or_insert_with(|| match stamp {
-            // Carried from a record: what the map that read it found.
-            Stamp::Hash(hash) => hash,
-            Stamp::Address(_) => external_hash(db, module).unwrap_or(0),
+        read_hashes.entry(module).or_insert_with(|| {
+            let hash = match stamp {
+                // Carried from a record: what the map that read it found.
+                Stamp::Hash(hash) => hash,
+                Stamp::Address(_) => external_hash(db, module).unwrap_or(0),
+            };
+            tracing::debug!(
+                target: "cordial::def_map",
+                reader = %super::crate_label(krate),
+                module = %said_module(db, module),
+                hash,
+                carried = matches!(stamp, Stamp::Hash(_)),
+                names = ?said_names(db, module),
+                "a map read a module of another crate, which holds this"
+            );
+            hash
         });
     }
     let mut paths = FxHashMap::default();
@@ -632,6 +656,7 @@ impl Built {
                         module = %said_module(db, *module),
                         was = ?was,
                         now = ?external_stamp(db, *module, *was),
+                        names = ?said_names(db, *module),
                         "a module of another crate that a module read is not what it was"
                     );
                 }
@@ -818,12 +843,19 @@ pub fn end_flip_pass(db: &dyn SourceDatabase) {
 /// A context's flip is made: the map each of `crates` made is kept as the context's, for the next process to make the same flip from. Returns how many were kept.
 pub fn capture_flipped_maps(db: &dyn SourceDatabase, context: &str, crates: &[Crate]) -> usize {
     let kept = salsa::plumbing::extension::<Previous, _>(db);
-    let ordinary = std::mem::take(&mut kept.3.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).ordinary);
+    let (ordinary, before) = {
+        let mut flips = kept.3.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        (std::mem::take(&mut flips.ordinary), flips.before.clone())
+    };
+    // Whether the map the crate has now read of other crates what the ordinary build's did not.
+    let reads_differ = |krate: Crate| recall(db, krate).zip(before.get(&krate)).is_some_and(|(now, before)| now.read_hashes != before.read_hashes);
     let maps: Vec<FlippedMap> = crates
         .iter()
         .filter_map(|krate| capture_flipped_map(db, *krate, ordinary.get(krate)?))
-        // A crate whose map the flip did not change has nothing to be kept: the ordinary build's is what it flips from.
-        .filter(|map| !map.changed.is_empty() || map.present.len() != ordinary.get(&map.krate).map_or(0, |was| was.0.len()))
+        // A crate whose map the flip did not change, in what it holds or in what it read, has nothing to be kept: the ordinary build's is what it flips from. One whose
+        // modules are what they were and that read another crate's as the flip has it is kept for what it read, or the next process compares what the flip reads with
+        // what the ordinary build read, and collects the crate again.
+        .filter(|map| !map.changed.is_empty() || map.present.len() != ordinary.get(&map.krate).map_or(0, |was| was.0.len()) || reads_differ(map.krate))
         .collect();
     let count = maps.len();
     let mut flips = kept.3.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
