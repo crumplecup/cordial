@@ -131,7 +131,8 @@ fn parses_of(skip_priming: bool, with_entry: bool) -> Result<Parses> {
         layout,
         all: counted(&|_| true),
         by_extraction: counted(&|key| key.contains("extract_file")),
-        in_a_query: counted(&|key| key.contains("extract_file <") && !key.contains("evaluate")),
+        // A collector's query is the extraction of a file, or the tree of a file that a collector reads itself (the visibility's): the chain then has no `evaluate`.
+        in_a_query: counted(&|key| (key.contains("extract_file <") || key.contains("file_tree <")) && !key.contains("evaluate")),
         by_step,
         said: all,
     })

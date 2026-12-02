@@ -124,14 +124,16 @@ fn priming_with(pressure: Pressure, leaf: bool) -> Result<Chunks> {
             .map(|(_, count)| *count)
             .sum()
     };
+    // The chunks the priming took, one event each: the pass over the functions also says what it did by how each was made, under a label of its own, and that is not a chunk.
+    let is_a_chunk = |key: &str| key.starts_with("prime.") && key.ends_with(".events") && !key.ends_with("_kinds.events");
     Ok(Chunks {
-        taken: sum(&|key| key.starts_with("prime.") && key.ends_with(".events")),
+        taken: sum(&is_a_chunk),
         waited: sum(&|key| key.starts_with("prime.") && key.ends_with(".remaining")),
         evictions: sum(&|key| key.starts_with("eviction.prime_chunk.") && key.ends_with(".events")),
         caps: sum(&|key| key == "eviction.prime_chunk.cap"),
         eviction_events: sum(&|key| key == "eviction.prime_chunk.events"),
         workers: sum(&|key| key == "semantic.priming.workers"),
-        parts: sum(&|key| key.starts_with("prime.") && key.ends_with(".events")),
+        parts: sum(&is_a_chunk),
         dropped: sum(&|key| key == "eviction.prime_chunk.dropped_regenerable"),
         rounds: sum(&|key| key == "eviction.prime_chunk.rounds"),
         scaffolding: sum(&|key| key == "eviction.dropped_scaffolding"),
