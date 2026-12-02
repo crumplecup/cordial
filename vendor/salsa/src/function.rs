@@ -248,6 +248,14 @@ impl<'db> FunctionIngredientRef<'db> {
 
     /// # Safety
     ///
+    /// The caller has exclusive access to the storage.
+    pub(crate) unsafe fn revalidate_memos(&self, zalsa: &Zalsa, from: Revision, to: Revision) -> u64 {
+        // SAFETY: The caller has exclusive access.
+        unsafe { self.ingredient.revalidate_memos(zalsa, from, to) }
+    }
+
+    /// # Safety
+    ///
     /// The caller has exclusive access to the storage: no query runs and nothing borrows a memo.
     pub(crate) unsafe fn swap_in_memos(&self, zalsa: &Zalsa, entries: Vec<(Id, Box<dyn std::any::Any + Send>)>) -> Vec<(Id, Option<Box<dyn std::any::Any + Send>>)> {
         // SAFETY: The caller has exclusive access.
@@ -344,6 +352,13 @@ pub(crate) trait FunctionIngredient: Send + Sync {
     ///
     /// The caller has exclusive access to the storage.
     unsafe fn make_memos_out_of_date(&self, zalsa: &Zalsa, ids: &[Id]);
+
+    /// Mark verified in `to` the memos that were verified in `from`, and give back how many.
+    ///
+    /// # Safety
+    ///
+    /// The caller has exclusive access to the storage.
+    unsafe fn revalidate_memos(&self, zalsa: &Zalsa, from: Revision, to: Revision) -> u64;
 
     /// Put these memos in the slots of their keys, and give back the ones that were there.
     ///
@@ -688,6 +703,22 @@ where
                 memo.header().verified_at.store(Revision::start());
             }
         }
+    }
+
+    unsafe fn revalidate_memos(&self, zalsa: &Zalsa, from: Revision, to: Revision) -> u64 {
+        let mut revalidated = 0;
+        for id in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa).map(|entry| entry.key_index()) {
+            // SAFETY: The caller has exclusive access to the storage: no query runs and nothing is replaced.
+            let Some(memo) = (unsafe { FunctionIngredient::memo_unchecked(self, zalsa, id) }) else {
+                continue;
+            };
+            let header = memo.header();
+            if header.verified_at.load() == from {
+                header.verified_at.store(to);
+                revalidated += 1;
+            }
+        }
+        revalidated
     }
 
     fn take_created_memo_keys(&self) -> Vec<Id> {

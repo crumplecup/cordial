@@ -405,6 +405,10 @@ impl SourceDatabase {
         let started = std::time::Instant::now();
         let before = self.revision();
         let layer = salsa::Database::end_memo_layer(&mut self.db);
+        // What the flips wrote and wrote back (a field of a cell, a key of the impls) is dated after the ordinary state was verified, though its value is what it was: the memos
+        // verified then are what they were.
+        let revalidated = salsa::Database::revalidate_memos_verified_in(&mut self.db, revision);
+        tracing::info!(target: "cordial::eviction", revalidated, since = ?revision, "the memos the ordinary state was verified in are valid as they were");
         let held = layer.len();
         *self.flip_layer.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(layer);
         tracing::info!(
