@@ -230,6 +230,15 @@ impl<'db> FunctionIngredientRef<'db> {
         self.ingredient.take_replaced_struct_makers()
     }
 
+    /// The structs the memo of a key made, as the ingredient of each and its id.
+    ///
+    /// # Safety
+    ///
+    /// The caller has exclusive access to the storage.
+    pub(crate) unsafe fn made_structs(&self, zalsa: &Zalsa, id: Id) -> Vec<(IngredientIndex, Id)> {
+        unsafe { self.ingredient.made_structs(zalsa, id) }
+    }
+
     pub(crate) fn take_created_memo_keys(&self) -> Vec<Id> {
         self.ingredient.take_created_memo_keys()
     }
@@ -331,6 +340,13 @@ pub(crate) trait FunctionIngredient: Send + Sync {
 
     /// The keys of the memos that made tracked structs and were replaced while recording: they are not kept, and are made out of date at each swap.
     fn take_replaced_struct_makers(&self) -> Vec<Id>;
+
+    /// The structs the memo of a key made.
+    ///
+    /// # Safety
+    ///
+    /// The caller has exclusive access to the storage.
+    unsafe fn made_structs(&self, zalsa: &Zalsa, id: Id) -> Vec<(IngredientIndex, Id)>;
 
     /// The keys that got a memo for the first time while recording.
     fn take_created_memo_keys(&self) -> Vec<Id>;
@@ -679,6 +695,13 @@ where
         ids.sort_unstable();
         ids.dedup();
         ids
+    }
+
+    unsafe fn made_structs(&self, zalsa: &Zalsa, id: Id) -> Vec<(IngredientIndex, Id)> {
+        // SAFETY: The caller has exclusive access to the storage.
+        unsafe { FunctionIngredient::memo_unchecked(self, zalsa, id) }
+            .map(|memo| memo.header().revisions.tracked_struct_ids().iter().map(|&(identity, struct_id)| (identity.ingredient_index(), struct_id)).collect())
+            .unwrap_or_default()
     }
 
     unsafe fn make_memos_out_of_date(&self, zalsa: &Zalsa, ids: &[Id]) {

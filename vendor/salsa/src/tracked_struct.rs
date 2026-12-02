@@ -1197,6 +1197,12 @@ where
         self.ingredient_index
     }
 
+    fn struct_fields_changed_after(&self, zalsa: &Zalsa, id: Id, revision: Revision) -> bool {
+        let data = Self::data_raw(zalsa.table(), id);
+        // SAFETY: The struct is one the memo of a key made, which is alive.
+        (0..C::TRACKED_FIELD_INDICES.len()).any(|index| unsafe { (&(*data).revisions)[index].load() } > revision)
+    }
+
     unsafe fn maybe_changed_after(
         &self,
         _zalsa: &Zalsa,

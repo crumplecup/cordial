@@ -67,3 +67,45 @@ fn a_layer_puts_back_the_memo_of_a_key_that_nothing_has_read_since() {
     assert_eq!(flipped, before + 1, "not vacuous: the flipped state's answer is not the ordinary one");
     assert_eq!(after, before, "the query says what it said before the flip");
 }
+
+/// A struct a query makes, with a field that says what the setting says in tens.
+#[salsa::tracked]
+struct Cell<'db> {
+    key: usize,
+    #[tracked]
+    tens: usize,
+}
+
+#[salsa::tracked(returns(copy))]
+fn made(db: &dyn Database) -> Cell<'_> {
+    Cell::new(db, 0, Setting::get(db).value(db) / 10)
+}
+
+#[salsa::tracked(returns(copy))]
+fn tens(db: &dyn Database) -> usize {
+    *made(db).tens(db)
+}
+
+/// How many struct makers a flip that sets the setting to `flipped` leaves to be run again, for a layer that is ended after the flip is written back.
+fn makers_made_out_of_date_by_a_flip_to(flipped: usize) -> String {
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 1);
+    assert_eq!(tens(&db), 0, "not vacuous: the struct is made before the flip");
+    <dyn Database>::record_memo_layer(&mut db);
+    setting.set_value(&mut db).to(flipped);
+    assert_eq!(tens(&db), flipped / 10, "not vacuous: the flip runs the maker");
+    setting.set_value(&mut db).to(1);
+    format!("{:?}", <dyn Database>::end_memo_layer(&mut db))
+}
+
+#[test]
+fn a_maker_whose_struct_the_flip_left_as_it_was_is_not_run_again_by_the_swap() {
+    let said = makers_made_out_of_date_by_a_flip_to(2);
+    assert!(said.contains("made_out_of_date: 0"), "the flip ran the maker and the struct has the fields it had: {said}");
+}
+
+#[test]
+fn a_maker_whose_struct_the_flip_changed_a_field_of_is_run_again_by_the_swap() {
+    let said = makers_made_out_of_date_by_a_flip_to(20);
+    assert!(said.contains("made_out_of_date: 1"), "the struct has the flip's field: {said}");
+}

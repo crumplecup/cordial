@@ -71,6 +71,12 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         flattener: &mut crate::flatten::EdgeFlattener,
     );
 
+    /// Whether a tracked field of the struct changed after `revision`: for the ingredient of a tracked struct, and nothing else.
+    #[doc(hidden)]
+    fn struct_fields_changed_after(&self, _zalsa: &Zalsa, _id: Id, _revision: Revision) -> bool {
+        false
+    }
+
     /// Returns the function-specific interface for this ingredient, if any.
     #[doc(hidden)]
     fn as_function(&self) -> Option<FunctionIngredientRef<'_>> {

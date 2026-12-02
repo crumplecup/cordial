@@ -735,7 +735,15 @@ impl Zalsa {
                     entries.push((id, None));
                 }
             }
-            let makers = function.take_replaced_struct_makers();
+            let makers = function
+                .take_replaced_struct_makers()
+                .into_iter()
+                // A maker whose structs the flip left as they were is what it was: only one whose struct has a field the flip changed is run again.
+                .filter(|&id| {
+                    // SAFETY: `&mut self` is exclusive access to the storage.
+                    unsafe { function.made_structs(self, id) }.into_iter().any(|(struct_index, struct_id)| self.lookup_ingredient(struct_index).struct_fields_changed_after(self, struct_id, started))
+                })
+                .collect::<Vec<Id>>();
             if !makers.is_empty() {
                 layer.stale.push((index, makers));
             }
