@@ -1363,7 +1363,11 @@ pub(crate) fn crate_record(db: &dyn SourceDatabase, crate_id: Crate) -> Arc<prev
 pub fn prime_crate_records(db: &dyn SourceDatabase, crates: &[Crate]) {
     for &krate in crates {
         if krate.origin(db).is_local() {
+            let name = krate.display_name(db).as_ref().map_or_else(|| "(unnamed)".to_owned(), ToString::to_string);
+            tracing::info!(target: "cordial::cache", krate = %name, "the record of a crate's map is about to be made");
+            let started = std::time::Instant::now();
             let _ = crate_record(db, krate);
+            tracing::info!(target: "cordial::cache", krate = %name, micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX), "the record of a crate's map is made");
         }
     }
 }

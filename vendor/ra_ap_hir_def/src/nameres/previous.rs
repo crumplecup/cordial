@@ -482,6 +482,13 @@ impl Built {
 
     /// What this map was made from, as a state saves it: the stamps of what it read, as hashes.
     fn record(&self, db: &dyn SourceDatabase, krate: Crate) -> Record {
+        tracing::info!(
+            target: "cordial::cache",
+            modules = self.modules.len() as u64,
+            externals = self.externals.len() as u64,
+            unattributed = self.unattributed.len() as u64,
+            "the record of a map is about to be made from what it read"
+        );
         let mut hashes: FxHashMap<ModuleId, u64> = FxHashMap::default();
         let mut hash_of = |module: ModuleId| *hashes.entry(module).or_insert_with(|| external_hash(db, module).unwrap_or(0));
         let mut files: Vec<(crate::HirFileId, u64)> = Vec::new();
@@ -493,6 +500,7 @@ impl Built {
             }
         }
         files.sort_by_key(|(file, _)| format!("{file:?}"));
+        tracing::info!(target: "cordial::cache", files = files.len() as u64, "the trees of the files a map was made from are hashed");
         let mut unresolved: Vec<ModuleId> = self.reads.unresolved.iter().copied().collect();
         unresolved.sort();
         let mut externals: Vec<(ModuleId, Vec<(ModuleId, u64)>)> = self

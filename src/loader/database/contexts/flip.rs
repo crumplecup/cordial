@@ -434,27 +434,51 @@ impl SourceDatabase {
         use salsa::plumbing::FromId as _;
         let _prime = crate::Segment::begin("declared_roots");
         // What each crate of the workspace's map was made from, so that the state that is saved holds it and a run that takes it up can take from the map what an edit did not change.
-        ra_ap_hir_def::nameres::prime_crate_records(&self.db, &ra_ap_ide_db::base_db::all_crates(&self.db));
+        let crates = ra_ap_ide_db::base_db::all_crates(&self.db);
+        tracing::info!(target: "cordial::cache", crates = crates.len() as u64, "the records of the crates' maps are about to be made");
+        {
+            let _records = crate::Segment::begin("crate_records");
+            ra_ap_hir_def::nameres::prime_crate_records(&self.db, &crates);
+        }
         let held = |db: &mut ra_ap_ide_db::RootDatabase, name: &str| salsa::Database::memo_keys(db, &[name]);
         let impls = held(&mut self.db, "ImplItems::of_");
         let traits = held(&mut self.db, "TraitItems::query_with_diagnostics_");
         let enums = held(&mut self.db, "EnumVariants::of_");
         let blocks = held(&mut self.db, "block_def_map");
+        tracing::info!(
+            target: "cordial::cache",
+            impls = impls.len() as u64,
+            traits = traits.len() as u64,
+            enums = enums.len() as u64,
+            blocks = blocks.len() as u64,
+            "what the definition map is about to be asked whether it declares"
+        );
         let db = &self.db;
         attach_db(db, || {
-            for key in &impls {
+            // Said at each ten thousand of a kind, so that a run that stops in one says which and how far it got.
+            let every = |kind: &str, at: usize, of: usize| {
+                if at > 0 && at.is_multiple_of(10_000) {
+                    tracing::info!(target: "cordial::cache", kind, at = at as u64, of = of as u64, "asked whether the map declares");
+                }
+            };
+            for (at, key) in impls.iter().enumerate() {
+                every("impls", at, impls.len());
                 let _ = impl_declaration(db, ImplId::from_id(*key)).is_declared();
             }
-            for key in &traits {
+            for (at, key) in traits.iter().enumerate() {
+                every("traits", at, traits.len());
                 let _ = trait_declaration(db, TraitId::from_id(*key)).is_declared();
             }
-            for key in &enums {
+            for (at, key) in enums.iter().enumerate() {
+                every("enums", at, enums.len());
                 let _ = enum_declaration(db, EnumId::from_id(*key)).is_declared();
             }
-            for key in &blocks {
+            for (at, key) in blocks.iter().enumerate() {
+                every("blocks", at, blocks.len());
                 let _ = block_declaration(db, BlockId::from_id(*key)).is_declared();
             }
         });
+        tracing::info!(target: "cordial::cache", "the map has been asked what it declares");
     }
 
     /// Forget the saved queries that are keyed by an impl, a trait, an enum or a block that the definition map no

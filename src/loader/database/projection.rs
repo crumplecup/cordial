@@ -192,12 +192,15 @@ impl SourceDatabase {
         // and is not computed again by every run: which impls, traits, enums and blocks the map declares, and the inventories
         // of the files, which the flips do not change (they are not out of date after them, and a run that restored them
         // does not execute them).
+        tracing::info!(target: "cordial::cache", "step: the declared roots are asked, before the save");
         self.prime_declared_roots();
         #[cfg(feature = "tracing")]
         if !self.unit_is_done("tracing-inventories") {
+            tracing::info!(target: "cordial::cache", "step: the tracing inventories are made, before the save");
             let _inventories = crate::Segment::begin("inventories_before_the_save");
             self.prime_tracing_inventories(&outline);
         }
+        tracing::info!(target: "cordial::cache", "step: the state is saved");
         let save = crate::Segment::begin("save");
         self.save_state();
         drop(save);

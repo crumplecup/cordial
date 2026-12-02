@@ -195,7 +195,7 @@ fn f() {
                 ),
                 block: Some(
                     BlockId(
-                        Id(881),
+                        Id(981),
                     ),
                 ),
                 containing_module_inside_def_map: None,
