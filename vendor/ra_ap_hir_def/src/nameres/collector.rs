@@ -2117,6 +2117,8 @@ impl FromPrevious {
             krate.is_proc_macro(db),
             &reads,
             &gone,
+            // A file whose module made no macro before is taken to say something new of them.
+            |file| built.macros.get(&file.file_id(db)) != Some(&super::previous::macro_stamp(db, file, krate)),
         );
         let unaffected: FxHashSet<ModuleId> =
             modules.keys().copied().filter(|id| !why.contains_key(id)).collect();

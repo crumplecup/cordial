@@ -334,3 +334,50 @@ fn a_run_that_changes_nothing_executes_nothing_for_each_macro_call_only_the_cont
     assert_eq!(total(&many), total(&few), "the run after executes more for more calls: {:?} against {:?}", by_query(&few), by_query(&many));
     Ok(())
 }
+
+/// What the run after an edit of `src/lib.rs` executes, by query, on the state the run before saved. The edit is what `edit` makes of the text.
+fn executed_by_the_run_after_an_edit(files: usize, shape: Shape, edit: impl Fn(String) -> String) -> Result<std::collections::BTreeMap<String, u64>> {
+    cordial::init_tracing();
+    let root = workspace(files, shape, "#[cfg_attr(not(kani), tracing::instrument)]")?;
+    let state = tempfile::tempdir().into_diagnostic()?;
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
+    let options = SemanticCargoOptions::default()
+        .with_cfg_contexts(vec![SemanticContextKey::enabling(["kani"])])
+        .with_cfg_planning(CfgPlanning::Explicit);
+    let mut paths: Vec<PathBuf> = vec![root.path().join("src/lib.rs")];
+    paths.extend((0..files).map(|file| root.path().join(format!("src/m{file}.rs"))));
+    if shape.calls > 0 {
+        paths.push(root.path().join("src/made.rs"));
+    }
+    let run = || -> Result<()> {
+        SourceDatabase::load_saved(root.path(), &options, Some(saved.clone()))
+            .into_diagnostic()?
+            .project(&CrateTarget::new("host", root.path()), &paths)
+            .into_diagnostic()
+            .map(|_| ())
+    };
+    run()?;
+    let text = std::fs::read_to_string(root.path().join("src/lib.rs")).into_diagnostic()?;
+    let edited = edit(text.clone());
+    assert_ne!(edited, text, "not vacuous: the edit changes the file");
+    std::fs::write(root.path().join("src/lib.rs"), edited).into_diagnostic()?;
+    let before = cordial::LiveStatus::global().run_counts();
+    run()?;
+    Ok(cordial::LiveStatus::global().ran_since(&before, usize::MAX).into_iter().collect())
+}
+
+/// An edit of one file executes what reads that file, and nothing for each macro call that only the context declares in a file the edit did not touch: the calls are 6 or 30 and
+/// the run after the edit executes the same. Amenable's run after a constant added to one crate parsed 93,000 macro expansions, 56,000 of them to verify the state before saving it.
+#[test]
+fn an_edit_executes_nothing_for_each_macro_call_only_the_context_declares_in_a_file_it_did_not_touch() -> Result<()> {
+    let a_constant = |text: String| text + "\npub const EDIT: u32 = 1;\n";
+    let few = executed_by_the_run_after_an_edit(2, Shape { calls: 6, ..Shape::default() }, a_constant)?;
+    let many = executed_by_the_run_after_an_edit(2, Shape { calls: 30, ..Shape::default() }, a_constant)?;
+    let total = |ran: &std::collections::BTreeMap<String, u64>| -> u64 { ran.iter().filter(|(name, _)| name.as_str() != "new_revision").map(|(_, count)| *count).sum() };
+    let mut grew: Vec<(i64, &String)> = many.iter().map(|(name, count)| (*count as i64 - few.get(name).copied().unwrap_or(0) as i64, name)).filter(|(by, _)| *by > 0).collect();
+    grew.sort_by_key(|(by, _)| std::cmp::Reverse(*by));
+    tracing::info!(target: "cordial::specimen", few = total(&few), many = total(&many), grew = ?grew, "what the run after an edit executed over 6 calls and over 30");
+    assert!(total(&few) > 0, "not vacuous: the edit makes the run after execute something: {few:?}");
+    assert_eq!(total(&many), total(&few), "the run after the edit executes more for more calls it did not touch: {grew:?}");
+    Ok(())
+}

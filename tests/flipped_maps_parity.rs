@@ -138,3 +138,61 @@ fn a_change_to_the_other_contexts_module_is_said_and_does_not_disturb_the_first(
     assert_eq!(said, cold(&after)?);
     Ok(())
 }
+
+/// The files above, with a context function that calls `extra` of what a macro call in another file makes.
+fn calling_extra(files: &[(&'static str, String)]) -> Vec<(&'static str, String)> {
+    files
+        .iter()
+        .map(|(path, text)| (*path, if *path == "src/proofs.rs" { format!("{text}pub fn asks() -> u32 {{ crate::made::MadeA.extra() }}\n") } else { text.clone() }))
+        .collect()
+}
+
+/// The files with a macro that makes one method more: what every call of it makes, in a file the edit does not touch.
+fn with_a_method_more(files: &[(&'static str, String)]) -> Vec<(&'static str, String)> {
+    files
+        .iter()
+        .map(|(path, text)| (*path, text.replace("pub fn get(&self) -> u32 { 1 } }", "pub fn get(&self) -> u32 { 1 } pub fn extra(&self) -> u32 { 2 } }")))
+        .collect()
+}
+
+#[test]
+fn a_method_a_macro_comes_to_make_is_said_by_the_run_after_for_calls_in_a_file_that_did_not_change() -> Result<()> {
+    let before = calling_extra(&files(false, 0));
+    let after = with_a_method_more(&before);
+    assert_ne!(before, after, "not vacuous: the macro is edited");
+    let said = restored(&before, &after)?;
+    assert_eq!(said, cold(&after)?);
+    assert!(said.iter().any(|line| line.starts_with("asks ") && line.contains("extra")), "not vacuous: the call of the method the macro comes to make is said: {said:#?}");
+    Ok(())
+}
+
+/// What a call makes in the module itself is in the module's scope, which the map holds: a macro that comes to make a function there is a map that has to be collected again,
+/// whether the macro's file changed in nothing but the macro or had another item added beside it, which is what makes the file a changed one to the map.
+fn a_function_the_macro_comes_to_make_is_said(beside: &str) -> Result<()> {
+    let before: Vec<(&'static str, String)> = files(false, 0)
+        .into_iter()
+        .map(|(path, text)| (path, if path == "src/proofs.rs" { format!("{text}pub fn asks() -> u32 {{ crate::made::free() }}\n") } else { text }))
+        .collect();
+    let after: Vec<(&'static str, String)> = before
+        .iter()
+        .map(|(path, text)| {
+            let edited = text.replace("pub fn get(&self) -> u32 { 1 } } }; }", "pub fn get(&self) -> u32 { 1 } } pub fn free() -> u32 { 2 } }; }");
+            (*path, if edited == *text { edited } else { edited + beside })
+        })
+        .collect();
+    assert_ne!(before, after, "not vacuous: the macro is edited");
+    let said = restored(&before, &after)?;
+    assert_eq!(said, cold(&after)?);
+    assert!(said.iter().any(|line| line.starts_with("asks ") && line.contains("free")), "not vacuous: the call of the function the macro comes to make is said: {said:#?}");
+    Ok(())
+}
+
+#[test]
+fn a_function_a_macro_comes_to_make_in_the_module_of_the_call_is_said_by_the_run_after() -> Result<()> {
+    a_function_the_macro_comes_to_make_is_said("")
+}
+
+#[test]
+fn a_function_a_macro_comes_to_make_is_said_when_its_file_had_an_item_added_too() -> Result<()> {
+    a_function_the_macro_comes_to_make_is_said("pub const BESIDE: u32 = 1;\n")
+}

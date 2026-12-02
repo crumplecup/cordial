@@ -48,6 +48,15 @@ pub(super) enum Reason {
     External,
 }
 
+/// Whether the module of `data` defines a macro, `inherited` being its parent's: a `macro_rules!` is in the textual macro scope and not among the declarations, and a module's
+/// scope holds the macros its parent had when it was declared and the ones it defines, so the ones the parent does not have are its own.
+pub(super) fn defines_macro(data: &ModuleData, inherited: Option<&ModuleData>) -> bool {
+    data.scope
+        .legacy_macros()
+        .any(|(_, macros)| macros.iter().any(|mac| inherited.is_none_or(|parent| !parent.scope.legacy_macros().any(|(_, held)| held.contains(mac)))))
+        || data.scope.declarations().any(|def| matches!(def, ModuleDefId::MacroId(_)))
+}
+
 /// Close what is affected over what `map` is made of: from the modules in the files in `directly`, through the
 /// imports, the parents and the macros of the finished map.
 pub(super) fn close_over(
@@ -57,6 +66,7 @@ pub(super) fn close_over(
     is_proc_macro: bool,
     reads: &super::previous::Reads,
     gone: &FxHashSet<ModuleId>,
+    macros_changed: impl Fn(crate::EditionedFileId) -> bool,
 ) -> rustc_hash::FxHashMap<ModuleId, Reason> {
     let mut why: rustc_hash::FxHashMap<ModuleId, Reason> = rustc_hash::FxHashMap::default();
     for id in gone {
@@ -82,14 +92,12 @@ pub(super) fn close_over(
         // A macro defined here can be exported to the root, or reach modules declared after it. A `macro_rules!`
         // is in the textual macro scope and not among the declarations: a module's scope holds the macros its
         // parent had when it was declared and the ones it defines, so the ones the parent does not have are its own.
-        let inherited = data.parent.map(|parent| &modules[&parent].scope);
-        let defines_macro = data.scope.legacy_macros().any(|(_, macros)| {
-            macros
-                .iter()
-                .any(|mac| inherited.is_none_or(|parent| !parent.legacy_macros().any(|(_, held)| held.contains(mac))))
-        }) || data.scope.declarations().any(|def| matches!(def, ModuleDefId::MacroId(_)));
+        let inherited_data = data.parent.map(|parent| modules[&parent]);
+        let defines_macro = defines_macro(data, inherited_data);
         if defines_macro {
-            macro_definition_changed |= matches!(why.get(&id), Some(Reason::File));
+            // The definitions, and not the file: a file that changed beside them defines what it defined.
+            macro_definition_changed |= matches!(why.get(&id), Some(Reason::File))
+                && data.definition_source_file_id().file_id().is_none_or(&macros_changed);
             why.entry(id).or_insert(Reason::Macro);
         }
         if data.scope.all_macro_calls().next().is_some() {

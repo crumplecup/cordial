@@ -202,6 +202,8 @@ pub(crate) struct Built {
     /// value keeps its address, as a query that does not change keeps its value; a tree that was dropped and made
     /// again, or that changed, does not.
     pub(crate) trees: FxHashMap<FileId, Stamp>,
+    /// What each file whose module defines a macro said of macros (see [`macro_stamp`]).
+    pub(crate) macros: FxHashMap<FileId, u64>,
 }
 
 /// What the cells and the record of a restored state hold of one crate's map, taken once before any map is made in the process (see [`seed_from_cells`]).
@@ -241,6 +243,41 @@ pub(crate) struct Record {
     pub(crate) externals: Vec<(ModuleId, Vec<(ModuleId, u64)>)>,
     pub(crate) unattributed: Vec<(ModuleId, u64)>,
     pub(crate) diagnostics: Vec<(ModuleId, Vec<super::diagnostics::DefDiagnostic>)>,
+    /// What each file whose module defines a macro said of macros (see [`macro_stamp`]).
+    #[serde(default)]
+    pub(crate) macros: Vec<(crate::HirFileId, u64)>,
+}
+
+/// What `file`, as `krate` has it, says of macros: its definitions, the macro calls in item position (which may define some), and its module declarations in order (which
+/// say what is in the textual scope of which), without comments or spacing; and the crate's cfgs, which say which of them are in force. A file that changed and says the same
+/// of macros defines what it defined.
+#[tracing::instrument(level = "trace", skip(db))]
+pub(crate) fn macro_stamp(db: &dyn SourceDatabase, file: crate::EditionedFileId, krate: Crate) -> u64 {
+    use std::hash::{Hash, Hasher};
+    use syntax::SyntaxKind;
+    let mut hasher = std::hash::DefaultHasher::new();
+    let mut cfgs: Vec<String> = krate.cfg_options(db).into_iter().map(ToString::to_string).collect();
+    cfgs.sort();
+    cfgs.hash(&mut hasher);
+    let tree = file.parse(db).syntax_node();
+    for node in tree.descendants() {
+        let in_item_position = node.parent().is_some_and(|parent| matches!(parent.kind(), SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST | SyntaxKind::MACRO_ITEMS));
+        if !in_item_position || !matches!(node.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF | SyntaxKind::MACRO_CALL | SyntaxKind::MACRO_EXPR | SyntaxKind::MODULE) {
+            continue;
+        }
+        // A module's own items are said on their own, and not as part of the module.
+        for child in node.children_with_tokens().filter(|child| child.kind() != SyntaxKind::ITEM_LIST) {
+            let tokens = match child {
+                syntax::NodeOrToken::Node(node) => node.descendants_with_tokens().filter_map(syntax::NodeOrToken::into_token).collect(),
+                syntax::NodeOrToken::Token(token) => vec![token],
+            };
+            for token in tokens.into_iter().filter(|token| !matches!(token.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT)) {
+                token.text().hash(&mut hasher);
+            }
+        }
+        u16::MAX.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// Take, once, the modules of every crate from the cells that exist, when a state has just been restored. A
@@ -383,7 +420,16 @@ pub(crate) fn remember(
             trees.entry(file_id).or_insert_with(|| reads.carried_trees.get(&file_id).copied().unwrap_or_else(|| Stamp::Address(tree_address(db, file, krate))));
         }
     }
-    let built = Built { reads, externals, unattributed, paths, diagnostics, root: map.root, modules, trees };
+    let mut macros = FxHashMap::default();
+    for data in modules.values() {
+        let inherited = data.parent.and_then(|parent| modules.get(&parent)).map(|parent| &**parent);
+        if let Some(file) = data.definition_source_file_id().file_id()
+            && super::shared::defines_macro(data, inherited)
+        {
+            macros.insert(file.file_id(db), macro_stamp(db, file, krate));
+        }
+    }
+    let built = Built { reads, externals, unattributed, paths, diagnostics, root: map.root, modules, trees, macros };
     let kept = salsa::plumbing::extension::<Previous, _>(db);
     kept.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(krate, std::sync::Arc::new(built));
     // What a restored state held of the crate is what this map replaces.
@@ -405,6 +451,7 @@ pub(crate) fn record_of_last_map(db: &dyn SourceDatabase, krate: Crate) -> Recor
             externals: Vec::new(),
             unattributed: Vec::new(),
             diagnostics: Vec::new(),
+            macros: Vec::new(),
         },
     }
 }
@@ -477,6 +524,7 @@ impl Built {
             root: record.root,
             modules,
             trees,
+            macros: record.macros.iter().filter_map(|(file, stamp)| Some((file.file_id()?.file_id(db), *stamp))).collect(),
         }
     }
 
@@ -521,6 +569,17 @@ impl Built {
             externals,
             unattributed,
             diagnostics,
+            macros: {
+                let mut macros: Vec<(crate::HirFileId, u64)> = self
+                    .modules
+                    .values()
+                    .filter_map(|data| data.definition_source_file_id().file_id())
+                    .filter_map(|file| Some((file.into(), *self.macros.get(&file.file_id(db))?)))
+                    .collect();
+                macros.sort_by_key(|(file, _)| format!("{file:?}"));
+                macros.dedup();
+                macros
+            },
         }
     }
 
