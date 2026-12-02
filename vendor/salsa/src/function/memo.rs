@@ -178,6 +178,8 @@ pub(super) struct Spilled<C: Configuration> {
     /// saved as. A memo that is replaced is another, and one whose value is dropped or spilled has another
     /// `Spilled` or none (see [`crate::chunks`]).
     pub(super) from_state: bool,
+    /// Whether the state this was restored from wrote the memo as current: its bytes say so, and are not kept once it has stopped being.
+    pub(super) saved_as_current: bool,
     pub(super) at: SpilledAt,
     pub(super) restored: std::sync::OnceLock<C::Output<'static>>,
 }
@@ -446,6 +448,11 @@ impl<C: Configuration> Memo<C> {
     }
 
     /// Whether this is the memo a restored state held, as it was restored (see [`Spilled::from_state`]).
+    pub(super) fn bytes_hold_at(&self, current: Revision) -> bool {
+        self.is_from_state()
+            && (self.header.verified_at.load() == current || self.spilled.as_ref().is_some_and(|spilled| !spilled.saved_as_current))
+    }
+
     pub(super) fn is_from_state(&self) -> bool {
         self.value.is_none()
             && self
@@ -547,6 +554,7 @@ impl<C: Configuration> Memo<C> {
             self.value = None;
             self.spilled = Some(Box::new(Spilled {
                 from_state: false,
+                saved_as_current: false,
                 at: SpilledAt::Stored(key),
                 restored: std::sync::OnceLock::new(),
             }));
@@ -635,7 +643,7 @@ impl<C: Configuration> crate::table::memo::Memo for Memo<C> {
 mod persistence {
     use crate::function::Configuration;
     use crate::function::memo::{Memo, MemoHeader};
-    use crate::revision::AtomicRevision;
+    use crate::revision::Revision;
     use crate::zalsa_local::QueryRevisions;
     use crate::zalsa_local::persistence::{MappedQueryRevisions, PersistentQueryOrigin};
 
@@ -648,7 +656,8 @@ mod persistence {
         pub(crate) value: Option<&'memo C::Output<'memo>>,
         /// The value as bytes, when it is not: a restored memo nothing has read, or a spilled one.
         pub(crate) encoded: Option<std::borrow::Cow<'memo, [u8]>>,
-        pub(crate) verified_at: AtomicRevision,
+        /// 0 for a memo that is current at the save, which a restore gives the revision it restores; else the revision it was last shown current.
+        pub(crate) verified_at: usize,
         pub(crate) revisions: MappedQueryRevisions<'memo>,
     }
 
@@ -656,6 +665,7 @@ mod persistence {
         pub(crate) fn with_origin(
             &self,
             serialized_origin: PersistentQueryOrigin,
+            current: Revision,
         ) -> MappedMemo<'_, C> {
             // A value that is still bytes is saved as the bytes it is, and is not decoded to be encoded.
             let encoded = self.encoded();
@@ -669,7 +679,7 @@ mod persistence {
             MappedMemo {
                 value,
                 encoded,
-                verified_at: AtomicRevision::from(verified_at.load()),
+                verified_at: if verified_at.load() == current { 0 } else { verified_at.load().as_usize() },
                 revisions: revisions.with_origin(serialized_origin),
             }
         }
@@ -753,7 +763,7 @@ mod persistence {
             #[serde(rename = "Memo")]
             pub struct DeserializeMemo {
                 value: EncodedValue,
-                verified_at: AtomicRevision,
+                verified_at: usize,
                 revisions: QueryRevisions,
             }
 
@@ -801,17 +811,19 @@ mod persistence {
             let memo = DeserializeMemo::deserialize(deserializer)?;
 
             // The value stays as the bytes it was saved as until a query reads the memo.
-            // A state saved with canonical stamps says its memos are valid as of the save, which
-            // is the revision restored.
-            let verified_at = crate::stamps::restored_current().unwrap_or_else(|| memo.verified_at.load());
+            // A memo is current as of when it was last shown to be, and what has been written since is newer: the revision of the save for one current then.
+            let saved_as_current = memo.verified_at == 0;
+            let verified_at = if saved_as_current { crate::stamps::restored_current().unwrap_or_else(Revision::start) } else { Revision::from(memo.verified_at) };
             let mut restored = Memo::<C>::new(None, verified_at, memo.revisions);
             restored.spilled = Some(Box::new(super::Spilled {
                 from_state: false,
+                saved_as_current: false,
                 at: super::SpilledAt::Held(memo.value.0.into_boxed_slice()),
                 restored: std::sync::OnceLock::new(),
             }));
             if let Some(spilled) = restored.spilled.as_mut() {
                 spilled.from_state = true;
+                spilled.saved_as_current = saved_as_current;
             }
             Ok(restored)
         }

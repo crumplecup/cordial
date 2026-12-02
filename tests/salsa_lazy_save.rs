@@ -45,6 +45,8 @@ impl Database for Db {}
 struct Saved {
     header: Vec<u8>,
     segments: Vec<(u32, Vec<u8>)>,
+    /// The ingredients the save said hold what the state they were restored from holds: a caller keeps their bytes and does not take these.
+    unchanged: Vec<&'static str>,
 }
 
 /// Save as cordial does: what can be shown current by revisions is marked so, and nothing is run for the rest.
@@ -53,6 +55,7 @@ fn save(db: &mut Db) -> Saved {
     <dyn Database>::verify_persisted_memos_without_running_part(db, 0, 1);
     let mut header = Vec::new();
     let mut segments = Vec::new();
+    let mut unchanged = Vec::new();
     <dyn Database>::save_segments::<rmp_serde::encode::Error>(
         db,
         |part| {
@@ -63,11 +66,14 @@ fn save(db: &mut Db) -> Saved {
             let mut bytes = Vec::new();
             rmp_serde::encode::write(&mut bytes, part)?;
             segments.push((segment.index, bytes));
+            if segment.unchanged {
+                unchanged.push(segment.name);
+            }
             Ok(())
         },
     )
     .expect("a save to memory");
-    Saved { header, segments }
+    Saved { header, segments, unchanged }
 }
 
 fn restore(saved: &Saved) -> Db {
@@ -96,6 +102,9 @@ fn a_memo_saved_unasked_after_its_input_was_written_is_stale_to_every_process_af
     let runs = RUNS.load(Ordering::Relaxed);
     let after_the_write = save(&mut second);
     assert_eq!(RUNS.load(Ordering::Relaxed), runs, "the save ran a query");
+    // The bytes the first state has of the memo say it is current, which it is not: they are not to be kept.
+    assert!(!after_the_write.unchanged.contains(&"of_the_edited"), "{:?}", after_the_write.unchanged);
+    assert!(after_the_write.unchanged.contains(&"of_the_untouched"), "not vacuous: what nothing wrote is kept: {:?}", after_the_write.unchanged);
 
     // And the one after that asks nothing either, and saves what it holds.
     let mut third = restore(&after_the_write);

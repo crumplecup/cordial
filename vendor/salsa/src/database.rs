@@ -526,33 +526,25 @@ mod persistence {
             let zalsa = self.zalsa_mut();
             let zalsa: &Zalsa = zalsa;
             zalsa.begin_save();
-            // Canonical when every persisted memo was verified in this revision: what a later save can take unchanged. Said, with
-            // the ingredients that keep it from being, because a state that is not canonical cannot be reused at all.
+            // Every state can be reused by a later save: what dependencies are compared with is written as it is, so a memo that is
+            // not verified is found out of date by the process after as by this one (see `stamps`). Said, for what did not verify.
             let not_verified: Vec<&'static str> = zalsa
                 .ingredients()
                 .filter(|ingredient| ingredient.should_serialize(zalsa))
                 .filter(|ingredient| !ingredient.all_verified_now(zalsa))
                 .map(|ingredient| ingredient.debug_name())
                 .collect();
-            let canonical = not_verified.is_empty();
+            let canonical = true;
             ::tracing::info!(
                 target: "salsa::persistence",
-                canonical,
                 ingredients_with_memos_not_verified = not_verified.len() as u64,
                 first_of_them = ?not_verified.iter().take(8).collect::<Vec<_>>(),
-                "the save is canonical when every persisted memo is verified now"
+                "persisted memos not verified now are written with the revision they were"
             );
             header(&SerializeHeader {
-                format: if canonical {
-                    FormatVersion::Canonical
-                } else {
-                    FormatVersion::Stamped
-                },
+                format: FormatVersion::Canonical,
                 runtime: zalsa.runtime(),
             })?;
-            if !canonical {
-                zalsa.set_chunk_plan(Vec::new());
-            }
             let _canonical = crate::stamps::Canonical::enter(canonical);
             let mut ingredients = zalsa
                 .ingredients()
@@ -571,7 +563,9 @@ mod persistence {
                     index: ingredient.ingredient_index().as_u32(),
                     name: ingredient.debug_name(),
                     file: ingredient.location().file,
+                    // An ingredient whose memos have not all stayed current is encoded again: what the last state wrote says they were.
                     unchanged: ingredient.unchanged_since_restore()
+                        && ingredient.all_verified_now(zalsa)
                         && (durabilities_held || ingredient.as_function().is_none()),
                     canonical,
                 };
@@ -733,19 +727,10 @@ mod persistence {
         fn new(db: &'db mut dyn Database) -> Self {
             let zalsa = db.zalsa_mut();
             zalsa.begin_save();
-            // Canonical stamps only when no memo could be out of date: see `stamps`.
-            let canonical = zalsa
-                .ingredients()
-                .filter(|ingredient| ingredient.should_serialize(zalsa))
-                .all(|ingredient| ingredient.all_verified_now(zalsa));
             Self {
-                format: if canonical {
-                    FormatVersion::Canonical
-                } else {
-                    FormatVersion::Stamped
-                },
+                format: FormatVersion::Canonical,
                 runtime: zalsa.runtime(),
-                ingredients: SerializeIngredients(zalsa, canonical),
+                ingredients: SerializeIngredients(zalsa, true),
             }
         }
     }

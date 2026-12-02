@@ -1,19 +1,16 @@
 //! How the revisions in a saved state are written, so that a state saved again is the same where
-//! nothing changed.
+//! nothing changed and a memo that is out of date is still found to be.
 //!
-//! A saved memo says the revision it was last verified at, a slot the revision it was last interned
-//! or changed at, an input the revision each field changed at. They move on with every revision, so
-//! a state saved after any other revision differs from the one before in every entry, though almost
-//! none of what they hold changed: after one comment line was added, 99.7% of the entries that
-//! differed differed only in a stamp. A save cannot then tell what changed, still less write only that.
+//! A stamp a dependency check compares (when a field or a memo last changed) is written as it is.
+//! When a memo was last shown current moves with every revision for a memo that is current: that one
+//! is written as 0, which a restore gives the revision it restores, and a memo that is not current at
+//! the save is written with the revision it was last shown to be, so that what has been written since
+//! is newer and the memo is verified when something asks. Bytes that say a memo is current are not
+//! kept once it has stopped being.
 //!
-//! When every persisted memo is verified as of the revision of the save, which verifying them before
-//! the save does, a stamp at or before that revision says nothing a restore needs: the memos are all
-//! valid as of it, and what a later revision creates is newer than any of them. Such a state is saved
-//! with every stamp as the first revision, except the revision that marks a value as never expiring,
-//! and a restore gives the stamps that stand for "valid as of the save" the revision it restores. A
-//! state saved when some memo is not verified keeps its stamps, as it always did: a memo an input
-//! changed under must still be found out of date.
+//! A stamp that only says when something was last used (when an interned value was last interned,
+//! when a tracked struct was last made) is compared with nothing: it is written as the first revision,
+//! and a restore gives it the revision it restores.
 
 use std::cell::Cell;
 

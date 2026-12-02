@@ -1470,7 +1470,7 @@ mod persistence {
                 };
                 count += 1;
                 // A memo as the state held it keeps its bytes whatever else changed: not flattened.
-                let clean = keeping.is_some() && memo.is_from_state();
+                let clean = keeping.is_some() && memo.bytes_hold_at(zalsa.current_revision());
                 if keeping.is_some() {
                     items.push((
                         format!(
@@ -1573,7 +1573,7 @@ mod persistence {
                         )
                     }
                 };
-                map.serialize_entry(key, &memo.with_origin(origin))
+                map.serialize_entry(key, &memo.with_origin(origin, zalsa.current_revision()))
             };
             if let Some(plan) = plan.as_ref().filter(|_| keeping.is_some()) {
                 let first: FxHashMap<&str, (usize, &crate::chunks::PlannedChunk)> = plan

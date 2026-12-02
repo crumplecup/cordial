@@ -1753,7 +1753,8 @@ mod persistence {
             let last_interned_at = last_interned_at.load();
 
             value.serialize_field("durability", &durability)?;
-            value.serialize_field("last_interned_at", &last_interned_at)?;
+            // When the slot was last used says nothing a dependency is compared with: written as the same for every save.
+            value.serialize_field("last_interned_at", &crate::stamps::stamp(last_interned_at.as_usize()))?;
             value.serialize_field("fields", &SerializeFields::<C>(fields))?;
 
             value.end()
