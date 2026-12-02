@@ -450,6 +450,8 @@ impl<C: Configuration> Memo<C> {
     /// Whether this is the memo a restored state held, as it was restored (see [`Spilled::from_state`]).
     pub(super) fn bytes_hold_at(&self, current: Revision) -> bool {
         self.is_from_state()
+            // A memo flagged since it was restored says so in what is written now, and not in the bytes it was restored as.
+            && !self.header.revisions.out_of_date.load(std::sync::atomic::Ordering::Acquire)
             && (self.header.verified_at.load() == current || self.spilled.as_ref().is_some_and(|spilled| !spilled.saved_as_current))
     }
 
@@ -650,13 +652,17 @@ mod persistence {
     use serde::Deserialize;
     use serde::ser::SerializeStruct;
 
+    /// What stands for "to be run again" where a memo says when it was last shown current: no revision is as large.
+    const OUT_OF_DATE: usize = usize::MAX;
+
     /// A reference to the fields of a [`Memo`], with its [`QueryRevisions`] transformed.
     pub(crate) struct MappedMemo<'memo, C: Configuration> {
         /// The value, when it is in memory as one.
         pub(crate) value: Option<&'memo C::Output<'memo>>,
         /// The value as bytes, when it is not: a restored memo nothing has read, or a spilled one.
         pub(crate) encoded: Option<std::borrow::Cow<'memo, [u8]>>,
-        /// 0 for a memo that is current at the save, which a restore gives the revision it restores; else the revision it was last shown current.
+        /// 0 for a memo that is current at the save, which a restore gives the revision it restores; [`OUT_OF_DATE`] for one that is to be run again whatever it read;
+        /// else the revision it was last shown current.
         pub(crate) verified_at: usize,
         pub(crate) revisions: MappedQueryRevisions<'memo>,
     }
@@ -679,7 +685,13 @@ mod persistence {
             MappedMemo {
                 value,
                 encoded,
-                verified_at: if verified_at.load() == current { 0 } else { verified_at.load().as_usize() },
+                verified_at: if revisions.out_of_date.load(std::sync::atomic::Ordering::Acquire) {
+                    OUT_OF_DATE
+                } else if verified_at.load() == current {
+                    0
+                } else {
+                    verified_at.load().as_usize()
+                },
                 revisions: revisions.with_origin(serialized_origin),
             }
         }
@@ -813,8 +825,16 @@ mod persistence {
             // The value stays as the bytes it was saved as until a query reads the memo.
             // A memo is current as of when it was last shown to be, and what has been written since is newer: the revision of the save for one current then.
             let saved_as_current = memo.verified_at == 0;
-            let verified_at = if saved_as_current { crate::stamps::restored_current().unwrap_or_else(Revision::start) } else { Revision::from(memo.verified_at) };
+            let out_of_date = memo.verified_at == OUT_OF_DATE;
+            let verified_at = if saved_as_current {
+                crate::stamps::restored_current().unwrap_or_else(Revision::start)
+            } else if out_of_date {
+                Revision::start()
+            } else {
+                Revision::from(memo.verified_at)
+            };
             let mut restored = Memo::<C>::new(None, verified_at, memo.revisions);
+            restored.header.revisions.out_of_date.store(out_of_date, std::sync::atomic::Ordering::Release);
             restored.spilled = Some(Box::new(super::Spilled {
                 from_state: false,
                 saved_as_current: false,

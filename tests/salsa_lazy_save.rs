@@ -117,3 +117,46 @@ fn a_memo_saved_unasked_after_its_input_was_written_is_stale_to_every_process_af
     assert_eq!(of_the_edited(&fourth), 20, "the memo of the written input was called current");
     assert_eq!(RUNS.load(Ordering::Relaxed), runs + 1);
 }
+
+/// A struct a query makes, with a field that says what the setting says.
+#[salsa::tracked(persist)]
+struct Made<'db> {
+    key: usize,
+    #[tracked]
+    says: usize,
+}
+
+/// What a maker reads the setting by, as cfgs are read: a query, which the swap that ends a flip puts back as it was.
+#[salsa::tracked(returns(copy), persist)]
+fn setting(db: &dyn Database) -> usize {
+    Edited::get(db).value(db)
+}
+
+#[salsa::tracked(returns(copy), persist)]
+fn make(db: &dyn Database) -> Made<'_> {
+    Made::new(db, 0, setting(db))
+}
+
+#[salsa::tracked(returns(copy), persist)]
+fn what_it_says(db: &dyn Database) -> usize {
+    *make(db).says(db)
+}
+
+/// A flip writes a field of the struct, and the swap that ends it leaves the maker to be run again. A save that runs nothing, with nothing having asked for the maker since,
+/// holds the flip's field: the process after is not to read it as the ordinary state's.
+#[test]
+fn a_struct_a_flip_wrote_is_not_read_as_the_ordinary_one_by_the_process_after_a_save() {
+    let mut db = Db::default();
+    Edited::new(&db, 1);
+    Untouched::new(&db, 1);
+    assert_eq!(what_it_says(&db), 1);
+    <dyn Database>::record_memo_layer(&mut db);
+    Edited::get(&db).set_value(&mut db).to(2);
+    assert_eq!(what_it_says(&db), 2, "not vacuous: the flip makes the struct again");
+    Edited::get(&db).set_value(&mut db).to(1);
+    let layer = <dyn Database>::end_memo_layer(&mut db);
+    assert!(format!("{layer:?}").contains("made_out_of_date: 1"), "not vacuous: the maker is left to be run again: {layer:?}");
+    let saved = save(&mut db);
+    let restored = restore(&saved);
+    assert_eq!(what_it_says(&restored), 1, "the process after reads the flip's field");
+}
