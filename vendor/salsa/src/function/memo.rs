@@ -45,6 +45,38 @@ impl<C: Configuration> IngredientImpl<C> {
         old
     }
 
+    /// Put a memo in the slot of its key with exclusive access to the storage: the slot is not checked to have been interned in the latest revision, as a query asking for the key does,
+    /// because a key that was not is one nothing has asked for since, whose slot may be reused by the next revision and its memos with it; and a key that is asked for is interned then.
+    ///
+    /// # Safety
+    ///
+    /// The caller has exclusive access to the storage: no query runs and nothing borrows a memo.
+    pub(super) unsafe fn insert_memo_with_exclusive_access(
+        &self,
+        zalsa: &Zalsa,
+        id: Id,
+        memo: NonNull<Memo<C>>,
+        memo_ingredient_index: MemoIngredientIndex,
+    ) -> Option<NonNull<Memo<C>>> {
+        self.touched.touch();
+        // SAFETY: The caller owns the allocation being published.
+        let new = unsafe { memo.as_ref() };
+        // SAFETY: Exclusive access to the storage: the slot is not reused or destroyed while the table is used.
+        let old = unsafe { zalsa.table().dyn_memos_unchecked(id) }.insert(memo_ingredient_index, memo);
+        if let Some(old) = old {
+            // SAFETY: The replaced memo is owned by the caller from now on.
+            if let Some(ownership) = unsafe { old.as_ref() }.header.revisions.ownership() {
+                ownership.supersede();
+            }
+        }
+        if new.has_ram_payload() {
+            if let Some(ownership) = new.header.revisions.ownership() {
+                ownership.attach(&zalsa.owner_index, self.database_key_index(id));
+            }
+        }
+        old
+    }
+
     /// Loads the current memo for `key_index`. This does not hold any sort of
     /// lock on the `memo_map` once it returns, so this memo could immediately
     /// become outdated if other threads store into the `memo_map`.

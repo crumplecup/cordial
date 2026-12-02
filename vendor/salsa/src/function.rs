@@ -741,8 +741,7 @@ where
             let memo_ingredient_index = self.memo_ingredient_index(zalsa, id);
             let incoming = NonNull::from(Box::leak(boxed));
             // SAFETY: Exclusive access: nothing borrows the memo that was in the slot, and it is owned here from now on.
-            let old = self
-                .insert_memo_into_table_for(zalsa, id, incoming, memo_ingredient_index)
+            let old = unsafe { self.insert_memo_with_exclusive_access(zalsa, id, incoming, memo_ingredient_index) }
                 .map(|old| unsafe { Box::from_raw(old.as_ptr()) } as Box<dyn std::any::Any + Send>);
             displaced.push((id, old));
         }
