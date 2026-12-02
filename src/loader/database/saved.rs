@@ -434,6 +434,8 @@ impl SavedState {
                 canonical: all_canonical,
             });
         }
+        // And what the ingredients hold is what that save holds: the next one finds unchanged what nothing is done in after this, and does not encode it again.
+        salsa::Database::mark_saved(database);
         Ok(salsa_len + files.len() + crates.len() + paths.len() + expansions.len() + flipped.len())
     }
 
@@ -786,16 +788,17 @@ impl super::SourceDatabase {
         if self.saved.is_none() || !self.saved_once || crate::result_store::active() {
             return;
         }
-        // The save verifies every persisted memo as of now, which runs again, for each file the flips reached, what their flipped values made out of date: it is made when what
-        // the flips kept (what the next run's flip in would make again) is more than the files it costs to verify, and not for one gated function in a crate of many files.
-        if self.kept_from_the_flips <= self.files_reached_by_the_flips.load(std::sync::atomic::Ordering::Relaxed) || salsa::persisted_executions() == self.persisted_at_save {
+        // The state is saved as a diff on the last save, so what it costs is what changed since: with no persisted query run since, there is nothing to add.
+        if salsa::persisted_executions() == self.persisted_at_save {
             return;
         }
         let _save = crate::Segment::begin("save_after_flips");
         // What each crate of the workspace's map was made from is the settled ordinary map's now.
         ra_ap_hir_def::nameres::prime_crate_records(&self.db, &ra_ap_ide_db::base_db::all_crates(&self.db));
         self.saved_once = false;
+        self.saving_after_the_flips = true;
         self.save_state();
+        self.saving_after_the_flips = false;
         self.save_expansions();
     }
 
@@ -848,7 +851,7 @@ impl super::SourceDatabase {
         crate::process_memory::log("save: persisted memos verified");
         tracing::info!(
             target: "cordial::cache",
-            step = "verified",
+            step = if self.saving_after_the_flips { "verified_after_the_flips" } else { "verified" },
             micros = u64::try_from(verifying.elapsed().as_micros()).unwrap_or(u64::MAX),
             queries = crate::LiveStatus::global().executed().saturating_sub(queries_before),
             memos = memos_after.saturating_sub(memos_before),

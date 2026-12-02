@@ -155,12 +155,10 @@ pub struct SourceDatabase {
     // How many persisted queries the process had executed when this session was made, so that
     // a restored session can tell whether it has computed anything a saved state lacks.
     persisted_at_load: u64,
+    // Whether the save in progress is the one after the flips, which the log and the metrics say apart from the first: what each verifies and runs is its own.
+    saving_after_the_flips: bool,
     // How many it had executed when the state was last saved, so that the save after the flips can tell whether they computed anything that the first lacks.
     persisted_at_save: u64,
-    // How many items only a flip declared it has kept in the database at the flip out (see `declared_only_when_flipped`): what the save after the flips is for.
-    kept_from_the_flips: u64,
-    // How many files the flips read (or were given the reading of): what verifying the state after them costs, for each of them.
-    files_reached_by_the_flips: std::sync::atomic::AtomicU64,
     // What the last pass of flips changed, as the memos it replaced and made, to be swapped back in when its flips are made again (see `finish_flips`).
     flip_layer: std::sync::Mutex<Option<salsa::MemoLayer>>,
     // The file spilled values are in, once a run has spilled any.

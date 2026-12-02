@@ -199,3 +199,24 @@ fn a_new_value_in_an_interner_changes_it() {
     assert!(unchanged(&second, "Source"));
     assert_unchanged_means_same_bytes(&first, &second);
 }
+
+#[test]
+fn a_save_after_a_save_says_unchanged_what_nothing_was_done_in_since_the_first() {
+    let mut db = Db::default();
+    Source::new(&db, 1);
+    Other::new(&db, 1);
+    populate(&db);
+    let first = save(&mut db);
+    assert!(!unchanged(&first, "derived"), "not vacuous: the first save of a database that was made and not restored has them changed");
+    <dyn Database>::mark_saved(&mut db);
+
+    Source::get(&db).set_value(&mut db).to(2);
+    populate(&db);
+    let second = save(&mut db);
+    assert!(!unchanged(&second, "Source"), "the input was written");
+    assert!(!unchanged(&second, "derived"), "its memos ran again");
+    assert!(unchanged(&second, "Other"), "an input nothing wrote");
+    assert!(unchanged(&second, "independent"), "memos that read only that input are as the first save has them");
+    assert!(unchanged(&second, "Key"), "the keys were found, not made");
+    assert_unchanged_means_same_bytes(&first, &second);
+}

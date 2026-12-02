@@ -248,7 +248,6 @@ impl SourceDatabase {
             before_total += before.len() as u64;
             kept += declared.iter().filter(|key| !before.contains(*key)).count() as u64;
         }
-        self.kept_from_the_flips += kept;
         tracing::info!(
             target: "cordial::eviction",
             declared_flipped = now,

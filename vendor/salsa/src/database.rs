@@ -105,6 +105,17 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
         self.zalsa_mut().end_memo_layer()
     }
 
+    /// Say that what the ingredients hold is what a save wrote: the next save finds unchanged the ingredients nothing is done in after this, as one after a restore does, and a
+    /// caller that keeps the encoding of the save it made can keep it of those.
+    ///
+    /// **WARNING:** Cancels other database handles if any exist, like a write.
+    #[doc(hidden)]
+    fn mark_saved(&mut self) {
+        for ingredient in self.zalsa_mut().ingredients() {
+            ingredient.mark_restored();
+        }
+    }
+
     /// Mark verified now the memos that were verified in `from` (see `Zalsa::revalidate_memos_verified_in`). Gives back how many.
     ///
     /// **WARNING:** Cancels other database handles if any exist, like a write.
