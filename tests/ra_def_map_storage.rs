@@ -3913,3 +3913,32 @@ fn the_flags_of_a_function_an_edit_has_taken_away_are_none_and_are_not_looked_fo
         let _ = ra_ap_hir_def::attrs::AttrFlags::query(&fixture.db, (*function).into());
     }
 }
+
+/// A chain of `depth` macros, each expanding to a call of the one before, whose innermost makes a function: the text of a crate that has it.
+fn nested_macros(depth: usize) -> String {
+    let mut text = String::from("macro_rules! m0 { () => { pub fn made() {} }; }\n");
+    for level in 1..=depth {
+        text.push_str(&format!("macro_rules! m{level} {{ () => {{ m{}!(); }}; }}\n", level - 1));
+    }
+    text.push_str(&format!("m{depth}!();\n"));
+    text
+}
+
+/// What a map says of a chain of nested macro expansions is said once for each call and not once for each way to reach it: a call is reached from the file of what it made, from the
+/// hygiene context of each and from the calls made in it, so that a chain took twice as long for each level (a crate of amenable's size never finished its first save).
+#[test]
+fn the_fingerprint_of_a_chain_of_nested_expansions_takes_the_time_of_the_chain_and_not_of_its_ways() {
+    let _fixture = FIXTURE.lock().unwrap();
+    let chain = Fixture::build(&nested_macros(17), 0);
+    let started = std::time::Instant::now();
+    let said = def_map_fingerprint(&chain.db, chain.krate);
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_millis(400), "a chain of 17 expansions took {took:?}: the time doubles for each level");
+    assert_eq!(said.volatile, 0, "what the chain says is the same in every process");
+    // Saying each call once says what it is: a chain that differs in its innermost macro says something else.
+    let other = Fixture::build(&nested_macros(17).replace("pub fn made() {}", "pub fn other() {}"), 0);
+    assert_ne!(said.hash, def_map_fingerprint(&other.db, other.krate).hash, "not vacuous: what the innermost macro makes is in what the map says");
+    // And the same chain says the same.
+    let again = Fixture::build(&nested_macros(17), 0);
+    assert_eq!(said.hash, def_map_fingerprint(&again.db, again.krate).hash);
+}

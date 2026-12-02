@@ -28,6 +28,9 @@ pub struct StableCx<'db> {
     volatile: u32,
     /// What made it volatile, and how many times.
     reasons: std::collections::BTreeMap<&'static str, u32>,
+    /// What each macro call hashed to here, with what made it volatile: a call is reached from the file of everything it made, from the hygiene context of each, and from the
+    /// calls that were made in it, so that without this a chain of nested expansions is hashed once for each way to reach it, which is twice the time for each level.
+    calls: rustc_hash::FxHashMap<MacroCallId, (u64, u32, Vec<(&'static str, u32)>)>,
 }
 
 /// What a hash is, and how much of it could not be given a meaning that survives the process.
@@ -51,6 +54,32 @@ impl<'db> StableCx<'db> {
             hasher: std::hash::DefaultHasher::new(),
             volatile: 0,
             reasons: std::collections::BTreeMap::new(),
+            calls: rustc_hash::FxHashMap::default(),
+        }
+    }
+
+    /// Hash a macro call once in this hash: what it is, said on its own and written here as the number it came to, so that every way to reach it writes the same.
+    fn once_per_call(&mut self, call: MacroCallId, hash_call: impl FnOnce(&mut Self)) {
+        if let Some((hash, volatile, reasons)) = self.calls.get(&call).cloned() {
+            self.write_u64(hash);
+            self.volatile += volatile;
+            for (what, count) in reasons {
+                *self.reasons.entry(what).or_default() += count;
+            }
+            return;
+        }
+        let outer_hasher = std::mem::replace(&mut self.hasher, std::hash::DefaultHasher::new());
+        let outer_volatile = std::mem::replace(&mut self.volatile, 0);
+        let outer_reasons = std::mem::take(&mut self.reasons);
+        hash_call(self);
+        let hash = std::mem::replace(&mut self.hasher, outer_hasher).finish();
+        let volatile = std::mem::replace(&mut self.volatile, outer_volatile);
+        let reasons: Vec<(&'static str, u32)> = std::mem::replace(&mut self.reasons, outer_reasons).into_iter().collect();
+        self.calls.insert(call, (hash, volatile, reasons.clone()));
+        self.write_u64(hash);
+        self.volatile += volatile;
+        for (what, count) in reasons {
+            *self.reasons.entry(what).or_default() += count;
         }
     }
 
@@ -114,7 +143,10 @@ impl<'db> StableCx<'db> {
         let mut parts: Vec<u64> = Vec::new();
         for entry in entries {
             let mut inner = StableCx::new(self.db);
+            // What a call came to in this hash is what it comes to in each of its entries.
+            inner.calls = std::mem::take(&mut self.calls);
             hash_entry(&mut inner, entry);
+            self.calls = std::mem::take(&mut inner.calls);
             self.volatile += inner.volatile;
             for (what, count) in &inner.reasons {
                 *self.reasons.entry(what).or_default() += count;
@@ -326,7 +358,8 @@ impl StableHash for AttrId {
 
 impl StableHash for MacroCallId {
     fn stable_hash(&self, cx: &mut StableCx<'_>) {
-        self.lookup(cx.db).stable_hash(cx);
+        let call = *self;
+        cx.once_per_call(call, |cx| call.lookup(cx.db).stable_hash(cx));
     }
 }
 
