@@ -588,6 +588,10 @@ pub(crate) struct QueryRevisions {
     /// relevant for queries that participate in a cycle, but we get it for
     /// free anyways due to padding.
     pub(super) verified_final: AtomicBool,
+
+    /// Whether the memo is to be run again whatever it read, which a struct maker is when the state it made its struct in was swapped out (see
+    /// `make_memos_out_of_date`): that nothing it read changed is no answer for a struct whose fields are those of another state. Not saved.
+    pub(super) out_of_date: AtomicBool,
 }
 
 impl QueryRevisions {
@@ -644,6 +648,7 @@ impl QueryRevisions {
             changed_at: _,
             durability: _,
             verified_final: _,
+            out_of_date: _,
             origin_and_extra,
             #[cfg(feature = "accumulator")]
                 accumulated_inputs: _,
@@ -866,6 +871,7 @@ impl QueryRevisions {
             #[cfg(feature = "accumulator")]
             accumulated_inputs: Default::default(),
             verified_final: AtomicBool::new(false),
+            out_of_date: AtomicBool::new(false),
         }
     }
 
@@ -2361,6 +2367,7 @@ pub(crate) mod persistence {
                 changed_at,
                 durability,
                 ref verified_final,
+                out_of_date: _,
                 #[cfg(feature = "accumulator")]
                     accumulated_inputs: _, // TODO: Support serializing accumulators
                 ref origin_and_extra,
@@ -2401,6 +2408,7 @@ pub(crate) mod persistence {
                 #[cfg(feature = "accumulator")]
                 accumulated_inputs: Default::default(), // TODO: Support serializing accumulators
                 verified_final: revisions.verified_final,
+                out_of_date: AtomicBool::new(false),
             })
         }
     }

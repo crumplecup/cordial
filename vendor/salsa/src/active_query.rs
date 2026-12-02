@@ -487,6 +487,7 @@ impl QueryCompletion {
                 #[cfg(feature = "accumulator")]
                 accumulated_inputs: self.accumulated_inputs,
                 verified_final: AtomicBool::new(self.verified_final),
+                out_of_date: AtomicBool::new(false),
             },
             stale_tracked_structs: self.stale_tracked_structs,
         }

@@ -686,6 +686,7 @@ where
             // SAFETY: The caller has exclusive access to the storage.
             if let Some(memo) = unsafe { FunctionIngredient::memo_unchecked(self, zalsa, id) } {
                 memo.header().verified_at.store(Revision::start());
+                memo.header().revisions.out_of_date.store(true, std::sync::atomic::Ordering::Release);
             }
         }
     }

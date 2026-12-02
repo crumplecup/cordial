@@ -118,6 +118,7 @@ where
                 #[cfg(feature = "accumulator")]
                 accumulated_inputs: Default::default(),
                 verified_final: AtomicBool::new(!is_provisional),
+                out_of_date: AtomicBool::new(false),
             },
             stale_tracked_structs: Vec::new(),
         };

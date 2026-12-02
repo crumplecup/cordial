@@ -358,6 +358,10 @@ impl MemoHeader {
         let verified_at = self.verified_at.load();
         let revision_now = zalsa.current_revision();
 
+        if self.revisions.out_of_date.load(std::sync::atomic::Ordering::Acquire) {
+            return ShallowUpdate::No;
+        }
+
         if verified_at == revision_now {
             // Already verified.
             return ShallowUpdate::Verified;
@@ -469,6 +473,10 @@ impl MemoHeader {
     ) -> VerifyResult {
         let zalsa = claim_guard.zalsa();
         let database_key_index = claim_guard.database_key_index();
+
+        if self.revisions.out_of_date.load(std::sync::atomic::Ordering::Acquire) {
+            return VerifyResult::changed();
+        }
 
         match self.origin() {
             QueryOriginRef::Derived(edges) => {
