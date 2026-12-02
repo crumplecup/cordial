@@ -150,7 +150,8 @@ pub(super) fn close_over(
 
 /// Say, as an event, how many modules are affected and why, with a few of each reason.
 pub(super) fn report(
-    _db: &dyn SourceDatabase,
+    krate: base_db::Crate,
+    previous_krate: base_db::Crate,
     modules: usize,
     why: &rustc_hash::FxHashMap<ModuleId, Reason>,
     shared: usize,
@@ -187,6 +188,9 @@ pub(super) fn report(
         .collect();
     tracing::info!(
         target: "cordial::def_map",
+        krate = %super::crate_label(krate),
+        previous_krate = %super::crate_label(previous_krate),
+        previous_of_another_crate = u64::from(krate != previous_krate),
         modules = modules as u64,
         affected_modules = why.len() as u64,
         shared_modules = shared as u64,

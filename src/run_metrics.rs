@@ -240,6 +240,7 @@ pub fn metrics_filter_with(steps: bool) -> Targets {
         .with_target("cordial::load", tracing::Level::INFO)
         .with_target("cordial::semantic::relevance", tracing::Level::INFO)
         .with_target("cordial::certify_certified", tracing::Level::INFO)
+        .with_target("cordial::def_map", tracing::Level::INFO)
         .with_target("salsa::persistence", tracing::Level::DEBUG)
         .with_target("salsa::database", tracing::Level::DEBUG)
         .with_target("salsa::state_size", tracing::Level::DEBUG)

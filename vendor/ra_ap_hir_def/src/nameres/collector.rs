@@ -2120,7 +2120,7 @@ impl FromPrevious {
         );
         let unaffected: FxHashSet<ModuleId> =
             modules.keys().copied().filter(|id| !why.contains_key(id)).collect();
-        super::shared::report(db, modules.len(), &why, unaffected.len(), &|module| {
+        super::shared::report(krate, built.root.krate(db), modules.len(), &why, unaffected.len(), &|module| {
             built.paths.get(&module).map(|(path, _)| path.clone()).unwrap_or_default()
         });
         drop(modules);
