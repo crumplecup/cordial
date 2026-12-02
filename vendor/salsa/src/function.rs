@@ -226,8 +226,14 @@ impl<'db> FunctionIngredientRef<'db> {
         self.ingredient.take_replaced_memos()
     }
 
-    pub(crate) fn take_replaced_struct_makers(&self) -> Vec<Id> {
-        self.ingredient.take_replaced_struct_makers()
+    /// The memos that made tracked structs and were replaced while recording, as [`Self::take_replaced_memos`] gives those that made none: those that can be put back, and the
+    /// keys of those that cannot.
+    ///
+    /// # Safety
+    ///
+    /// The caller has exclusive access to the storage.
+    pub(crate) unsafe fn take_replaced_struct_makers(&self, zalsa: &Zalsa, restorable: &dyn Fn(IngredientIndex) -> bool) -> (Vec<(Id, Box<dyn std::any::Any + Send>)>, Vec<Id>) {
+        unsafe { self.ingredient.take_replaced_struct_makers(zalsa, restorable) }
     }
 
     /// The structs the memo of a key made, as the ingredient of each and its id.
@@ -338,8 +344,13 @@ pub(crate) trait FunctionIngredient: Send + Sync {
     /// The memos replaced while recording, as they were, the first of each key; recording stops.
     fn take_replaced_memos(&self) -> Vec<(Id, Box<dyn std::any::Any + Send>)>;
 
-    /// The keys of the memos that made tracked structs and were replaced while recording: they are not kept, and are made out of date at each swap.
-    fn take_replaced_struct_makers(&self) -> Vec<Id>;
+    /// The memos that made tracked structs and were replaced while recording. One whose run since made the same structs, of kinds whose fields are put back, is given back to
+    /// be put back with them; the key of any other is given to be made out of date at each swap.
+    ///
+    /// # Safety
+    ///
+    /// The caller has exclusive access to the storage.
+    unsafe fn take_replaced_struct_makers(&self, zalsa: &Zalsa, restorable: &dyn Fn(IngredientIndex) -> bool) -> (Vec<(Id, Box<dyn std::any::Any + Send>)>, Vec<Id>);
 
     /// The structs the memo of a key made.
     ///
@@ -455,7 +466,7 @@ pub struct IngredientImpl<C: Configuration> {
 
     /// While a layer is being recorded: the keys of the memos that made tracked structs and were replaced. What they made cannot be put back by putting them back, so they are
     /// not kept: they are made out of date at each swap, and run again against the state that is swapped in.
-    recorded_stale: std::sync::Mutex<Vec<Id>>,
+    recorded_stale: std::sync::Mutex<Vec<(Id, delete::SharedBox<memo::Memo<C>>)>>,
 
     /// Whether a layer is being recorded: looked at before the log is, so that a query that runs again when nothing is recorded takes no lock.
     recording: std::sync::atomic::AtomicBool,
@@ -563,7 +574,8 @@ where
                     log.push((id, delete::SharedBox(old_value)));
                     kept = true;
                 } else if recorded.is_some() && makes_structs {
-                    self.recorded_stale.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(id);
+                    self.recorded_stale.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((id, delete::SharedBox(old_value)));
+                    kept = true;
                 }
             }
             if !kept {
@@ -690,11 +702,41 @@ where
             .collect()
     }
 
-    fn take_replaced_struct_makers(&self) -> Vec<Id> {
-        let mut ids = std::mem::take(&mut *self.recorded_stale.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-        ids.sort_unstable();
-        ids.dedup();
-        ids
+    unsafe fn take_replaced_struct_makers(&self, zalsa: &Zalsa, restorable: &dyn Fn(IngredientIndex) -> bool) -> (Vec<(Id, Box<dyn std::any::Any + Send>)>, Vec<Id>) {
+        let log = std::mem::take(&mut *self.recorded_stale.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        let made = |memo: &memo::Memo<C>| -> Vec<(IngredientIndex, Id)> {
+            let mut made: Vec<(IngredientIndex, Id)> = memo.header.revisions.tracked_struct_ids().iter().map(|&(identity, id)| (identity.ingredient_index(), id)).collect();
+            made.sort_unstable_by_key(|(index, id)| (index.as_u32(), id.as_bits()));
+            made
+        };
+        let (mut put_back, mut stale) = (Vec::new(), Vec::new());
+        let mut seen = rustc_hash::FxHashSet::default();
+        for (id, kept) in log {
+            // The first memo replaced for a key is the one that was there before.
+            if !seen.insert(id) {
+                continue;
+            }
+            // SAFETY: The kept memo is alive until it is freed here or given to the layer; the one in the slot is read with the storage exclusive.
+            let same = unsafe {
+                let before = made(kept.0.as_ref());
+                let mut now = FunctionIngredient::made_structs(self, zalsa, id);
+                now.sort_unstable_by_key(|(index, id)| (index.as_u32(), id.as_bits()));
+                now == before && before.iter().all(|(index, _)| restorable(*index))
+            };
+            if same {
+                let memo = std::mem::ManuallyDrop::new(kept);
+                // SAFETY: The allocation is owned by the log entry, which is not dropped; the box is made from it once.
+                let boxed = unsafe { Box::from_raw(memo.0.as_ptr()) };
+                put_back.push((id, boxed as Box<dyn std::any::Any + Send>));
+            } else {
+                // Freed with the next revision, as a replaced memo is: a reference to it may be out.
+                let memo = std::mem::ManuallyDrop::new(kept);
+                // SAFETY: Owned by the log entry, which is not dropped; pushed once.
+                unsafe { self.deleted_entries.push(memo.0) };
+                stale.push(id);
+            }
+        }
+        (put_back, stale)
     }
 
     unsafe fn made_structs(&self, zalsa: &Zalsa, id: Id) -> Vec<(IngredientIndex, Id)> {

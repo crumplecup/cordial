@@ -702,6 +702,7 @@ impl Zalsa {
     pub fn record_memo_layer(&mut self) {
         self.layer_started = self.current_revision();
         for ingredient in self.ingredients() {
+            ingredient.record_kept_fields();
             if let Some(function) = ingredient.as_function() {
                 function.record_replaced_memos(true);
             }
@@ -735,15 +736,17 @@ impl Zalsa {
                     entries.push((id, None));
                 }
             }
-            let makers = function
-                .take_replaced_struct_makers()
+            // SAFETY: `&mut self` is exclusive access to the storage.
+            let (put_back, replaced) = unsafe { function.take_replaced_struct_makers(self, &|struct_index| self.lookup_ingredient(struct_index).keeps_fields()) };
+            entries.extend(put_back.into_iter().filter(|(id, _)| !created.contains(id)).map(|(id, memo)| (id, Some(memo))));
+            let makers: Vec<Id> = replaced
                 .into_iter()
                 // A maker whose structs the flip left as they were is what it was: only one whose struct has a field the flip changed is run again.
                 .filter(|&id| {
                     // SAFETY: `&mut self` is exclusive access to the storage.
                     unsafe { function.made_structs(self, id) }.into_iter().any(|(struct_index, struct_id)| self.lookup_ingredient(struct_index).struct_fields_changed_after(self, struct_id, started))
                 })
-                .collect::<Vec<Id>>();
+                .collect();
             if !makers.is_empty() {
                 layer.stale.push((index, makers));
             }
@@ -755,8 +758,22 @@ impl Zalsa {
             let displaced = self.swap_entries(index, entries);
             layer.entries.push((index, displaced));
         }
+        // And what the flip wrote in the structs whose fields are put back, after what was found out of date by them is.
+        let kept: Vec<(IngredientIndex, Box<dyn std::any::Any + Send>)> =
+            self.ingredients().filter_map(|ingredient| Some((ingredient.ingredient_index(), ingredient.take_kept_fields()?))).collect();
+        layer.fields = kept;
+        self.exchange_fields(&mut layer.fields);
         self.make_layer_stale(&layer);
         layer
+    }
+
+    /// Exchange what the structs hold with what a layer holds of them.
+    fn exchange_fields(&mut self, fields: &mut [(IngredientIndex, Box<dyn std::any::Any + Send>)]) {
+        for (index, entries) in fields {
+            let ingredient = self.take_ingredient(*index);
+            ingredient.exchange_kept_fields(self, entries);
+            self.replace_ingredient(*index, ingredient);
+        }
     }
 
     /// Put each entry in its slot (`None`: empty the slot) and give back what was there, in the same form: the same swap whichever way it goes.
@@ -802,7 +819,8 @@ impl Zalsa {
     /// Put a layer's memos in their slots and give back what was there: the same swap whichever way it goes.
     #[doc(hidden)]
     pub fn swap_memo_layer(&mut self, layer: MemoLayer) -> MemoLayer {
-        let mut swapped = MemoLayer { stale: layer.stale.clone(), ..MemoLayer::default() };
+        let mut swapped = MemoLayer { stale: layer.stale.clone(), fields: layer.fields, ..MemoLayer::default() };
+        self.exchange_fields(&mut swapped.fields);
         for (index, entries) in layer.entries {
             let displaced = self.swap_entries(index, entries);
             swapped.entries.push((index, displaced));
@@ -1252,6 +1270,8 @@ pub struct MemoLayer {
     entries: Vec<(IngredientIndex, Vec<(Id, Option<Box<dyn std::any::Any + Send>>)>)>,
     /// The memos that made tracked structs and that the flip ran again: made out of date at each swap, and not swapped.
     stale: Vec<(IngredientIndex, Vec<Id>)>,
+    /// What the other state's structs hold, for the structs whose fields are swapped.
+    fields: Vec<(IngredientIndex, Box<dyn std::any::Any + Send>)>,
 }
 
 impl std::fmt::Debug for MemoLayer {

@@ -265,6 +265,9 @@ impl SourceDatabase {
         let _begin = crate::Segment::begin("begin_flips");
         self.say_the_crates("ordinary", None);
         // What the flips replace is kept as it was, so that the ordinary state is put back and not made again.
+        // And the fields of the cells the flips write: they are put back as they were, with when each was written, and not written back by running what made them.
+        ra_ap_hir_def::nameres::keep_cells_over_layers(&mut self.db);
+        ra_ap_hir_ty::method_resolution::keep_impl_cells_over_layers(&mut self.db);
         salsa::Database::record_memo_layer(&mut self.db);
         // And the modules each crate has now are the ordinary build's, which the maps the flips make are kept against.
         let crates: Vec<InputCrate> = cfgs.cfgs().map(|(krate, _)| *krate).collect();
@@ -376,6 +379,7 @@ impl SourceDatabase {
         let _finish = crate::Segment::begin("finish_flips");
         self.restore_cfgs(cfgs);
         self.swap_back_the_ordinary_state(run.start);
+        ra_ap_hir_def::nameres::end_flip_pass(&self.db);
         self.settle_flipped_crates(cfgs);
         self.certify_unchanged("ordinary_back", "");
         self.say_the_crates("restored", None);

@@ -233,6 +233,23 @@ where
     has_restored: std::sync::atomic::AtomicBool,
 
     memo_table_types: Arc<MemoTableTypes>,
+
+    /// How the values of the fields are copied, for a struct whose fields a layer puts back (see `Database::keep_fields_over_layers`).
+    cloner: std::sync::OnceLock<fn(&C::Fields<'static>) -> C::Fields<'static>>,
+
+    /// While a layer is recorded: what each struct that was written held before the first write of it.
+    kept: std::sync::Mutex<crate::hash::FxHashMap<Id, KeptFields<C>>>,
+
+    /// Whether a layer is being recorded: looked at before the log is, so that a write when nothing is recorded takes no lock.
+    keeping: std::sync::atomic::AtomicBool,
+}
+
+/// The fields of a tracked struct as a layer holds them: their values, and when each was last written with a value that was not the one it had.
+struct KeptFields<C: Configuration> {
+    generation: u32,
+    fields: C::Fields<'static>,
+    revisions: Vec<Revision>,
+    durability: Durability,
 }
 
 /// Defines the identity of a tracked struct.
@@ -542,6 +559,9 @@ where
             #[cfg(feature = "persistence")]
             has_restored: std::sync::atomic::AtomicBool::new(false),
             memo_table_types: Arc::new(MemoTableTypes::default()),
+            cloner: Default::default(),
+            kept: Default::default(),
+            keeping: Default::default(),
         }
     }
 
@@ -820,6 +840,22 @@ where
             }
         }
 
+        // What the struct held before the first write of a recorded layer, to be put back as it was.
+        if self.keeping.load(std::sync::atomic::Ordering::Acquire)
+            && let Some(cloner) = self.cloner.get()
+        {
+            self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(id).or_insert_with(|| {
+                // SAFETY: The write lock is held: nothing else reads or writes the fields.
+                let (fields, revisions, durability) = unsafe { (cloner(&(*data_raw).fields), &(*data_raw).revisions, (*data_raw).durability) };
+                KeptFields {
+                    generation: id.generation(),
+                    fields,
+                    revisions: (0..C::TRACKED_FIELD_INDICES.len()).map(|index| revisions[index].load()).collect(),
+                    durability,
+                }
+            });
+        }
+
         // SAFETY: We have claimed mutable access by swapping `None` into
         // `updated_at`, so the retained fields are exclusively borrowed.
         // `Configuration` guarantees that restoring the database lifetime is valid.
@@ -885,6 +921,32 @@ where
         );
 
         Ok(id)
+    }
+
+    /// Exchange what each struct holds with what `entries` holds of it, which is then what the struct held: the same whichever way it goes.
+    fn exchange(&self, zalsa: &mut Zalsa, entries: &mut Vec<(Id, KeptFields<C>)>) {
+        for (id, kept) in entries.iter_mut() {
+            let data = Self::data_raw(zalsa.table(), *id);
+            // SAFETY: `&mut Zalsa` is exclusive access to the storage: no query runs and nothing borrows a field.
+            unsafe {
+                if (*data).generation.load(std::sync::atomic::Ordering::Acquire) != kept.generation {
+                    // The slot is another struct's since: what was held is not its.
+                    continue;
+                }
+                std::mem::swap(&mut (*data).fields, &mut kept.fields);
+                let revisions = &(*data).revisions;
+                for (index, held) in kept.revisions.iter_mut().enumerate() {
+                    let now = revisions[index].load();
+                    revisions[index].store(*held);
+                    *held = now;
+                }
+                std::mem::swap(&mut (*data).durability, &mut kept.durability);
+                (*data).changed.store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+        if !entries.is_empty() {
+            self.touched.touch();
+        }
     }
 
     /// Fetch the data for a given id created by this ingredient from the table,
@@ -1195,6 +1257,31 @@ where
 
     fn ingredient_index(&self) -> IngredientIndex {
         self.ingredient_index
+    }
+
+    fn keep_fields_with(&self, cloner: Box<dyn std::any::Any>) -> bool {
+        cloner.downcast::<fn(&C::Fields<'static>) -> C::Fields<'static>>().is_ok_and(|cloner| self.cloner.set(*cloner).is_ok() || self.cloner.get().is_some())
+    }
+
+    fn keeps_fields(&self) -> bool {
+        self.cloner.get().is_some()
+    }
+
+    fn record_kept_fields(&self) {
+        self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        self.keeping.store(self.cloner.get().is_some(), std::sync::atomic::Ordering::Release);
+    }
+
+    fn take_kept_fields(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        self.keeping.store(false, std::sync::atomic::Ordering::Release);
+        let kept: Vec<(Id, KeptFields<C>)> = std::mem::take(&mut *self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner)).into_iter().collect();
+        if kept.is_empty() { None } else { Some(Box::new(kept)) }
+    }
+
+    fn exchange_kept_fields(&self, zalsa: &mut Zalsa, entries: &mut Box<dyn std::any::Any + Send>) {
+        if let Some(entries) = entries.downcast_mut::<Vec<(Id, KeptFields<C>)>>() {
+            self.exchange(zalsa, entries);
+        }
     }
 
     fn struct_fields_changed_after(&self, zalsa: &Zalsa, id: Id, revision: Revision) -> bool {

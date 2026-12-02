@@ -56,7 +56,7 @@ mod path_resolution;
 pub mod proc_macro;
 mod previous;
 pub use previous::{
-    FlippedMap, OrdinaryModules, begin_flip_pass, capture_flipped_map, capture_flipped_maps, export_flipped_maps, import_flipped_maps, install_flipped_map, install_flipped_maps,
+    FlippedMap, OrdinaryModules, begin_flip_pass, capture_flipped_map, capture_flipped_maps, end_flip_pass, export_flipped_maps, import_flipped_maps, install_flipped_map, install_flipped_maps,
     ordinary_modules,
 };
 pub mod shared;
@@ -1357,6 +1357,16 @@ pub(crate) fn crate_record(db: &dyn SourceDatabase, crate_id: Crate) -> Arc<prev
     // The map the record is of: what is read here is made again when the map is.
     let _ = crate_local_def_map(db, crate_id);
     Arc::new(previous::record_of_last_map(db, crate_id))
+}
+
+/// Have the layers that flips are recorded in put back the fields of the module cells as they put back memos: what a flip writes in a cell is the flip's, and the cell is left with
+/// the values, and the dates, it had before.
+#[tracing::instrument(level = "debug", skip(db))]
+pub fn keep_cells_over_layers(db: &mut dyn salsa::Database) {
+    let kept = <dyn salsa::Database>::keep_fields_over_layers::<ModuleCellLt<'static>, (ModuleIdLt<'static>, ModuleOrigin, LazyModuleData)>(db);
+    if !kept {
+        tracing::error!(target: "cordial::def_map", "the fields of a module cell are not the ones said: a flip writes them back by running the query that made them");
+    }
 }
 
 /// Make the record of the map of each crate of the workspace, so that the state that is saved holds it.

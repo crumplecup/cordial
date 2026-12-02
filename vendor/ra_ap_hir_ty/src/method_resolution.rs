@@ -875,6 +875,15 @@ struct TraitImplsCellLt<'db> {
     impls: Arc<TraitImpls<'db>>,
 }
 
+/// Have the layers that flips are recorded in put back the fields of the cells of the trait impls as they put back memos.
+#[tracing::instrument(level = "debug", skip(db))]
+pub fn keep_impl_cells_over_layers(db: &mut dyn salsa::Database) {
+    let kept = <dyn salsa::Database>::keep_fields_over_layers::<TraitImplsCellLt<'static>, (Crate, Arc<TraitImpls<'static>>)>(db);
+    if !kept {
+        tracing::error!(target: "cordial::keyed", "the fields of a cell of trait impls are not the ones said: a flip writes them back by running the query that made them");
+    }
+}
+
 #[salsa::tracked(returns(copy), persist)]
 fn trait_impls_cell(db: &dyn HirDatabase, krate: Crate) -> TraitImplsCellLt<'_> {
     let impls = Arc::clone(trait_impls_for_crate(db, krate));

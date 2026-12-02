@@ -378,6 +378,16 @@ mod persistence {
     use serde::ser::SerializeMap;
 
     impl dyn Database {
+        /// Have a layer put back the fields of the tracked struct `S`, whose fields are of the types of `F` in order, as it puts back memos: what a recorded layer writes
+        /// in them is kept in the layer, and what they held before, with when each was last written, is put back. A struct whose fields a layer does not put back is
+        /// written back by running again the query that made it, which dates a field with a value it may never have changed from. Returns whether `F` is the fields of
+        /// `S`.
+        pub fn keep_fields_over_layers<S: crate::salsa_struct::SalsaStructInDb, F: Clone + 'static>(&mut self) -> bool {
+            let zalsa = self.zalsa_mut();
+            let indices: Vec<_> = S::lookup_ingredient_index(zalsa).iter().collect();
+            indices.into_iter().all(|index| zalsa.lookup_ingredient(index).keep_fields_with(Box::new(<F as Clone>::clone as fn(&F) -> F)))
+        }
+
         /// Verify every persisted memo at the current revision, running again the queries whose
         /// dependencies changed. Call it before [`Self::as_serialize`]: a memo is saved with the
         /// dependencies of the queries it reads as they are now, and so must be valid as of now.

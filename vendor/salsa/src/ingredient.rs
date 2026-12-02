@@ -71,6 +71,32 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         flattener: &mut crate::flatten::EdgeFlattener,
     );
 
+    /// Say how the fields of the struct are copied, so that a layer puts them back: for the ingredient of a tracked struct whose fields are of the type the function copies.
+    #[doc(hidden)]
+    fn keep_fields_with(&self, _cloner: Box<dyn std::any::Any>) -> bool {
+        false
+    }
+
+    /// Whether a layer puts back the fields of the struct.
+    #[doc(hidden)]
+    fn keeps_fields(&self) -> bool {
+        false
+    }
+
+    /// A layer begins: keep what each struct holds before it is first written.
+    #[doc(hidden)]
+    fn record_kept_fields(&self) {}
+
+    /// What was kept since the layer began, which stops being kept.
+    #[doc(hidden)]
+    fn take_kept_fields(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        None
+    }
+
+    /// Exchange what the structs hold with what was kept of them.
+    #[doc(hidden)]
+    fn exchange_kept_fields(&self, _zalsa: &mut Zalsa, _entries: &mut Box<dyn std::any::Any + Send>) {}
+
     /// Whether a tracked field of the struct changed after `revision`: for the ingredient of a tracked struct, and nothing else.
     #[doc(hidden)]
     fn struct_fields_changed_after(&self, _zalsa: &Zalsa, _id: Id, _revision: Revision) -> bool {

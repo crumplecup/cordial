@@ -497,6 +497,8 @@ impl MacroCallId {
         db: &dyn SourceDatabase,
     ) -> ExpandResult<(Parse<SyntaxNode>, ExpansionSpanMap)> {
         let _p = tracing::info_span!("parse_macro_expansion").entered();
+        // Which queries asked: the parse is not saved, so whatever asks in a restored run makes it again.
+        tracing::debug!(target: "cordial::expansion", call = ?self, queries = %salsa::Backtrace::capture().map(|stack| stack.to_string()).unwrap_or_default(), "an expansion is parsed");
         let loc = self.loc(db);
         let expand_to = loc.expand_to();
         let mbe::ValueResult { value: (tt, matched_arm), err } = self.macro_expand(db, loc);
