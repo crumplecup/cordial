@@ -39,6 +39,12 @@ pub fn install_panic_event() {
                 .or_else(|| info.payload().downcast_ref::<&str>().copied())
                 .unwrap_or("(a panic with no message)");
             let location = info.location().map_or_else(String::new, ToString::to_string);
+            // The first few say the call stack too, which the queries do not when the panic is not in one (a thread that verifies the state before it is saved): every one of them
+            // is the same one over again, and a stack is long.
+            static SAID_FROM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            if SAID_FROM.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 2 {
+                tracing::error!(target: "cordial::panic", %location, from = %std::backtrace::Backtrace::force_capture(), "where a panic was");
+            }
             tracing::error!(
                 target: "cordial::panic",
                 thread = std::thread::current().name().unwrap_or("(unnamed)"),
