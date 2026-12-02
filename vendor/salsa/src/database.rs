@@ -116,14 +116,6 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
         }
     }
 
-    /// Mark verified now the memos that were verified in `from` (see `Zalsa::revalidate_memos_verified_in`). Gives back how many.
-    ///
-    /// **WARNING:** Cancels other database handles if any exist, like a write.
-    #[doc(hidden)]
-    fn revalidate_memos_verified_in(&mut self, from: crate::Revision) -> u64 {
-        self.zalsa_mut().revalidate_memos_verified_in(from)
-    }
-
     /// Swap a layer's memos with the ones in their slots.
     ///
     /// **WARNING:** Cancels other database handles if any exist, like a write.

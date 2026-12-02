@@ -751,22 +751,6 @@ impl Zalsa {
         layer
     }
 
-    /// Mark verified now every memo that was verified in `from`: the revision the ordinary state was last verified in, when the flips are all done and the ordinary state is back. What
-    /// a flip wrote and wrote back (a field, a key) is dated after those memos were verified though its value is what it was; they are what they were, and run again to find it.
-    /// The memos that were made out of date on purpose are not among them, and neither is any that was not verified in `from`. Gives back how many.
-    #[doc(hidden)]
-    pub fn revalidate_memos_verified_in(&mut self, from: Revision) -> u64 {
-        let to = self.current_revision();
-        let mut revalidated = 0;
-        for ingredient in self.ingredients() {
-            if let Some(function) = ingredient.as_function() {
-                // SAFETY: `&mut self` is exclusive access to the storage.
-                revalidated += unsafe { function.revalidate_memos(self, from, to) };
-            }
-        }
-        revalidated
-    }
-
     /// Put each entry in its slot (`None`: empty the slot) and give back what was there, in the same form: the same swap whichever way it goes.
     fn swap_entries(
         &mut self,
@@ -1264,7 +1248,7 @@ pub struct MemoLayer {
 
 impl std::fmt::Debug for MemoLayer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("MemoLayer").field("memos", &self.len()).finish()
+        formatter.debug_struct("MemoLayer").field("memos", &self.len()).field("made_out_of_date", &self.stale.iter().map(|(_, ids)| ids.len()).sum::<usize>()).finish()
     }
 }
 

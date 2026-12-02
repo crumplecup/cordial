@@ -239,7 +239,7 @@ impl SourceDatabase {
     /// saved state and not forgotten: its ids are never deleted, its queries that are saved are guarded against a module the map does not have, what the tool saved of it is
     /// saved with it, and what the next run's flip in would make again is then verified and not made. It is counted here, for the save after the flips to say whether it pays.
     #[instrument(level = "debug", skip(self, ordinary))]
-    pub(super) fn say_what_only_the_flip_declares(&mut self, ordinary: &Ordinary) {
+    pub(super) fn say_what_only_the_flip_declares(&mut self, ordinary: &Ordinary, context: &SemanticContextKey) {
         let _declared = crate::Segment::begin("declared_keys");
         let (mut now, mut before_total, mut kept) = (0u64, 0u64, 0u64);
         for (krate, before) in &ordinary.declared {
@@ -248,6 +248,8 @@ impl SourceDatabase {
             before_total += before.len() as u64;
             kept += declared.iter().filter(|key| !before.contains(*key)).count() as u64;
         }
+        let was = self.kept_by_context.insert(context.to_string(), kept).unwrap_or(0);
+        self.kept_from_the_flips += kept.saturating_sub(was);
         tracing::info!(
             target: "cordial::eviction",
             declared_flipped = now,
@@ -291,7 +293,7 @@ impl SourceDatabase {
             tracing::info!(target: "cordial::eviction", %context, maps_kept = kept as u64, "the maps a flip made are kept for the next process");
         }
         if let Some(run) = run {
-            self.say_what_only_the_flip_declares(&run.ordinary);
+            self.say_what_only_the_flip_declares(&run.ordinary, context);
         }
         {
             let _finish = crate::Segment::begin("finish_context");
@@ -404,10 +406,6 @@ impl SourceDatabase {
         let started = std::time::Instant::now();
         let before = self.revision();
         let layer = salsa::Database::end_memo_layer(&mut self.db);
-        // What the flips wrote and wrote back (a field of a cell, a key of the impls) is dated after the ordinary state was verified, though its value is what it was: the memos
-        // verified then are what they were.
-        let revalidated = salsa::Database::revalidate_memos_verified_in(&mut self.db, revision);
-        tracing::info!(target: "cordial::eviction", revalidated, since = ?revision, "the memos the ordinary state was verified in are valid as they were");
         let held = layer.len();
         *self.flip_layer.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(layer);
         tracing::info!(

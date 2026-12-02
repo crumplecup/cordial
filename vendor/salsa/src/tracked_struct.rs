@@ -128,6 +128,14 @@ pub fn update_field<T>(
     true
 }
 
+/// How many times in this process the fields of a tracked struct that is gone were read.
+static DEAD_READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many times in this process the fields of a tracked struct that is gone were read: what the diagnostic says, as a number a test can hold to zero.
+pub fn dead_reads() -> u64 {
+    DEAD_READS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct JarImpl<C>
 where
     C: Configuration,
@@ -1042,6 +1050,7 @@ where
     fn say_if_gone(&self, zalsa: &Zalsa, id: Id) {
         let state = <Self as Ingredient>::existence(self, zalsa, id);
         if state != crate::Existence::Exists {
+            DEAD_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             ::tracing::error!(
                 target: "salsa::dead_read",
                 struct_kind = C::DEBUG_NAME,

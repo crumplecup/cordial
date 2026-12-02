@@ -692,6 +692,7 @@ impl SourceDatabase {
             };
             for path in files.paths {
                 say_file(file_started, functions);
+            self.files_reached_by_the_flips.fetch_add(results.read + results.reused, std::sync::atomic::Ordering::Relaxed);
                 file_started = Some((path.as_ref(), functions));
                 // The context reads the files of the ordinary crates: the file is the ordinary build's.
                 let file = self.file_id(path)?;

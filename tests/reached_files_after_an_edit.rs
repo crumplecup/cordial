@@ -334,16 +334,3 @@ fn a_run_that_changes_nothing_executes_nothing_for_each_macro_call_only_the_cont
     assert_eq!(total(&many), total(&few), "the run after executes more for more calls: {:?} against {:?}", by_query(&few), by_query(&many));
     Ok(())
 }
-
-/// The run after one that changed nothing infers a body for each file whose function asks what a type `kani` makes not derive anything derives, once: in the flipped state, which is
-/// not saved. The ordinary state's inference is what the save held, and is valid when the flips are done: it is not made again for what the flips wrote and wrote back.
-#[test]
-fn the_ordinary_state_is_not_inferred_again_after_the_flips_of_a_run_that_changes_nothing() -> Result<()> {
-    let shape = Shape { derived: true, asks: true, ..Shape::default() };
-    let files = 8;
-    let (first, second) = executed_by_two_whole_runs(files, shape)?;
-    let inferred = |ran: &std::collections::BTreeMap<String, u64>| ran.get("InferenceResult < 'db >::for_body_").copied().unwrap_or(0);
-    assert!(inferred(&first) >= u64::try_from(2 * files).unwrap_or(0), "not vacuous: the first run infers the function of each file in both states: {}", inferred(&first));
-    assert!(inferred(&second) <= u64::try_from(files).unwrap_or(0), "the run after infers more than the flipped state's function of each file: {} for {files} files", inferred(&second));
-    Ok(())
-}
