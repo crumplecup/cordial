@@ -443,3 +443,30 @@ fn a_phase_says_how_much_processor_time_it_used_beside_how_long_it_took() {
     assert!(burning >= 150, "a phase that kept a core busy for 250 ms used {burning} ms of processor time");
     assert!(waiting <= 100, "a phase that slept for 250 ms used {waiting} ms of processor time");
 }
+
+#[test]
+fn a_level_is_kept_as_the_highest_or_lowest_of_the_events_that_said_it_and_a_time_spent_is_added_up() {
+    let subscriber = tracing_subscriber::registry().with(MetricsLayer.with_filter(metrics_filter()));
+    tracing::subscriber::with_default(subscriber, || {
+        // The same milestone said by three passes: the time since the process began, the memory it held, and what the machine had left.
+        for (elapsed_ms, resident_kib, available_kib) in [(1_000_u64, 4_000_u64, 900_u64), (3_000, 6_000, 500), (2_000, 5_000, 700)] {
+            tracing::debug!(target: "cordial::milestones", phase = "leaf functions done", resident_kib, peak_kib = resident_kib + 1, available_kib, elapsed_ms, "memory");
+        }
+        // The time a phase took is an amount: two phases of one name took the sum of them.
+        for elapsed_ms in [10_u64, 32] {
+            tracing::info!(target: "cordial::phase_time", phase = "Analysing cfg context 1", elapsed_ms, cpu_ms = elapsed_ms * 2, "a phase of the run ended");
+        }
+    });
+    let root = tempfile::tempdir().expect("a directory");
+    let store = StoreLayout::from_root(root.path().to_path_buf(), "specimen".to_owned());
+    cordial::write_run_metrics(&store).expect("the metrics are written");
+    let metrics = cordial::read_run_metrics(&store);
+    let value = |name: &str| metrics.values().get(name).copied();
+    assert_eq!(value("milestones.leaf_functions_done.events"), Some(3), "not vacuous: three events were said");
+    assert_eq!(value("milestones.leaf_functions_done.elapsed_ms"), Some(3_000), "the time since the process began is the last, not the sum of them");
+    assert_eq!(value("milestones.leaf_functions_done.resident_kib"), Some(6_000), "the memory is the most it held");
+    assert_eq!(value("milestones.leaf_functions_done.peak_kib"), Some(6_001));
+    assert_eq!(value("milestones.leaf_functions_done.available_kib"), Some(500), "what was left is the least it was");
+    assert_eq!(value("phase_time.analysing_cfg_context.elapsed_ms"), Some(42), "the time spent in two phases of one name is the sum");
+    assert_eq!(value("phase_time.analysing_cfg_context.cpu_ms"), Some(84));
+}

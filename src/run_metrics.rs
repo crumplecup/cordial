@@ -9,7 +9,8 @@
 //!
 //! A name is the event's target, then what it says it is about (the `ingredient`, `phase`, `step`,
 //! `part` or `what` field, if it has one), then the field. Numbers are summed, and the number of
-//! events is `events`. Text fields that are worth reading but cannot be added up (which kinds of
+//! events is `events`, except for the numbers that are a level and not an amount (see [`Combine`]): the time since the process began, the memory it holds,
+//! what the machine has left. Those are kept as the highest (the least, for what is left) of the events that said them. Text fields that are worth reading but cannot be added up (which kinds of
 //! query reached the most, why a fingerprint was volatile) are kept as notes, the last one seen.
 
 use std::collections::BTreeMap;
@@ -341,9 +342,10 @@ where
             return;
         };
         for (field, value) in fields.numbers {
-            add(&mut current, format!("{name}.{field}"), value);
+            let how = combine_for(name.split('.').next().unwrap_or_default(), field);
+            add(&mut current, format!("{name}.{field}"), value, how);
         }
-        add(&mut current, format!("{name}.events"), 1);
+        add(&mut current, format!("{name}.events"), 1, Combine::Sum);
         for (field, text) in fields.notes {
             if current.notes.len() < LIMIT || current.notes.contains_key(&format!("{name}.{field}"))
             {
@@ -397,12 +399,46 @@ where
     }
 }
 
-fn add(current: &mut RunMetrics, name: String, value: u64) {
+/// How the numbers of an event name are put together over the events that carried them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Combine {
+    /// An amount of something (queries, memos, microseconds spent): the sum of the events.
+    Sum,
+    /// A level that only rises (the time since the process began, the memory it holds): the highest of the events.
+    Highest,
+    /// A level that falls as it is used (what the machine has left): the lowest of the events.
+    Lowest,
+}
+
+/// How a field of an event with this name is combined. The time since the process began is a level in a milestone and a time spent in every other event (a phase
+/// that took so long), which adds up; memory is a level wherever it is said.
+fn combine_for(prefix: &str, field: &str) -> Combine {
+    match field {
+        "resident_kib" | "peak_kib" => Combine::Highest,
+        "available_kib" => Combine::Lowest,
+        "elapsed_ms" if prefix == "milestones" => Combine::Highest,
+        _ => Combine::Sum,
+    }
+}
+
+fn add(current: &mut RunMetrics, name: String, value: u64, how: Combine) {
     if current.values.len() >= LIMIT && !current.values.contains_key(&name) {
         return;
     }
-    let total = current.values.entry(name).or_default();
-    *total = total.saturating_add(value);
+    match how {
+        Combine::Sum => {
+            let total = current.values.entry(name).or_default();
+            *total = total.saturating_add(value);
+        }
+        Combine::Highest => {
+            let level = current.values.entry(name).or_default();
+            *level = (*level).max(value);
+        }
+        Combine::Lowest => {
+            let level = current.values.entry(name).or_insert(value);
+            *level = (*level).min(value);
+        }
+    }
 }
 
 /// Write what the run has said, with what the process knows of itself, to the store.
