@@ -379,7 +379,6 @@ fn a_run_of_a_context_says_what_each_region_cost_and_each_stage_wrote_started_wa
         "projection/save",
         "projection/finish_flips",
         "projection/finish_flips/restore",
-        "projection/finish_flips/forget_flipped",
         "projection/finish_flips/swap_back",
         "projection/finish_flips/settle_flipped",
         "projection/finish_flips/settle_flipped/settle",

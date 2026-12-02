@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ra_ap_hir::{AssocItem, Crate, Function, ModuleDef, attach_db};
+use ra_ap_hir::{AssocItem, Crate, ModuleDef, attach_db};
 use ra_ap_ide_db::RootDatabase;
 use ra_ap_ide_db::base_db::Crate as InputCrate;
 use ra_ap_vfs::FileId;
@@ -158,43 +158,6 @@ impl SourceDatabase {
         if reached.is_empty() { analysed } else { reached }
     }
 
-}
-
-/// Every function a crate declares: free functions, trait methods and the
-/// methods of each impl.
-#[instrument(level = "debug", skip(db))]
-#[hotpath::measure]
-pub(in crate::loader::database) fn functions_of(db: &RootDatabase, krate: Crate) -> Vec<Function> {
-    let mut functions = Vec::new();
-    for module in krate.modules(db) {
-        for declaration in module.declarations(db) {
-            match declaration {
-                ModuleDef::Function(function) => functions.push(function),
-                ModuleDef::Trait(declared) => functions.extend(
-                    declared
-                        .items(db)
-                        .into_iter()
-                        .filter_map(|item| match item {
-                            AssocItem::Function(function) => Some(function),
-                            _ => None,
-                        }),
-                ),
-                _ => {}
-            }
-        }
-        for implementation in module.impl_defs(db) {
-            functions.extend(
-                implementation
-                    .items(db)
-                    .into_iter()
-                    .filter_map(|item| match item {
-                        AssocItem::Function(function) => Some(function),
-                        _ => None,
-                    }),
-            );
-        }
-    }
-    functions
 }
 
 /// Every declaration a crate makes that facts can name: its functions, types,

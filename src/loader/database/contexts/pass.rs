@@ -404,7 +404,7 @@ impl SourceDatabase {
             // Ask for eviction only once those consumers have finished.
             let stage = std::time::Instant::now();
             let end = crate::Segment::begin("end");
-            self.end_context("cfg context", cfgs, run.as_mut());
+            self.end_context("cfg context", &context, cfgs, run.as_mut());
             if crate::memory_limit::pressured() {
                 graph.drop_decoded_attrs();
             }

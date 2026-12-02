@@ -3825,3 +3825,65 @@ fn what_only_the_flip_makes_in_a_module_only_the_flip_declares_is_kept_or_forgot
     assert!(forgotten >= first / 2, "not vacuous: {first} the first time, {forgotten} after");
     assert!(kept <= forgotten, "{kept} executed when kept, against {forgotten} when forgotten");
 }
+
+/// Whether the flipped map that an earlier process made is installed before the flip in of a process that took up the state.
+#[derive(Clone, Copy, Debug)]
+enum FlippedMapInstalled {
+    Not,
+    Installed,
+}
+
+/// What the flip in executes, by query, in a process that took up the state a flip was made in, with the flip's map installed or not.
+fn executed_flipping_in_after_a_restore(calls: usize, installed: FlippedMapInstalled) -> std::collections::BTreeMap<String, u64> {
+    use salsa::Setter as _;
+    cordial::init_tracing();
+    // The macro is the dependency's, exported and called by its path: a module that defines a macro, and the modules that inherit its textual scope, are made again whatever
+    // the map before says.
+    // The calls are in a module of the crate: the items of the root are collected whatever the map before says, and a module is taken as it was.
+    let main: String = format!("pub mod made {{\n{}}}\n", (0..calls).map(|call| format!("    #[cfg(flag)]\n    unused::make!(Made{call});\n")).collect::<String>());
+    let dependency = "#[macro_export]\nmacro_rules! make { ($n:ident) => { pub struct $n; impl $n { pub fn get(&self) -> u32 { 1 } } }; }\n";
+    let mut fixture = Fixture::build_with_dependency(&main, 0, dependency);
+    fixture.add_dependency();
+    let krate = fixture.krate;
+    let ordinary_cfg = krate.cfg_options(&fixture.db).clone();
+    let mut flipped = ordinary_cfg.clone();
+    flipped.insert_atom(Symbol::intern("flag"));
+    let _ = crate_def_map(&fixture.db, krate);
+    let ordinary = ra_ap_hir_def::nameres::ordinary_modules(&fixture.db, krate);
+    <dyn Database>::record_memo_layer(&mut fixture.db);
+    krate.set_cfg_options(&mut fixture.db).to(flipped.clone());
+    let _ = crate_def_map(&fixture.db, krate);
+    // The flip's map, as the next process is told it: through the bytes a state keeps.
+    let made = ra_ap_hir_def::nameres::capture_flipped_map(&fixture.db, krate, &ordinary).expect("the flip made a map");
+    let told = rmp_serde::to_vec(&made).unwrap();
+    krate.set_cfg_options(&mut fixture.db).to(ordinary_cfg);
+    let _layer = <dyn Database>::end_memo_layer(&mut fixture.db);
+    let _ = crate_def_map(&fixture.db, krate);
+    fixture.restore_as_a_session_does();
+
+    if let FlippedMapInstalled::Installed = installed {
+        let map: ra_ap_hir_def::nameres::FlippedMap = rmp_serde::from_slice(&told).unwrap();
+        let ordinary = ra_ap_hir_def::nameres::ordinary_modules(&fixture.db, krate);
+        assert!(ra_ap_hir_def::nameres::install_flipped_map(&fixture.db, &map, &ordinary), "the flipped map can be installed over the ordinary one");
+    }
+    let before = cordial::LiveStatus::global().run_counts();
+    krate.set_cfg_options(&mut fixture.db).to(flipped);
+    // The map the flip makes, and the impls it declares: what makes a map is read, and not what is made of what it declares.
+    let impls: usize = crate_def_map(&fixture.db, krate).modules(&fixture.db).map(|(_, module)| module.scope.impls().count()).sum();
+    assert_eq!(impls, calls, "the flipped map declares the impl each call makes");
+    cordial::LiveStatus::global().ran_since(&before, usize::MAX).into_iter().collect()
+}
+
+/// A process that took up the state, and is told the map a flip made in the process before it, makes the flip without making again what the flip's macro calls expand to.
+#[test]
+fn a_flip_in_after_a_restore_does_not_expand_again_what_the_flip_made_when_its_map_is_installed() {
+    let _fixture = FIXTURE.lock().unwrap();
+    let without = executed_flipping_in_after_a_restore(12, FlippedMapInstalled::Not);
+    let with = executed_flipping_in_after_a_restore(12, FlippedMapInstalled::Installed);
+    let of = |ran: &std::collections::BTreeMap<String, u64>, query: &str| ran.get(query).copied().unwrap_or(0);
+    // What a macro call makes is parsed, given ast ids and lowered to an item tree once for each call; the file that holds the calls is one file.
+    for (query, allowed) in [("MacroCallId::parse_macro_expansion_", 0), ("HirFileId::ast_id_map_", 1), ("file_item_tree_query", 1)] {
+        assert!(of(&without, query) >= 12, "not vacuous: without the map the flip in makes {query} for each call: {without:?}");
+        assert!(of(&with, query) <= allowed, "with the map installed the flip in makes {query} again for the calls: {with:?}");
+    }
+}

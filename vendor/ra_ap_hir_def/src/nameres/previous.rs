@@ -218,11 +218,18 @@ type Seeds = Option<FxHashMap<Crate, Seed>>;
 
 /// The maps each crate of a database made last.
 #[derive(Default)]
-pub(crate) struct Previous(Mutex<FxHashMap<Crate, std::sync::Arc<Built>>>, Mutex<Seeds>);
+pub(crate) struct Previous(Mutex<FxHashMap<Crate, std::sync::Arc<Built>>>, Mutex<Seeds>, Mutex<FxHashMap<Crate, std::sync::Arc<Built>>>, Mutex<Flips>);
+
+/// What a pass of flips knows: the ordinary modules of each crate before it, and the flipped maps of each context (made in this process or taken from the state).
+#[derive(Default)]
+pub(crate) struct Flips {
+    ordinary: FxHashMap<Crate, OrdinaryModules>,
+    maps: std::collections::BTreeMap<String, Vec<FlippedMap>>,
+}
 
 /// What a map was made from, saved with it so that a process that takes up the state has what the process that made it had: which files' trees it was made from, what its modules
 /// read and did not find, which modules of other crates they read, and what it said of each module. A stamp here is a hash, since an address means nothing to another process.
-#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Record {
     pub(crate) root: ModuleId,
     /// The files whose item trees the map was made from, and what each held.
@@ -422,15 +429,15 @@ pub(crate) fn recall(db: &dyn SourceDatabase, krate: Crate) -> Option<std::sync:
     let seed = seeds.as_mut()?.get_mut(&krate)?;
     if seed.built.is_none() {
         let record = Arc::clone(seed.record.as_ref()?);
-        seed.built = Some(std::sync::Arc::new(Built::from_record(db, &record, &seed.modules)));
+        let modules = seed.modules.iter().map(|(module, data)| (*module, Arc::clone(data.arc()))).collect();
+        seed.built = Some(std::sync::Arc::new(Built::from_record(db, &record, modules)));
     }
     seed.built.clone()
 }
 
 impl Built {
     /// The map a saved state held, as what it was made of: the modules the cells hold, and what its record says.
-    fn from_record(db: &dyn SourceDatabase, record: &Record, cells: &FxHashMap<ModuleId, crate::nameres::LazyModuleData>) -> Self {
-        let modules: FxHashMap<ModuleId, Arc<ModuleData>> = cells.iter().map(|(module, data)| (*module, Arc::clone(data.arc()))).collect();
+    fn from_record(db: &dyn SourceDatabase, record: &Record, modules: FxHashMap<ModuleId, Arc<ModuleData>>) -> Self {
         let mut paths = FxHashMap::default();
         for &id in modules.keys() {
             let mut names = Vec::new();
@@ -604,4 +611,127 @@ impl Built {
         }
         changed
     }
+}
+
+/// What a flipped crate's map was, saved so that the next process can make the same flip from it: the record of what it was made from, the ids of its modules, and the data of
+/// those that are not the ordinary map's (the others are taken from the ordinary map when it is installed).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct FlippedMap {
+    krate: Crate,
+    record: Record,
+    present: Vec<ModuleId>,
+    changed: Vec<(ModuleId, ModuleData)>,
+}
+
+impl FlippedMap {
+    /// The crate whose map it is.
+    #[must_use]
+    pub fn krate(&self) -> Crate {
+        self.krate
+    }
+
+    /// How many modules differ from the ordinary map's, and how many the map has.
+    #[must_use]
+    pub fn sizes(&self) -> (usize, usize) {
+        (self.changed.len(), self.present.len())
+    }
+}
+
+/// The modules a crate's map had before its flips, as they are held: what a flipped map is compared with when it is saved, and made of when it is installed.
+#[derive(Debug, Clone, Default)]
+pub struct OrdinaryModules(FxHashMap<ModuleId, Arc<ModuleData>>);
+
+/// The modules of `krate`'s map as it was last made in this process (or as the state it was restored from held them): the ordinary map, when asked before the flips.
+pub fn ordinary_modules(db: &dyn SourceDatabase, krate: Crate) -> OrdinaryModules {
+    OrdinaryModules(recall(db, krate).map(|built| built.modules.clone()).unwrap_or_default())
+}
+
+/// The map `krate` made last, as the flip that made it, for the next process to make the same flip from. Asked when the flip's map is the last the crate made.
+pub fn capture_flipped_map(db: &dyn SourceDatabase, krate: Crate, ordinary: &OrdinaryModules) -> Option<FlippedMap> {
+    let built = recall(db, krate)?;
+    let mut present: Vec<ModuleId> = built.modules.keys().copied().collect();
+    present.sort();
+    let changed = built
+        .modules
+        .iter()
+        .filter(|(module, data)| ordinary.0.get(*module).is_none_or(|was| !Arc::ptr_eq(was, data) && **was != ***data))
+        .map(|(module, data)| (*module, ModuleData::clone(data)))
+        .collect();
+    Some(FlippedMap { krate, record: built.record(db, krate), present, changed })
+}
+
+/// Say that the map of the flipped crate is `map` until the crate makes its next: the modules that nothing it was made of has changed are taken from it and not made again.
+/// What the keys say changed is still said against the map the database holds the memos of, which is the ordinary one. Returns whether it could be installed.
+pub fn install_flipped_map(db: &dyn SourceDatabase, map: &FlippedMap, ordinary: &OrdinaryModules) -> bool {
+    let changed: FxHashMap<ModuleId, &ModuleData> = map.changed.iter().map(|(module, data)| (*module, data)).collect();
+    let mut modules = FxHashMap::default();
+    for &module in &map.present {
+        let data = match changed.get(&module) {
+            Some(data) => Arc::new(ModuleData::clone(data)),
+            None => match ordinary.0.get(&module) {
+                Some(data) => Arc::clone(data),
+                None => return false,
+            },
+        };
+        modules.insert(module, data);
+    }
+    let built = std::sync::Arc::new(Built::from_record(db, &map.record, modules));
+    let kept = salsa::plumbing::extension::<Previous, _>(db);
+    kept.2.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(map.krate, built);
+    true
+}
+
+/// The map installed for `krate`, once: the next map of the crate takes from it.
+pub(crate) fn take_reuse_source(db: &dyn SourceDatabase, krate: Crate) -> Option<std::sync::Arc<Built>> {
+    let kept = salsa::plumbing::extension::<Previous, _>(db);
+    kept.2.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&krate)
+}
+
+/// A pass of flips begins: the modules each of `crates` has now are the ordinary build's, which the flipped maps are compared with and made of.
+pub fn begin_flip_pass(db: &dyn SourceDatabase, crates: &[Crate]) {
+    let ordinary: FxHashMap<Crate, OrdinaryModules> = crates.iter().map(|krate| (*krate, ordinary_modules(db, *krate))).collect();
+    let kept = salsa::plumbing::extension::<Previous, _>(db);
+    kept.3.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).ordinary = ordinary;
+}
+
+/// A context's flip is made: the map each of `crates` made is kept as the context's, for the next process to make the same flip from. Returns how many were kept.
+pub fn capture_flipped_maps(db: &dyn SourceDatabase, context: &str, crates: &[Crate]) -> usize {
+    let kept = salsa::plumbing::extension::<Previous, _>(db);
+    let ordinary = std::mem::take(&mut kept.3.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).ordinary);
+    let maps: Vec<FlippedMap> = crates
+        .iter()
+        .filter_map(|krate| capture_flipped_map(db, *krate, ordinary.get(krate)?))
+        // A crate whose map the flip did not change has nothing to be kept: the ordinary build's is what it flips from.
+        .filter(|map| !map.changed.is_empty() || map.present.len() != ordinary.get(&map.krate).map_or(0, |was| was.0.len()))
+        .collect();
+    let count = maps.len();
+    let mut flips = kept.3.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    flips.ordinary = ordinary;
+    if count > 0 {
+        flips.maps.insert(context.to_owned(), maps);
+    }
+    count
+}
+
+/// A context's flip is about to be made: the maps an earlier process made of it are the maps its crates make it from. Returns how many were installed, and how many were kept.
+pub fn install_flipped_maps(db: &dyn SourceDatabase, context: &str) -> (usize, usize) {
+    let kept = salsa::plumbing::extension::<Previous, _>(db);
+    let (maps, ordinary) = {
+        let flips = kept.3.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        (flips.maps.get(context).cloned().unwrap_or_default(), flips.ordinary.clone())
+    };
+    let installed = maps.iter().filter(|map| ordinary.get(&map.krate).is_some_and(|ordinary| install_flipped_map(db, map, ordinary))).count();
+    (installed, maps.len())
+}
+
+/// Every context's flipped maps, for a state to keep.
+pub fn export_flipped_maps(db: &dyn SourceDatabase) -> std::collections::BTreeMap<String, Vec<FlippedMap>> {
+    let kept = salsa::plumbing::extension::<Previous, _>(db);
+    kept.3.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).maps.clone()
+}
+
+/// Take up the flipped maps a state kept.
+pub fn import_flipped_maps(db: &dyn SourceDatabase, maps: std::collections::BTreeMap<String, Vec<FlippedMap>>) {
+    let kept = salsa::plumbing::extension::<Previous, _>(db);
+    kept.3.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).maps = maps;
 }

@@ -2076,7 +2076,8 @@ impl FromPrevious {
     /// What a crate takes from the map it made last, when it made one: the modules whose files' item trees are
     /// the ones the map was made from, and that nothing affected reaches (see `shared`).
     fn previous(db: &dyn SourceDatabase, krate: Crate) -> Option<Self> {
-        let built = super::previous::recall(db, krate)?;
+        // The map a flip is made from when one was installed (the same flip, made in an earlier process), and else the map the crate made last.
+        let built = super::previous::take_reuse_source(db, krate).or_else(|| super::previous::recall(db, krate))?;
         // What was read of other crates for no module in particular is not known to be what it was.
         if built.unattributed_changed(db) {
             return None;

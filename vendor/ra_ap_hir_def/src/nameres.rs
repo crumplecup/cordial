@@ -55,6 +55,10 @@ mod mod_resolution;
 mod path_resolution;
 pub mod proc_macro;
 mod previous;
+pub use previous::{
+    FlippedMap, OrdinaryModules, begin_flip_pass, capture_flipped_map, capture_flipped_maps, export_flipped_maps, import_flipped_maps, install_flipped_map, install_flipped_maps,
+    ordinary_modules,
+};
 pub mod shared;
 pub mod stable;
 

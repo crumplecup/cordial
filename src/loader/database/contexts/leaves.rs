@@ -143,7 +143,7 @@ impl SourceDatabase {
             );
             merge(leaves, found);
             if outcome.is_err() {
-                self.end_context("failed leaf context", cfgs, run.as_mut());
+                self.end_context("failed leaf context", &context, cfgs, run.as_mut());
                 break;
             }
             for next in asked(
@@ -161,7 +161,7 @@ impl SourceDatabase {
             }
             // Planning and persistence preparation finish before eviction.
             let end = crate::Segment::begin("end");
-            self.end_context("leaf context", cfgs, run.as_mut());
+            self.end_context("leaf context", &context, cfgs, run.as_mut());
             drop(end);
             // What a process that takes up the run needs to go on from here is kept, and the
             // process ends here if it is the kind that does.

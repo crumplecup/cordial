@@ -31,6 +31,8 @@ const FILES: &str = "files";
 const CRATES: &str = "crates";
 const PATHS: &str = "paths";
 const EXPANSIONS: &str = "expansions";
+/// The maps the flips of each context made, which a process that takes up the state makes the same flips from (see `ra_ap_hir_def::nameres::FlippedMap`).
+const FLIPPED_MAPS: &str = "flipped-maps";
 
 /// How much of the encoded state is held before it is written to the file.
 const WRITE_BUFFER_BYTES: usize = 1 << 20;
@@ -224,6 +226,8 @@ impl SavedState {
         // What the proc macro calls of this run expanded to, for the next run to take instead of asking the server again.
         let expansions = rmp_serde::to_vec(&ra_ap_hir_expand::export_proc_macro_expansions(database))
             .map_err(|error| self.encoding(&error))?;
+        // What the flips of each context made of the maps, for the next process to make them from.
+        let flipped = rmp_serde::to_vec(&ra_ap_hir_def::nameres::export_flipped_maps(&*database)).map_err(|error| self.encoding(&error))?;
         super::cold_texts::attach_library_sources(database, vfs);
         let database: &mut dyn salsa::Database = database;
         crate::host::event("analysis state: encoding the memos".to_owned());
@@ -401,6 +405,7 @@ impl SavedState {
         std::fs::write(writing.join(CRATES), &crates)?;
         std::fs::write(writing.join(PATHS), &paths)?;
         std::fs::write(writing.join(EXPANSIONS), &expansions)?;
+        std::fs::write(writing.join(FLIPPED_MAPS), &flipped)?;
         std::fs::write(
             writing.join(KEY),
             self.engine
@@ -419,7 +424,7 @@ impl SavedState {
                 canonical: all_canonical,
             });
         }
-        Ok(salsa_len + files.len() + crates.len() + paths.len() + expansions.len())
+        Ok(salsa_len + files.len() + crates.len() + paths.len() + expansions.len() + flipped.len())
     }
 
     /// The saved database, or why there is none to use.
@@ -484,6 +489,8 @@ impl SavedState {
             self.read_part(PATHS)?,
             self.read_part(EXPANSIONS)?,
         );
+        // A state of an earlier build has none; one that cannot be read is no reason not to use the state.
+        let flipped = self.read_part(FLIPPED_MAPS).ok();
         // Salsa asserts on state it does not expect; whatever happens in there, the run
         // goes on without it.
         catch_unwind(AssertUnwindSafe(|| {
@@ -507,6 +514,9 @@ impl SavedState {
                 "the proc macro expansions of the last run are taken up"
             );
             ra_ap_hir_expand::import_proc_macro_expansions(&database, expansions);
+            if let Some(maps) = flipped.as_deref().and_then(|bytes| rmp_serde::from_slice(bytes).ok()) {
+                ra_ap_hir_def::nameres::import_flipped_maps(&database, maps);
+            }
             ra_ap_hir_ty::query_ownership::register(&mut database);
             super::scan_queries::register_query_ownership(&mut database);
             salsa::activate_owner_roots(&mut database, &[]);

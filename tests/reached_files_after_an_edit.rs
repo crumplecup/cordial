@@ -33,10 +33,10 @@ fn workspace(files: usize, shape: Shape, attribute: &str) -> Result<tempfile::Te
     let Shape { derived, asks, gated, calls } = shape;
     let mut library = String::from("#[cfg(kani)]\npub fn harness() {}\n");
     if calls > 0 {
-        library.push_str("macro_rules! make { ($n:ident) => { pub struct $n; impl $n { pub fn get(&self) -> u32 { 1 } } }; }\n");
-        for call in 0..calls {
-            library.push_str(&format!("#[cfg(kani)]\nmake!(Made{call});\n"));
-        }
+        // The calls are in a module of their own, declared before the macro is: a module that defines a macro is made again whatever the map before says, and so is one that
+        // inherits the textual scope of a macro that is defined before it.
+        library.push_str("pub mod made;\n#[macro_export]\nmacro_rules! make { ($n:ident) => { pub struct $n; impl $n { pub fn get(&self) -> u32 { 1 } } }; }\n");
+        write("src/made.rs", &(0..calls).map(|call| format!("#[cfg(kani)]\ncrate::make!(Made{call});\n")).collect::<String>())?;
     }
     // A crate with a trait impl that no context touches, as a crate of any size has: the derives are not its only ones.
     if derived {
@@ -179,6 +179,9 @@ fn contexts_executed_by_two_runs(files: usize, shape: Shape) -> Result<(std::col
         .with_cfg_planning(CfgPlanning::Explicit);
     let mut paths: Vec<PathBuf> = vec![root.path().join("src/lib.rs")];
     paths.extend((0..files).map(|file| root.path().join(format!("src/m{file}.rs"))));
+    if shape.calls > 0 {
+        paths.push(root.path().join("src/made.rs"));
+    }
     let run = || -> Result<()> {
         SourceDatabase::load_saved(root.path(), &options, Some(saved.clone()))
             .into_diagnostic()?
@@ -226,9 +229,17 @@ fn contexts_executed_by_two_runs(files: usize, shape: Shape) -> Result<(std::col
 fn what_only_the_context_makes_and_is_saved_is_not_made_again_by_the_run_after_it() -> Result<()> {
     let (first, second) = contexts_executed_by_two_runs(1, Shape { calls: 12, ..Shape::default() })?;
     let of = |ran: &std::collections::BTreeMap<String, u64>, query: &str| ran.get(&format!("segment_executed.projection_contexts_{query}.executions")).copied().unwrap_or(0);
-    for query in ["expand_pure_macro_of", "implitems_of", "macrocallid_macro_arg"] {
+    // (The items of the impls are not read at all now: nothing asks for them once the keys of the functions the flip makes are not built, which read their sources.)
+    for query in ["expand_pure_macro_of", "macrocallid_macro_arg"] {
         assert!(of(&first, query) >= 12, "not vacuous: the first run's contexts execute {query} for each call: {first:?}");
         assert_eq!(of(&second, query), 0, "the run after executes {query} again for what only the context makes: {second:?}");
+    }
+    // And the parse of what each call expands to, its ast ids and its item tree, which are not saved: the map the context's flip made is, and the flip is made from it.
+    // What is left is the files' own: the three files (the root, one more and the module of the calls) are each read in the flipped state, and each has its ast ids made for the
+    // state it is in. None of it is a call's: the calls are twelve.
+    for (query, allowed) in [("macrocallid_parse_macro_expansion", 0), ("hirfileid_ast_id_map", 6), ("file_item_tree_query", 3)] {
+        assert!(of(&first, query) >= 12, "not vacuous: the first run's contexts make {query} for each call: {first:?}");
+        assert!(of(&second, query) <= allowed, "the run after makes {query} again for the calls: {second:?}");
     }
     Ok(())
 }

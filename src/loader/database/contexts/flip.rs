@@ -12,11 +12,7 @@ use crate::loader::database::SourceDatabase;
 use crate::loader::database::context_crates::ContextCrates;
 use ra_ap_cfg::CfgOptions;
 use ra_ap_ide_db::base_db::Crate as InputCrate;
-use crate::loader::database::context_crates::functions_of;
-use crate::loader::database::item_key::key_of;
-use crate::loader::database::queries::FunctionKey;
-use ra_ap_hir::{Crate, Function, ModuleDef, attach_db};
-use salsa::plumbing::AsId as _;
+use ra_ap_hir::attach_db;
 use ra_ap_hir_def::nameres::crate_declared_query_keys;
 use ra_ap_hir_def::nameres::stable::module_fingerprints;
 use salsa::Durability;
@@ -28,7 +24,6 @@ use tracing::instrument;
 /// definition map cost) what each module said, so that a context can be told from it.
 pub(super) struct Ordinary {
     /// Every function the local crates declare.
-    functions: std::collections::HashSet<Function>,
     declared: HashMap<InputCrate, std::collections::HashSet<salsa::Id>>,
     modules: Option<HashMap<InputCrate, HashMap<u64, u64>>>,
 }
@@ -39,8 +34,6 @@ pub(super) struct Ordinary {
 /// once, when the pass is done.
 pub(super) struct FlipRun {
     ordinary: Ordinary,
-    /// The items the contexts so far have and the ordinary build does not.
-    only: std::collections::HashSet<salsa::Id>,
     start: salsa::Revision,
 }
 
@@ -110,6 +103,12 @@ impl SourceDatabase {
         cfgs: &LocalCfgs,
         context: &SemanticContextKey,
     ) -> ContextCrates {
+        // The maps an earlier process made of this flip are what its crates make their maps from: the modules nothing has changed are taken as they were, and the macro calls
+        // that only the flip declares are not expanded again.
+        {
+            let (installed, offered) = ra_ap_hir_def::nameres::install_flipped_maps(&self.db, &context.to_string());
+            tracing::info!(target: "cordial::eviction", %context, installed = installed as u64, offered = offered as u64, "the maps an earlier process made of this flip");
+        }
         let _write = crate::Segment::begin("flip_write");
         let pairs = cfgs.pairs(context);
         let mut flipped = 0usize;
@@ -233,70 +232,30 @@ impl SourceDatabase {
                 .map(|(krate, _)| (*krate, self.module_hashes(*krate)))
                 .collect()
         });
-        let functions = self.local_functions(cfgs);
-        Ordinary { functions, declared, modules }
+        Ordinary { declared, modules }
     }
 
-    /// Every function the local crates declare now.
-    fn local_functions(&self, cfgs: &LocalCfgs) -> std::collections::HashSet<Function> {
-        let locals: std::collections::HashSet<InputCrate> =
-            cfgs.cfgs().map(|(krate, _)| *krate).collect();
-        attach_db(&self.db, || {
-            Crate::all(&self.db)
-                .into_iter()
-                .filter(|krate| locals.contains(&krate.base()))
-                .flat_map(|krate| functions_of(&self.db, krate))
-                .collect()
-        })
-    }
-
-    /// What the flipped crates declare that the ordinary build does not: items that exist only in this context.
-    /// A memo keyed by one runs against a module or an item that the ordinary cfg does not have, so it is not
-    /// left to be verified when the state is saved (see `Database::forget_memos_for_inputs`).
+    /// What the flipped crates declare that the ordinary build does not: the expansions of a macro call only the flip declares, and the impls and items they make. It is kept in the
+    /// saved state and not forgotten: its ids are never deleted, its queries that are saved are guarded against a module the map does not have, what the tool saved of it is
+    /// saved with it, and what the next run's flip in would make again is then verified and not made. It is counted here, for the save after the flips to say whether it pays.
     #[instrument(level = "debug", skip(self, ordinary))]
-    pub(super) fn declared_only_when_flipped(
-        &mut self,
-        cfgs: &LocalCfgs,
-        ordinary: &Ordinary,
-    ) -> Vec<salsa::Id> {
+    pub(super) fn say_what_only_the_flip_declares(&mut self, ordinary: &Ordinary) {
         let _declared = crate::Segment::begin("declared_keys");
-        // What the flipped crates declare that the ordinary build does not (the expansions of a macro call only the flip declares, the impls and items they make) is kept in
-        // the saved state: its ids are never deleted, its queries that are saved are guarded against a module the map does not have, and what the next run's flip in would
-        // make again is then verified and not made. It is counted here and not forgotten.
-        let (mut only, mut now, mut before_total, mut kept) = (Vec::new(), 0u64, 0u64, 0u64);
+        let (mut now, mut before_total, mut kept) = (0u64, 0u64, 0u64);
         for (krate, before) in &ordinary.declared {
             let declared = crate_declared_query_keys(&mut self.db, *krate);
             now += declared.len() as u64;
             before_total += before.len() as u64;
             kept += declared.iter().filter(|key| !before.contains(*key)).count() as u64;
         }
-        // What the tool saved of those functions is keyed by the function and by its description, which a saved
-        // state would verify against an ordinary cfg that has no such function.
-        let functions_only_here: Vec<Function> = self
-            .local_functions(cfgs)
-            .into_iter()
-            .filter(|function| !ordinary.functions.contains(function))
-            .collect();
-        let keys = attach_db(&self.db, || {
-            let mut keys = Vec::new();
-            for function in &functions_only_here {
-                keys.push(FunctionKey::new(&self.db, *function).as_id());
-                keys.push(key_of(&self.db, ModuleDef::Function(*function)).as_id());
-            }
-            keys
-        });
-        only.extend(keys);
         self.kept_from_the_flips += kept;
         tracing::info!(
             target: "cordial::eviction",
-            functions_only_flipped = functions_only_here.len() as u64,
             declared_flipped = now,
             declared_ordinary = before_total,
             declared_only_flipped_and_kept = kept,
-            only_flipped = only.len() as u64,
             "what the flipped crates declare that the ordinary build does not"
         );
-        only
     }
 
     /// A pass over the contexts begins: the local crates as they are are the ordinary build, when the contexts are
@@ -306,10 +265,12 @@ impl SourceDatabase {
         self.say_the_crates("ordinary", None);
         // What the flips replace is kept as it was, so that the ordinary state is put back and not made again.
         salsa::Database::record_memo_layer(&mut self.db);
+        // And the modules each crate has now are the ordinary build's, which the maps the flips make are kept against.
+        let crates: Vec<InputCrate> = cfgs.cfgs().map(|(krate, _)| *krate).collect();
+        ra_ap_hir_def::nameres::begin_flip_pass(&self.db, &crates);
         Some(FlipRun {
             start: self.revision(),
             ordinary: self.ordinary_state(cfgs),
-            only: std::collections::HashSet::new(),
         })
     }
 
@@ -320,12 +281,18 @@ impl SourceDatabase {
     pub(super) fn end_context(
         &mut self,
         after: &str,
+        context: &SemanticContextKey,
         cfgs: &LocalCfgs,
         run: Option<&mut FlipRun>,
     ) {
+        if run.is_some() {
+            // The maps this flip made are kept, as the flip's, while they are the last the crates made.
+            let crates: Vec<InputCrate> = cfgs.cfgs().map(|(krate, _)| *krate).collect();
+            let kept = ra_ap_hir_def::nameres::capture_flipped_maps(&self.db, &context.to_string(), &crates);
+            tracing::info!(target: "cordial::eviction", %context, maps_kept = kept as u64, "the maps a flip made are kept for the next process");
+        }
         if let Some(run) = run {
-            let only_here = self.declared_only_when_flipped(cfgs, &run.ordinary);
-            run.only.extend(only_here);
+            self.say_what_only_the_flip_declares(&run.ordinary);
         }
         {
             let _finish = crate::Segment::begin("finish_context");
@@ -407,8 +374,6 @@ impl SourceDatabase {
     pub(super) fn finish_flips(&mut self, cfgs: &LocalCfgs, run: FlipRun) {
         let _finish = crate::Segment::begin("finish_flips");
         self.restore_cfgs(cfgs);
-        let only: Vec<salsa::Id> = run.only.into_iter().collect();
-        self.forget_flipped(&only);
         self.swap_back_the_ordinary_state(run.start);
         self.settle_flipped_crates(cfgs);
         self.certify_unchanged("ordinary_back", "");
@@ -430,16 +395,6 @@ impl SourceDatabase {
     /// The database's revision now, which a context's flips are measured from.
     pub(super) fn revision(&self) -> salsa::Revision {
         salsa::plumbing::current_revision(&self.db)
-    }
-
-    /// What the forget that has just ended dropped, by query, most first.
-    fn forgotten_top() -> String {
-        salsa::last_forgotten()
-            .into_iter()
-            .take(6)
-            .map(|(name, count)| format!("{name}={count}"))
-            .collect::<Vec<_>>()
-            .join(" ")
     }
 
     /// Put back what the flips replaced, as it was: the ordinary state's memos go in their slots with their own headers, and what the flips had there (and what they made
@@ -580,23 +535,6 @@ impl SourceDatabase {
             forgotten,
             micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
             "saved queries keyed by what the definition map no longer declares are forgotten"
-        );
-    }
-
-    /// Forget what was computed for `items`, which the ordinary cfg does not have.
-    #[instrument(level = "debug", skip(self, items))]
-    pub(super) fn forget_flipped(&mut self, items: &[salsa::Id]) {
-        let _forget = crate::Segment::begin("forget_flipped");
-        let before = self.revision();
-        let forgotten = salsa::Database::forget_memos_for_inputs(&mut self.db, items);
-        tracing::info!(
-            target: "cordial::eviction",
-            items = items.len() as u64,
-            forgotten,
-            revision_before = ?before,
-            revision_after = ?self.revision(),
-            top = %Self::forgotten_top(),
-            "memos of items only a flipped context has are forgotten"
         );
     }
 
