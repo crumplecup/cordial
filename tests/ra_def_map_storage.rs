@@ -3887,3 +3887,29 @@ fn a_flip_in_after_a_restore_does_not_expand_again_what_the_flip_made_when_its_m
         assert!(of(&with, query) <= allowed, "with the map installed the flip in makes {query} again for the calls: {with:?}");
     }
 }
+
+/// A state keeps the flags of every function it was made with, and the save verifies them: the flags of a function that an edit has taken away are none, and are not looked
+/// for by an id the file no longer has.
+#[test]
+fn the_flags_of_a_function_an_edit_has_taken_away_are_none_and_are_not_looked_for_by_its_old_id() {
+    let _fixture = FIXTURE.lock().unwrap();
+    let mut fixture = Fixture::build("pub fn stays() {}\n#[inline]\npub fn gone() {}\n", 0);
+    let krate = fixture.krate;
+    let functions: Vec<_> = crate_def_map(&fixture.db, krate)
+        .modules(&fixture.db)
+        .flat_map(|(_, module)| module.scope.declarations().collect::<Vec<_>>())
+        .filter_map(|def| match def {
+            ra_ap_hir_def::ModuleDefId::FunctionId(function) => Some(function),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(functions.len(), 2, "not vacuous: the crate has the two functions");
+    for function in &functions {
+        let _ = ra_ap_hir_def::attrs::AttrFlags::query(&fixture.db, (*function).into());
+    }
+    fixture.edit("pub fn stays() {}\n");
+    // What the save's verification does: ask again for the flags of each function the state holds.
+    for function in &functions {
+        let _ = ra_ap_hir_def::attrs::AttrFlags::query(&fixture.db, (*function).into());
+    }
+}

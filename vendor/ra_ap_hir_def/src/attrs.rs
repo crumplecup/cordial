@@ -61,6 +61,38 @@ fn attrs_from_ast_id_loc<N: AstNode + Into<ast::AnyHasAttrs>>(
     (source.map(|it| it.into()), krate)
 }
 
+/// Whether the item `lookup` names is still written where its id says: a state keeps the flags of every item it was made with, and an edit may have taken one away since.
+fn is_still_written<N: AstNode>(
+    db: &dyn SourceDatabase,
+    lookup: impl Lookup<Data = impl AstIdLoc<Ast = N> + HasModule>,
+) -> bool {
+    let ast_id = lookup.lookup(db).ast_id();
+    ast_id.file_id.ast_id_map(db).try_get(ast_id.value).is_ok()
+}
+
+/// Whether `owner` is still where its id says it is.
+fn owner_is_still_there(db: &dyn SourceDatabase, owner: AttrDefId) -> bool {
+    match owner {
+        AttrDefId::ModuleId(id) => id.def_map(db).has_module(db, id),
+        AttrDefId::AdtId(AdtId::StructId(it)) => is_still_written(db, it),
+        AttrDefId::AdtId(AdtId::UnionId(it)) => is_still_written(db, it),
+        AttrDefId::AdtId(AdtId::EnumId(it)) => is_still_written(db, it),
+        AttrDefId::FunctionId(it) => is_still_written(db, it),
+        AttrDefId::EnumVariantId(it) => is_still_written(db, it),
+        AttrDefId::StaticId(it) => is_still_written(db, it),
+        AttrDefId::ConstId(it) => is_still_written(db, it),
+        AttrDefId::TraitId(it) => is_still_written(db, it),
+        AttrDefId::TypeAliasId(it) => is_still_written(db, it),
+        AttrDefId::MacroId(MacroId::MacroRulesId(it)) => is_still_written(db, it),
+        AttrDefId::MacroId(MacroId::Macro2Id(it)) => is_still_written(db, it),
+        AttrDefId::MacroId(MacroId::ProcMacroId(it)) => is_still_written(db, it),
+        AttrDefId::ImplId(it) => is_still_written(db, it),
+        AttrDefId::ExternBlockId(it) => is_still_written(db, it),
+        AttrDefId::ExternCrateId(it) => is_still_written(db, it),
+        AttrDefId::UseId(it) => is_still_written(db, it),
+    }
+}
+
 #[inline]
 fn extract_doc_tt_attr(attr_flags: &mut AttrFlags, tt: ast::TokenTree) {
     for atom in DocAtom::parse(tt) {
@@ -620,6 +652,10 @@ fn extract_cfgs(result: &mut Vec<CfgExpr>, attr: ast::Meta) -> ControlFlow<Infal
 /// attribute added says nothing the flags hold (`allow`, `tracing::instrument`): what asked is not asked again, in the files nothing else reaches.
 #[salsa::tracked(returns(copy), persist)]
 fn attr_flag_bits(db: &dyn SourceDatabase, owner: AttrDefId) -> u64 {
+    // A saved state holds the flags of every item it was made with, and the save verifies them: one that an edit has taken away has none.
+    if !owner_is_still_there(db, owner) {
+        return 0;
+    }
     let mut attr_flags = AttrFlags::empty();
     collect_attrs(db, owner, |attr| match_attr_flags(&mut attr_flags, attr));
     attr_flags.bits()
