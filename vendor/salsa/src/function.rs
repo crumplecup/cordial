@@ -473,6 +473,15 @@ pub struct IngredientImpl<C: Configuration> {
 
     /// While a layer is being recorded: the keys that got a memo for the first time, which the state before the flip does not have.
     recorded_created: std::sync::Mutex<Vec<Id>>,
+
+    /// What the memos of the layer being recorded read, said while it was in force: each moves to `variants` when the layer takes it out of its slot.
+    pending_variants: std::sync::Mutex<crate::hash::FxHashMap<Id, crate::variants::Read>>,
+
+    /// The kept results of each key, with what each read.
+    variants: std::sync::Mutex<crate::hash::FxHashMap<Id, Vec<(crate::variants::Read, delete::SharedBox<memo::Memo<C>>)>>>,
+
+    /// Whether there is a kept result: looked at before the map is, so that a query that runs when none is takes no lock.
+    has_variants: std::sync::atomic::AtomicBool,
 }
 
 impl<C> IngredientImpl<C>
@@ -495,6 +504,9 @@ where
             recorded_stale: std::sync::Mutex::new(Vec::new()),
             recording: std::sync::atomic::AtomicBool::new(false),
             recorded_created: std::sync::Mutex::new(Vec::new()),
+            pending_variants: Default::default(),
+            variants: Default::default(),
+            has_variants: Default::default(),
             view_caster: OnceLock::new(),
             sync_table: SyncTable::new(index),
         }
@@ -778,6 +790,18 @@ where
             // SAFETY: Exclusive access: nothing borrows the memo that was in the slot, and it is owned here from now on.
             let old = unsafe { self.insert_memo_with_exclusive_access(zalsa, id, incoming, memo_ingredient_index) }
                 .map(|old| unsafe { Box::from_raw(old.as_ptr()) } as Box<dyn std::any::Any + Send>);
+            // The flip's memo, which said what it read while the flip was in force, is kept by that and not with the layer.
+            let old = match (old, self.pending_variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id)) {
+                (Some(old), Some(read)) => match old.downcast::<memo::Memo<C>>() {
+                    Ok(memo) => {
+                        self.variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(id).or_default().push((read, delete::SharedBox(NonNull::from(Box::leak(memo)))));
+                        self.has_variants.store(true, std::sync::atomic::Ordering::Release);
+                        None
+                    }
+                    Err(old) => Some(old),
+                },
+                (old, _) => old,
+            };
             displaced.push((id, old));
         }
         displaced
@@ -838,6 +862,78 @@ impl<C> Ingredient for IngredientImpl<C>
 where
     C: Configuration,
 {
+    #[cfg(feature = "persistence")]
+    fn fingerprint(&self, zalsa: &Zalsa, db: RawDatabase<'_>, input: Id) -> Option<u64> {
+        if !C::PERSIST {
+            return None;
+        }
+        // SAFETY: `db` is the database of this ingredient.
+        let view = unsafe { self.view_caster().downcast_unchecked(db) };
+        // Up to date first: verified, or run, or a kept result of its own taken.
+        self.maybe_changed_after(view, input, zalsa.current_revision());
+        let value = self.get_memo_from_table_for(zalsa, input, self.memo_ingredient_index(zalsa, input))?.value()?;
+        crate::variants::of_serialized(|serializer| C::serialize(value, serializer))
+    }
+
+    fn unsaved_reads(&self, zalsa: &Zalsa, input: Id) -> Option<Vec<crate::zalsa_local::QueryEdge>> {
+        if C::PERSIST {
+            return None;
+        }
+        let memo = self.get_memo_from_table_for(zalsa, input, self.memo_ingredient_index(zalsa, input))?;
+        match memo.header.origin() {
+            crate::zalsa_local::QueryOriginRef::Derived(edges) => Some(edges.iter().collect()),
+            _ => None,
+        }
+    }
+
+    #[cfg(feature = "persistence")]
+    fn keep_variants(&self, zalsa: &Zalsa, db: RawDatabase<'_>) {
+        if !C::PERSIST || !self.recording.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        let mut keys: Vec<Id> = self.recorded.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().flatten().map(|(id, _)| *id).collect();
+        keys.extend(self.recorded_created.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().copied());
+        for id in keys {
+            let Some(memo) = self.get_memo_from_table_for(zalsa, id, self.memo_ingredient_index(zalsa, id)) else {
+                continue;
+            };
+            // A memo that made structs is not what it made, and one with no value to give back is nothing to keep.
+            if memo.value().is_none() || memo.header.tracked_output_ids().next().is_some() {
+                continue;
+            }
+            let crate::zalsa_local::QueryOriginRef::Derived(edges) = memo.header.origin() else {
+                continue;
+            };
+            // What it read of queries that are not saved is what those read, and so on down to what is.
+            let mut pending: Vec<crate::zalsa_local::QueryEdge> = edges.iter().collect();
+            let mut seen = rustc_hash::FxHashSet::default();
+            let mut read = Some(crate::variants::Read::new());
+            while let Some(edge) = pending.pop() {
+                if edge.is_watermark() {
+                    read = None;
+                    break;
+                }
+                let key = edge.key();
+                if !seen.insert(key) {
+                    continue;
+                }
+                let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
+                if let Some(below) = ingredient.unsaved_reads(zalsa, key.key_index()) {
+                    pending.extend(below);
+                } else if let (Some(read), Some(held)) = (read.as_mut(), ingredient.fingerprint(zalsa, db, key.key_index())) {
+                    read.push((key, held));
+                } else {
+                    ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, read = ingredient.debug_name(), "a result is not kept: it read what has no number for its value");
+                    read = None;
+                    break;
+                }
+            }
+            if let Some(read) = read {
+                self.pending_variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, read);
+            }
+        }
+    }
+
     fn location(&self) -> &'static crate::ingredient::Location {
         &C::LOCATION
     }
@@ -1238,6 +1334,9 @@ where
         if !C::PERSIST {
             return false;
         }
+        if self.has_variants.load(std::sync::atomic::Ordering::Acquire) {
+            return true;
+        }
 
         // We only serialize the query if there are any memos associated with it.
         for entry in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa) {
@@ -1592,10 +1691,33 @@ mod persistence {
                 .sum();
 
             // The memos, and the list of edges and the sets they refer to.
-            let mut map = serializer.serialize_map(Some(count + 2))?;
+            let kept = ingredient.variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut map = serializer.serialize_map(Some(count + 2 + usize::from(!kept.is_empty())))?;
             // The list of edges the sets are positions in, then the sets.
             map.serialize_entry("universe", &universe)?;
             map.serialize_entry("sets", &table)?;
+            // The kept results (see `crate::variants`), by key and in the order of the keys: each with what it read, which is what its memo is written reading.
+            if !kept.is_empty() {
+                let mut keys: Vec<&Id> = kept.keys().collect();
+                keys.sort_unstable_by_key(|id| id.as_bits());
+                let entries: Vec<(u64, Vec<(Vec<(u32, u64, u64)>, crate::function::memo::persistence::MappedMemo<'_, C>)>)> = keys
+                    .into_iter()
+                    .map(|id| {
+                        let of_key = kept[id]
+                            .iter()
+                            .map(|(read, memo)| {
+                                let said = read.iter().map(|(key, held)| (key.ingredient_index().as_u32(), key.key_index().as_bits(), *held)).collect();
+                                let edges: Box<[QueryEdge]> = read.iter().map(|&(key, _)| QueryEdge::input(key)).collect();
+                                // SAFETY: The entry owns the allocation, which is alive while the map is locked.
+                                let memo = unsafe { memo.0.as_ref() };
+                                (said, memo.with_origin(PersistentQueryOrigin::shared_derived(Vec::new(), edges), zalsa.current_revision()))
+                            })
+                            .collect();
+                        (id.as_bits(), of_key)
+                    })
+                    .collect();
+                map.serialize_entry("variants", &entries)?;
+            }
             // Second pass: each memo, with its origin as the sets are numbered, and for each run of
             // memos that is a chunk of the last state and as it was, the chunk and not the memos.
             let mut reused_chunks = 0_u64;
@@ -1913,6 +2035,19 @@ mod persistence {
             while let Some(IngredientKey(key)) = access.next_key()? {
                 if key == "universe" {
                     universe = access.next_value()?;
+                    continue;
+                }
+                if key == "variants" {
+                    let entries: Vec<(u64, Vec<(Vec<(u32, u64, u64)>, Memo<C>)>)> = access.next_value()?;
+                    let variants = ingredient.variants.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    for (id, of_key) in entries {
+                        let of_key = of_key.into_iter().map(|(said, memo)| {
+                            let read = said.into_iter().map(|(ingredient, id, held)| (crate::key::DatabaseKeyIndex::new(IngredientIndex::new(ingredient), Id::from_bits(id)), held)).collect();
+                            (read, crate::function::delete::SharedBox(NonNull::from(Box::leak(Box::new(memo)))))
+                        });
+                        variants.insert(Id::from_bits(id), of_key.collect());
+                    }
+                    ingredient.has_variants.store(!variants.is_empty(), std::sync::atomic::Ordering::Release);
                     continue;
                 }
                 if key == "sets" {

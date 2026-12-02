@@ -949,6 +949,18 @@ where
         }
     }
 
+    /// A number for what the fields hold, for [`crate::variants`].
+    #[cfg(feature = "persistence")]
+    fn fingerprint_of(zalsa: &Zalsa, id: Id) -> Option<u64> {
+        if !C::PERSIST {
+            return None;
+        }
+        let data = Self::data_raw(zalsa.table(), id);
+        // SAFETY: The slot holds the struct a dependency names; the fields are read while no revision writes them.
+        let fields = unsafe { &(*data).fields };
+        crate::variants::of_serialized(|serializer| C::serialize(fields, serializer))
+    }
+
     /// Fetch the data for a given id created by this ingredient from the table,
     /// -giving it the appropriate type.
     fn data_raw(table: &Table, id: Id) -> *mut Value<C> {

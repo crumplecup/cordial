@@ -47,6 +47,11 @@ impl<C> Ingredient for FieldIngredientImpl<C>
 where
     C: Configuration,
 {
+    #[cfg(feature = "persistence")]
+    fn fingerprint(&self, zalsa: &Zalsa, _db: crate::database::RawDatabase<'_>, input: Id) -> Option<u64> {
+        <super::IngredientImpl<C>>::fingerprint_of(zalsa, input)
+    }
+
     fn location(&self) -> &'static crate::ingredient::Location {
         &C::LOCATION
     }

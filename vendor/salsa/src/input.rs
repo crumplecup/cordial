@@ -136,6 +136,16 @@ impl<C: Configuration> IngredientImpl<C> {
         }
     }
 
+    /// A number for what the fields hold, for [`crate::variants`].
+    #[cfg(feature = "persistence")]
+    fn fingerprint_of(zalsa: &Zalsa, id: Id) -> Option<u64> {
+        if !C::PERSIST {
+            return None;
+        }
+        let fields = &Self::data(zalsa, id).fields;
+        crate::variants::of_serialized(|serializer| C::serialize(fields, serializer))
+    }
+
     fn data(zalsa: &Zalsa, id: Id) -> &Value<C> {
         zalsa.table().get(id)
     }

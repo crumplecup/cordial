@@ -378,6 +378,15 @@ mod persistence {
     use serde::ser::SerializeMap;
 
     impl dyn Database {
+        /// Keep, by what each read, the results the layer being recorded has computed, while the values they read are in force: called before what a flip wrote is
+        /// written back. A kept result is given back in place of running its query when everything it read holds what it held.
+        pub fn keep_variants(&mut self) {
+            let zalsa = self.zalsa();
+            for ingredient in zalsa.ingredients() {
+                ingredient.keep_variants(zalsa, crate::database::RawDatabase::from(&*self));
+            }
+        }
+
         /// Have a layer put back the fields of the tracked struct `S`, whose fields are of the types of `F` in order, as it puts back memos: what a recorded layer writes
         /// in them is kept in the layer, and what they held before, with when each was last written, is put back. A struct whose fields a layer does not put back is
         /// written back by running again the query that made it, which dates a field with a value it may never have changed from. Returns whether `F` is the fields of

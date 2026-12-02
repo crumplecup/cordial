@@ -595,6 +595,12 @@ pub(crate) struct QueryRevisions {
 }
 
 impl QueryRevisions {
+    /// Say the memo read `keys` and nothing else: what a kept result is installed reading (see `crate::variants`).
+    #[cfg(feature = "persistence")]
+    pub(crate) fn set_reads(&mut self, keys: impl ExactSizeIterator<Item = DatabaseKeyIndex>) {
+        self.origin_and_extra = OriginAndExtra::derived(keys.map(QueryEdge::input), QueryRevisionsExtra(None));
+    }
+
     pub(crate) fn set_ownership(
         &mut self,
         ownership: Option<Box<crate::ownership::MemoOwnership>>,

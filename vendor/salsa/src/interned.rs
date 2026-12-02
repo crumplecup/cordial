@@ -1092,6 +1092,12 @@ impl<C> Ingredient for IngredientImpl<C>
 where
     C: Configuration,
 {
+    /// An interned value that is never reused is what it was for as long as the state is.
+    #[cfg(feature = "persistence")]
+    fn fingerprint(&self, _zalsa: &Zalsa, _db: crate::database::RawDatabase<'_>, _input: Id) -> Option<u64> {
+        (C::PERSIST && C::REVISIONS == IMMORTAL).then_some(0)
+    }
+
     fn location(&self) -> &'static crate::ingredient::Location {
         &C::LOCATION
     }

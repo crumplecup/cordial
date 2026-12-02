@@ -18,6 +18,44 @@ impl<C> IngredientImpl<C>
 where
     C: Configuration,
 {
+    /// The kept result of `id` whose dependencies each hold what they held, put in the slot as current: its value is dated as the one before it when it is equal to it, as a
+    /// result that was computed is.
+    #[cfg(feature = "persistence")]
+    fn matching_variant<'db>(&'db self, db: &'db C::DbView, zalsa: &'db crate::zalsa::Zalsa, id: crate::Id, opt_old_memo: Option<&'db Memo<C>>) -> Option<&'db Memo<C>> {
+        if !self.has_variants.load(std::sync::atomic::Ordering::Acquire) || opt_old_memo.is_some_and(|old| old.header.tracked_output_ids().next().is_some()) {
+            return None;
+        }
+        // Taken out while it is looked at: fetching what it read runs queries, which look at their own.
+        let mut kept = self.variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id)?;
+        let raw = crate::database::RawDatabase::from(db);
+        let found = kept.iter().position(|(read, _)| {
+            read.iter().all(|(key, held)| zalsa.lookup_ingredient(key.ingredient_index()).fingerprint(zalsa, raw, key.key_index()) == Some(*held))
+        });
+        let taken = found.map(|found| kept.swap_remove(found));
+        if !kept.is_empty() {
+            self.variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(id).or_default().extend(kept);
+        }
+        let (read, boxed) = taken?;
+        let boxed = std::mem::ManuallyDrop::new(boxed);
+        // SAFETY: The allocation is the entry's, which is not dropped.
+        let mut memo = unsafe { *Box::from_raw(boxed.0.as_ptr()) };
+        // The memo reads what was compared, not what it read when it was computed: queries it read that are not saved have no memo here.
+        memo.header.revisions.set_reads(read.iter().map(|&(key, _)| key));
+        let current = zalsa.current_revision();
+        memo.header.revisions.changed_at = current;
+        memo.header.verified_at.store(current);
+        // Dated as the value before it when it is that value, as a computed result is.
+        if let Some(old) = opt_old_memo
+            && let (Some(before), Some(value)) = (old.value.as_ref(), memo.value.as_ref())
+            && C::values_equal(before, value)
+            && memo.header.revisions.durability >= old.header.revisions.durability
+        {
+            memo.header.revisions.changed_at = old.header.revisions.changed_at;
+        }
+        ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "a kept result is given back: everything it read holds what it held");
+        Some(self.insert_memo(zalsa, id, memo, self.memo_ingredient_index(zalsa, id)))
+    }
+
     /// Executes the query function for the given `active_query`. Creates and stores
     /// a new memo with the result, backdated if possible. Once this completes,
     /// the query will have been popped off the active query stack.
@@ -41,6 +79,12 @@ where
     ) -> Option<&'db Memo<C>> {
         let database_key_index = claim_guard.database_key_index();
         let zalsa = claim_guard.zalsa();
+
+        // A kept result whose dependencies all hold what they held is the answer, and is not computed again.
+        #[cfg(feature = "persistence")]
+        if let Some(memo) = self.matching_variant(db, zalsa, database_key_index.key_index(), opt_old_memo) {
+            return Some(memo);
+        }
 
         let id = database_key_index.key_index();
         let memo_ingredient_index = self.memo_ingredient_index(zalsa, id);

@@ -97,6 +97,23 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     #[doc(hidden)]
     fn exchange_kept_fields(&self, _zalsa: &mut Zalsa, _entries: &mut Box<dyn std::any::Any + Send>) {}
 
+    /// A number standing for what a dependency on `input` holds now, brought up to date first: the same for the same value in any process of one saved state, in which
+    /// interned ids are never reused. `None` for what cannot be told so, and a result that depends on it is not given back by it (see [`crate::variants`]).
+    #[doc(hidden)]
+    fn fingerprint(&self, _zalsa: &Zalsa, _db: crate::database::RawDatabase<'_>, _input: Id) -> Option<u64> {
+        None
+    }
+
+    /// What the memo of `input` read, for a query that is not saved: a dependency on it is a dependency on these. `None` for anything else, which is depended on as it is.
+    #[doc(hidden)]
+    fn unsaved_reads(&self, _zalsa: &Zalsa, _input: Id) -> Option<Vec<crate::zalsa_local::QueryEdge>> {
+        None
+    }
+
+    /// Keep what the memos the layer recorded hold now depend on, while the values they read are in force (see [`crate::variants`]).
+    #[doc(hidden)]
+    fn keep_variants(&self, _zalsa: &Zalsa, _db: crate::database::RawDatabase<'_>) {}
+
     /// Whether a tracked field of the struct changed after `revision`: for the ingredient of a tracked struct, and nothing else.
     #[doc(hidden)]
     fn struct_fields_changed_after(&self, _zalsa: &Zalsa, _id: Id, _revision: Revision) -> bool {

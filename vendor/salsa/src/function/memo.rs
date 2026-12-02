@@ -642,7 +642,7 @@ impl<C: Configuration> crate::table::memo::Memo for Memo<C> {
 }
 
 #[cfg(feature = "persistence")]
-mod persistence {
+pub(crate) mod persistence {
     use crate::function::Configuration;
     use crate::function::memo::{Memo, MemoHeader};
     use crate::revision::Revision;
