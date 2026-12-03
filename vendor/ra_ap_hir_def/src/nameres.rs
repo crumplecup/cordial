@@ -1456,7 +1456,20 @@ fn external_def_map(db: &dyn SourceDatabase, crate_id: Crate) -> Arc<DefMap> {
 /// that what reads them runs again when they change and not when the owner is made again with the same ones.
 #[salsa::tracked(returns(ref), persist)]
 fn crate_module_cells(db: &dyn SourceDatabase, crate_id: Crate) -> Arc<FxIndexMap<ModuleId, ModuleCell>> {
-    Arc::clone(&crate_local_def_map(db, crate_id).cells)
+    let cells = Arc::clone(&crate_local_def_map(db, crate_id).cells);
+    // Which module has which cell, by name: what read the whole map is matched by its handles, and a cell made again for the same module is another handle.
+    if tracing::enabled!(target: "cordial::scope", tracing::Level::DEBUG) {
+        use salsa::plumbing::AsId as _;
+        let said: Vec<String> = salsa::keyed::unrecorded(db, || {
+            cells
+                .iter()
+                .map(|(module, cell)| format!("{}:{:#x}={:#x}", module.name_or_empty(db).as_str(), module.as_id().as_bits(), cell.as_id().as_bits()))
+                .collect()
+        })
+        .0;
+        tracing::debug!(target: "cordial::scope", krate = %crate_label(crate_id), cells = %said.join(" "), "the cells of a crate's modules, by module");
+    }
+    cells
 }
 
 /// What a crate's map was made from, as a query of its own and saved: a process that takes up the state reads it before anything is written, for the map it makes after an edit to
