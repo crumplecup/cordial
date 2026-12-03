@@ -401,17 +401,19 @@ fn a_kept_result_that_is_a_handle_to_a_struct_since_replaced_is_not_given_back()
     <dyn Database>::keep_variants(&db);
     write_what_is_held(&mut db, setting, 1);
     let _layer = <dyn Database>::end_memo_layer(&mut db);
-    // Revisions pass in which the struct of the flip is replaced and its slot used again.
+    // Revisions in which the maker does not make the struct of the flip: a result is kept that is a handle to it, which the describer alone would give back, and the
+    // handle is not of a struct that is there.
+    let gone = salsa::dead_reads();
     for value in [3, 4, 1] {
         write_what_is_held(&mut db, setting, value);
-        assert_eq!(identity_of_the_held(&db), value);
+        let runs = HELD_RUNS.load(Ordering::Relaxed);
+        assert_eq!(identity_of_the_held(&db), value, "the handle of a struct that is not there any more was given back");
+        assert!(HELD_RUNS.load(Ordering::Relaxed) > runs, "not vacuous: the query ran, and what was kept for another struct was refused");
     }
+    // And made again, it is the struct it was, which a flip's was kept to be.
     write_what_is_held(&mut db, setting, 2);
-    let gone = salsa::dead_reads();
-    let runs = HELD_RUNS.load(Ordering::Relaxed);
-    assert_eq!(identity_of_the_held(&db), 2, "the handle of a struct that is not there any more was given back");
+    assert_eq!(identity_of_the_held(&db), 2);
     assert_eq!(salsa::dead_reads(), gone, "a struct that is gone was read");
-    assert!(HELD_RUNS.load(Ordering::Relaxed) > runs, "not vacuous: a result was kept that the describer alone would have given back, and it was refused for its handle");
 }
 
 /// A describer that asks a query, which it must not: asking while a result is compared can ask for the very query being computed.
@@ -838,4 +840,77 @@ fn an_interned_value_whose_durability_rose_is_written_again() {
     let again = save(&mut db);
     let written = again.segments.iter().find(|(found, _)| *found == index).map(|(_, bytes)| keys_of(bytes)).unwrap_or_default();
     assert!(!written.iter().any(|key| key.starts_with(salsa::REUSED_PREFIX)), "a chunk with a changed value is taken as it was: {written:?}");
+}
+
+// What only a flip makes is the same struct when a later process flips the same way again.
+
+#[salsa::tracked(persist)]
+struct Made<'db> {
+    #[tracked]
+    #[returns(copy)]
+    holds: usize,
+}
+
+/// A struct always, and another only under the flip's setting, as a crate's map makes a cell for each module and one more under a context that declares one. Each is told
+/// apart by what it is made for, as a module cell is.
+#[salsa::tracked(persist, returns(clone))]
+fn made(db: &dyn Database) -> Vec<Made<'_>> {
+    let mut made = vec![Made::new(db, 10)];
+    if Setting::get(db).value(db) == 2 {
+        made.push(Made::new(db, 20));
+    }
+    made
+}
+
+static READS_OF_THE_MADE: AtomicUsize = AtomicUsize::new(0);
+
+#[salsa::tracked(returns(copy), persist)]
+fn reads_the_made(db: &dyn Database) -> usize {
+    READS_OF_THE_MADE.fetch_add(1, Ordering::Relaxed);
+    made(db).iter().map(|made| made.holds(db)).sum()
+}
+
+#[test]
+fn what_read_a_struct_only_a_flip_makes_is_given_back_to_a_later_process() {
+    let _serial = serial();
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 1);
+    let flip = |db: &mut Db, setting: Setting| -> (usize, usize) {
+        <dyn Database>::record_memo_layer(db);
+        setting.set_value(db).to(2);
+        let before = READS_OF_THE_MADE.load(Ordering::Relaxed);
+        let said = reads_the_made(db);
+        let ran = READS_OF_THE_MADE.load(Ordering::Relaxed) - before;
+        <dyn Database>::keep_variants(db);
+        setting.set_value(db).to(1);
+        let _layer = <dyn Database>::end_memo_layer(db);
+        // The ordinary state is made again once the flips are done, which deletes what only they made.
+        assert_eq!(reads_the_made(db), 10);
+        (said, ran)
+    };
+    assert_eq!(reads_the_made(&db), 10);
+    assert_eq!(flip(&mut db, setting), (30, 1), "not vacuous: the reader runs in the first flip");
+    let saved = save(&mut db);
+    let mut db = restore(&saved);
+    let setting = Setting::get(&db);
+    assert_eq!(flip(&mut db, setting), (30, 0), "the reader ran again: the struct it read was made again as another");
+}
+
+/// A held struct its maker does not make now is not among the structs there are: what is built from every struct there is (a map of a crate from its module cells)
+/// does not take it for one.
+#[test]
+fn a_struct_only_a_flip_makes_is_not_listed_once_the_flip_is_out() {
+    let _serial = serial();
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 1);
+    // As cordial lists the module cells there are.
+    let listed = |db: &Db| salsa::plumbing::live_struct_ids(db, "Made").len();
+    assert_eq!(reads_the_made(&db), 10);
+    <dyn Database>::record_memo_layer(&mut db);
+    setting.set_value(&mut db).to(2);
+    assert_eq!((reads_the_made(&db), listed(&db)), (30, 2), "not vacuous: both are there in the flip");
+    setting.set_value(&mut db).to(1);
+    let _layer = <dyn Database>::end_memo_layer(&mut db);
+    assert_eq!(reads_the_made(&db), 10);
+    assert_eq!(listed(&db), 1, "the flip's struct is listed though nothing makes it");
 }

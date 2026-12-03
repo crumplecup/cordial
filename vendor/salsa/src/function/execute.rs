@@ -155,12 +155,10 @@ where
 
         let (new_value, mut completed_query) = match C::CYCLE_STRATEGY {
             CycleRecoveryStrategy::Panic => {
-                let (new_value, active_query) = Self::execute_query(
-                    db,
-                    zalsa,
-                    claim_guard.zalsa_local().push_query(database_key_index),
-                    opt_old_memo.map(|memo| &memo.header),
-                );
+                let active_query = claim_guard.zalsa_local().push_query(database_key_index);
+                // Before the old memo's ids, which stand where both have one.
+                active_query.seed_tracked_struct_ids(&self.held_of(zalsa, database_key_index.key_index()));
+                let (new_value, active_query) = Self::execute_query(db, zalsa, active_query, opt_old_memo.map(|memo| &memo.header));
 
                 // Ordinary queries don't need a cycle iteration stamp. Keeping the default avoids
                 // allocating `QueryRevisionsExtra` after a revision-preserving cancellation.
@@ -178,6 +176,9 @@ where
                 )
             }
         };
+
+        // A struct a flip is why this run did not make is held and not deleted.
+        self.delete_of_stale(zalsa, database_key_index.key_index(), &mut completed_query.stale_tracked_structs);
 
         if let Some(old_memo) = opt_old_memo {
             // If the new value is equal to the old one, then it didn't

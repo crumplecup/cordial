@@ -80,7 +80,9 @@ where
     ) -> VerifyResult {
         let data = <super::IngredientImpl<C>>::data_raw(zalsa.table(), input);
         let field_changed_at = unsafe { (&(*data).revisions)[self.field_index].load() };
-        VerifyResult::changed_if(field_changed_at > revision)
+        // SAFETY: The mark is atomic.
+        let dormant = unsafe { (*data).dormant.load(std::sync::atomic::Ordering::Acquire) };
+        VerifyResult::changed_if(dormant || field_changed_at > revision)
     }
 
     unsafe fn collect_minimum_serialized_edges(

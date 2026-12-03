@@ -480,6 +480,12 @@ pub struct IngredientImpl<C: Configuration> {
     /// The kept results of each key, with what each read.
     variants: std::sync::Mutex<crate::hash::FxHashMap<Id, Vec<crate::variants::Kept<delete::SharedBox<memo::Memo<C>>>>>>,
 
+    /// The tracked structs each key's memos have made that a flip is why they stopped, or started, making them: kept allocated and given back to the next run
+    /// that makes them, so that a struct a context declares is the same struct each time the context is flipped in, in this process or a later one.
+    held: std::sync::Mutex<crate::hash::FxHashMap<Id, Vec<(crate::tracked_struct::Identity, Id)>>>,
+    /// Whether there is a held struct: looked at before the map is.
+    has_held: std::sync::atomic::AtomicBool,
+
     /// What a state holds of a kept result that was given back, for it to be kept again as it is: one that reads the same is the same result.
     given_back: std::sync::Mutex<crate::hash::FxHashMap<Id, (crate::variants::Read, Arc<[u8]>)>>,
 
@@ -491,6 +497,59 @@ impl<C> IngredientImpl<C>
 where
     C: Configuration,
 {
+    /// Hold `structs`, which a memo of `id` made.
+    fn hold(&self, id: Id, structs: impl IntoIterator<Item = (crate::tracked_struct::Identity, Id)>) {
+        let mut structs = structs.into_iter().peekable();
+        if structs.peek().is_none() {
+            return;
+        }
+        let mut held = self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let of_key = held.entry(id).or_default();
+        for (identity, made) in structs {
+            of_key.retain(|(before, _)| *before != identity);
+            of_key.push((identity, made));
+        }
+        self.has_held.store(true, std::sync::atomic::Ordering::Release);
+        self.touched.touch();
+    }
+
+    /// The held structs of `id` that are still there, to start a run's identities from.
+    fn held_of(&self, zalsa: &Zalsa, id: Id) -> Vec<(crate::tracked_struct::Identity, Id)> {
+        if !self.has_held.load(std::sync::atomic::Ordering::Acquire) {
+            return Vec::new();
+        }
+        let held = self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(of_key) = held.get(&id) else {
+            return Vec::new();
+        };
+        let there = |made: Id| zalsa.lookup_ingredient(zalsa.ingredient_index(made)).existence(zalsa, made) == crate::Existence::Exists;
+        of_key.iter().copied().filter(|&(_, made)| there(made)).collect()
+    }
+
+    /// Of the structs a run of `id` did not make again, those to delete: none while a flip is recorded, which holds them, and not the held ones after.
+    fn delete_of_stale(&self, zalsa: &Zalsa, id: Id, stale: &mut Vec<(crate::tracked_struct::Identity, Id)>) {
+        if stale.is_empty() {
+            return;
+        }
+        let dormant = |identity: &crate::tracked_struct::Identity, made: Id| zalsa.lookup_ingredient(identity.ingredient_index()).set_dormant(zalsa, made);
+        if self.recording.load(std::sync::atomic::Ordering::Acquire) {
+            for (identity, made) in stale.iter() {
+                dormant(identity, *made);
+            }
+            self.hold(id, stale.drain(..));
+        } else if self.has_held.load(std::sync::atomic::Ordering::Acquire)
+            && let Some(of_key) = self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&id)
+        {
+            stale.retain(|(identity, made)| {
+                let held = of_key.iter().any(|(held, _)| held == identity);
+                if held {
+                    dormant(identity, *made);
+                }
+                !held
+            });
+        }
+    }
+
     /// Keep `memo` as a result of `id` that read `read`, in place of one kept that read the same.
     fn keep_variant(&self, id: Id, read: crate::variants::Read, memo: delete::SharedBox<memo::Memo<C>>) {
         let mut variants = self.variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -526,6 +585,8 @@ where
             pending_variants: Default::default(),
             variants: Default::default(),
             given_back: Default::default(),
+            held: Default::default(),
+            has_held: Default::default(),
             has_variants: Default::default(),
             view_caster: OnceLock::new(),
             sync_table: SyncTable::new(index),
@@ -790,6 +851,14 @@ where
                 let boxed = unsafe { Box::from_raw(memo.0.as_ptr()) };
                 put_back.push((id, boxed as Box<dyn std::any::Any + Send>));
             } else {
+                // What only the flip's memo made is held: the run that makes the state's own again is seeded from that memo, and does not make it.
+                // SAFETY: The kept memo is alive until it is freed below; the one in the slot is read with the storage exclusive.
+                unsafe {
+                    let before = kept.0.as_ref().header.revisions.tracked_struct_ids().to_vec();
+                    if let Some(now) = self.get_memo_from_table_for(zalsa, id, self.memo_ingredient_index(zalsa, id)) {
+                        self.hold(id, now.header.revisions.tracked_struct_ids().iter().copied().filter(|made| !before.contains(made)));
+                    }
+                }
                 // Freed with the next revision, as a replaced memo is: a reference to it may be out.
                 let memo = std::mem::ManuallyDrop::new(kept);
                 // SAFETY: Owned by the log entry, which is not dropped; pushed once.
@@ -1487,7 +1556,7 @@ where
         if !C::PERSIST {
             return false;
         }
-        if self.has_variants.load(std::sync::atomic::Ordering::Acquire) {
+        if self.has_variants.load(std::sync::atomic::Ordering::Acquire) || self.has_held.load(std::sync::atomic::Ordering::Acquire) {
             return true;
         }
 
@@ -1859,7 +1928,8 @@ mod persistence {
 
             // The memos, and the list of edges and the sets they refer to.
             let mut kept = ingredient.variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut map = serializer.serialize_map(Some(count + 2 + kept.len()))?;
+            let held = ingredient.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut map = serializer.serialize_map(Some(count + 2 + kept.len() + held.len()))?;
             // The list of edges the sets are positions in, then the sets.
             match (&table, table_taken) {
                 (Some((universe, table)), _) => {
@@ -1961,6 +2031,13 @@ mod persistence {
                 map.serialize_entry(&format!("{KEPT}{}", id.as_bits()), &results)?;
             }
 
+            // The held structs (see `held`), an entry for each key in the order of the keys.
+            let mut keys: Vec<&Id> = held.keys().collect();
+            keys.sort_unstable_by_key(|id| id.as_bits());
+            for id in keys {
+                let of_key: Vec<(&crate::tracked_struct::Identity, u64)> = held[id].iter().map(|(identity, made)| (identity, made.as_bits())).collect();
+                map.serialize_entry(&format!("{HELD}{}", id.as_bits()), &of_key)?;
+            }
             let after_kept = started.elapsed();
             if count > 0 {
                 let stats = flattener.stats();
@@ -2166,6 +2243,9 @@ mod persistence {
         }
     }
 
+    /// The start of the key of an entry that holds the held structs of a key.
+    const HELD: &str = "held:";
+
     /// The start of the key of an entry that holds the kept results of a key.
     const KEPT: &str = "kept:";
 
@@ -2279,6 +2359,14 @@ mod persistence {
             while let Some(IngredientKey(key)) = access.next_key()? {
                 if key == "universe" {
                     universe = access.next_value()?;
+                    continue;
+                }
+                if let Some(id) = key.strip_prefix(HELD) {
+                    let id = Id::from_bits(id.parse::<u64>().map_err(de::Error::custom)?);
+                    let of_key: Vec<(crate::tracked_struct::Identity, u64)> = access.next_value()?;
+                    let of_key = of_key.into_iter().map(|(identity, made)| (identity, Id::from_bits(made))).collect();
+                    ingredient.held.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, of_key);
+                    ingredient.has_held.store(true, std::sync::atomic::Ordering::Release);
                     continue;
                 }
                 if let Some(id) = key.strip_prefix(KEPT) {

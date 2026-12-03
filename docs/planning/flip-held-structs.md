@@ -1,6 +1,7 @@
 # Flip-made structs keep their ids
 
-**Status:** in progress (2026-12-03). The working tree is red; nothing described under "Uncommitted" may be committed until its tests pass.
+**Status:** step 1 committed (2026-12-03), with 211 correctness and flip tests passing and no dead reads. Steps 2 and 3 and cause 1 are not
+started. `tests/untouched_crate_after_an_edit.rs` is untracked until it passes.
 
 Open list for the whole area: [flip-reuse-open-items.md](flip-reuse-open-items.md).
 
@@ -42,30 +43,34 @@ Order of work:
    RAM. RAM held by this state has not been measured.
 3. Spill the data of the structs themselves.
 
-## Uncommitted (step 1)
+## Step 1, as built
 
-In `vendor/salsa/src/function.rs` and `function/execute.rs`:
+In `vendor/salsa/src/`:
 
-- `held`: per maker key, the `(Identity, Id)` of structs a flip is why it stopped or started making. Saved as `held:{key}` map entries.
-- `delete_of_stale`: while a layer is recorded, stale structs are held and not deleted; after, held ones are not deleted.
-- `take_replaced_struct_makers`: structs in the flip's memo and not in the ordinary one are held.
-- `held_of`: a run is seeded with the held ids that are still there.
+- `function.rs`, `function/execute.rs`: `held` (per maker key, the `(Identity, Id)` of structs a flip is why it stopped or started making,
+  saved as `held:{key}` entries); `delete_of_stale` (while a layer is recorded, stale structs are held and not deleted; after, held ones are
+  not deleted); `take_replaced_struct_makers` holds what the flip's memo made and the ordinary one did not; `held_of` seeds a run.
+- `tracked_struct.rs`, `tracked_struct/tracked_field.rs`, `ingredient.rs`: a held struct its maker's run did not make is **dormant** (saved
+  with the slot, cleared when made again). Dormant answers as deleted to `fingerprint` (kept results), to field verification, and a read is
+  logged under `salsa::dead_read`. Without it a kept handle to a held struct was given back after its maker had stopped making it: a wrong
+  answer, caught by `a_kept_result_that_is_a_handle_to_a_struct_since_replaced_is_not_given_back`.
 
-The salsa repro for cause 2 and 51 of 52 salsa tests pass with it.
+The saved format of tracked struct slots changed (the dormant flag).
 
-**The failing test is a real wrong answer:** `a_kept_result_that_is_a_handle_to_a_struct_since_replaced_is_not_given_back`. A kept result
-holding a struct handle was guarded by "the struct is still allocated". A held struct is allocated though its maker no longer makes it, so
-the stale handle is given back.
+Found by the correctness set (16 dead reads, 5 wrong answers in `flipped_maps_parity` and `context_flips`): `seed_previous_maps` builds the
+previous definition map from every module cell salsa lists (`live_struct_ids`), and dormant cells were still listed, so a context-only
+module's stale data was seeded. Dormant structs are now left out of `entries()`. Test:
+`a_struct_only_a_flip_makes_is_not_listed_once_the_flip_is_out`. Any other host code that enumerates structs has the same obligation.
 
-**Next:** mark a held struct that the current run of its maker did not make as dormant (a flag on the tracked struct's slot, set where
-`delete_of_stale` holds it, cleared where it is made again, and saved). A dormant struct must answer as a deleted one does to everything
-that checks: `fingerprint` (kept results), and field `maybe_changed_after` (memo verification). It differs only in that its slot and id are
-not given to anything else.
+Verify with: `cargo nextest run --test salsa_variants --test salsa_lazy_save --test salsa_unchanged --test salsa_flatten --test
+salsa_memo_layer`, then the correctness set and the slow flip files under `--profile slow --no-default-features --features full`.
 
-Also to check before committing (the main risk of keeping structs): cordial deletes flip-only cells on purpose today, so that vanished block
-modules can be told (`settle_flipped_crates`, `settle_ordinary` in `src/loader/database/contexts/flip.rs`). Run `context_flips`,
-`flipped_maps_parity`, `flipped_impls_after_flips` and `cfg_atoms`, watch for `salsa::dead_read`, and add a test where a module disappears
-from a context.
+Still open from step 1:
+
+- No test makes a module **disappear from a context** between runs; a held cell for it stays allocated and dormant. The risk named for this
+  design (cordial deletes flip-only cells on purpose in `settle_flipped_crates` so vanished block modules can be told) showed only as the
+  seeding fault above in the existing suites.
+- Held structs are never released. Cleanup belongs with the kept results' (open item 4).
 
 ## Working rules that matter here
 

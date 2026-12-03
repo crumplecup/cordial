@@ -489,6 +489,10 @@ where
     /// allocated, deleted, or had a field or its generation changed since. A restored slot is not changed, and a
     /// slot that is only verified again is not: its stamps are saved as canonical ones, which do not move.
     changed: std::sync::atomic::AtomicBool,
+
+    /// Whether the struct is held (see the function ingredient's `held`) and the current run of its maker did not make it: its slot and id are no one else's, and to
+    /// whatever asks whether it is there or what it holds it answers as one that is gone. Made again, it is itself.
+    dormant: std::sync::atomic::AtomicBool,
 }
 
 // ANCHOR_END: ValueStruct
@@ -687,6 +691,7 @@ where
             // our `MemoTableTypes`.
             memos: unsafe { MemoTable::new(self.memo_table_types()) },
             changed: std::sync::atomic::AtomicBool::new(true),
+            dormant: std::sync::atomic::AtomicBool::new(false),
         };
 
         while let Some(id) = self.free_list.pop() {
@@ -757,6 +762,13 @@ where
                 "a tracked struct a memo lists is of an earlier generation of its slot, and is made again as a new one"
             );
             return Err(fields);
+        }
+        // Made: it is there again.
+        // SAFETY: `dormant` and `changed` are atomic.
+        unsafe {
+            if (*data_raw).dormant.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                (*data_raw).changed.store(true, std::sync::atomic::Ordering::Release);
+            }
         }
 
         // The protocol is:
@@ -957,8 +969,8 @@ where
         }
         let data = Self::data_raw(zalsa.table(), id);
         // A slot that has another struct since is not the one that was read, whatever it holds.
-        // SAFETY: The slot is one a dependency names; the generation is atomic.
-        if unsafe { (*data).generation.load(std::sync::atomic::Ordering::Acquire) } != id.generation() {
+        // SAFETY: The slot is one a dependency names; the generation and the mark are atomics.
+        if unsafe { (*data).generation.load(std::sync::atomic::Ordering::Acquire) != id.generation() || (*data).dormant.load(std::sync::atomic::Ordering::Acquire) } {
             return None;
         }
         // SAFETY: The slot holds the struct a dependency names; the fields are read while no revision writes them.
@@ -1128,13 +1140,15 @@ where
     /// struct's kind and id and whether it was deleted or its slot was reused, which the panic does not say.
     fn say_if_gone(&self, zalsa: &Zalsa, id: Id) {
         let state = <Self as Ingredient>::existence(self, zalsa, id);
-        if state != crate::Existence::Exists {
+        let dormant = <Self as Ingredient>::is_dormant(self, zalsa, id);
+        if state != crate::Existence::Exists || dormant {
             DEAD_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             ::tracing::error!(
                 target: "salsa::dead_read",
                 struct_kind = C::DEBUG_NAME,
                 id = id.as_bits(),
                 state = ?state,
+                dormant,
                 revision = ?zalsa.current_revision(),
                 queries = %crate::Backtrace::capture().map(|stack| stack.to_string()).unwrap_or_default(),
                 "the fields of a tracked struct that is gone are read"
@@ -1223,8 +1237,8 @@ where
             .table()
             .slots_of::<Value<C>>()
             .filter(|(_, value)| {
-                // Deleted values remain allocated for reuse with `updated_at == None`.
-                value.updated_at.load().is_some()
+                // Deleted values remain allocated for reuse with `updated_at == None`; a dormant one is allocated and not there.
+                value.updated_at.load().is_some() && !value.dormant.load(std::sync::atomic::Ordering::Acquire)
             })
             .map(|(id, value)| StructEntry {
                 value,
@@ -1310,8 +1324,27 @@ where
     fn fingerprint(&self, zalsa: &Zalsa, _db: crate::database::RawDatabase<'_>, input: Id) -> Option<u64> {
         let data = Self::data_raw(zalsa.table(), input);
         // SAFETY: The id is one a value held, of a slot of this ingredient; the generation and the mark of its last update are atomics.
-        let (generation, there) = unsafe { ((*data).generation.load(std::sync::atomic::Ordering::Acquire), (*data).updated_at.load().is_some()) };
+        let (generation, there) = unsafe {
+            ((*data).generation.load(std::sync::atomic::Ordering::Acquire), (*data).updated_at.load().is_some() && !(*data).dormant.load(std::sync::atomic::Ordering::Acquire))
+        };
         (generation == input.generation() && there).then_some(u64::from(generation))
+    }
+
+    fn set_dormant(&self, zalsa: &Zalsa, id: Id) {
+        let data = Self::data_raw(zalsa.table(), id);
+        // SAFETY: The id is of a slot of this ingredient; the marks are atomics.
+        unsafe {
+            if (*data).generation.load(std::sync::atomic::Ordering::Acquire) == id.generation() && !(*data).dormant.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                (*data).changed.store(true, std::sync::atomic::Ordering::Release);
+                self.touched.touch();
+            }
+        }
+    }
+
+    fn is_dormant(&self, zalsa: &Zalsa, id: Id) -> bool {
+        let data = Self::data_raw(zalsa.table(), id);
+        // SAFETY: As `set_dormant`.
+        unsafe { (*data).generation.load(std::sync::atomic::Ordering::Acquire) == id.generation() && (*data).dormant.load(std::sync::atomic::Ordering::Acquire) }
     }
 
     fn struct_fields_changed_after(&self, zalsa: &Zalsa, id: Id, revision: Revision) -> bool {
@@ -1802,7 +1835,7 @@ mod persistence {
         where
             S: serde::Serializer,
         {
-            let mut value = serializer.serialize_struct("Value", 5)?;
+            let mut value = serializer.serialize_struct("Value", 6)?;
 
             let Value {
                 identity,
@@ -1813,6 +1846,7 @@ mod persistence {
                 fields,
                 memos: _,
                 changed: _,
+                dormant,
             } = self;
 
             value.serialize_field("identity", &identity)?;
@@ -1820,6 +1854,7 @@ mod persistence {
             value.serialize_field("updated_at", &updated_at)?;
             value.serialize_field("revisions", &revisions)?;
             value.serialize_field("fields", &SerializeFields::<C>(fields))?;
+            value.serialize_field("dormant", &dormant.load(std::sync::atomic::Ordering::Acquire))?;
 
             value.end()
         }
@@ -1912,6 +1947,7 @@ mod persistence {
                     // our `MemoTableTypes`.
                     memos: unsafe { MemoTable::new(ingredient.memo_table_types()) },
                     changed: std::sync::atomic::AtomicBool::new(false),
+                    dormant: std::sync::atomic::AtomicBool::new(value.dormant),
                 };
 
                 // Force initialize the relevant page.
@@ -1971,6 +2007,7 @@ mod persistence {
         revisions: C::Revisions,
         #[serde(bound = "C: Configuration")]
         fields: DeserializeFields<C>,
+        dormant: bool,
     }
 
     struct DeserializeFields<C: Configuration>(C::Fields<'static>);

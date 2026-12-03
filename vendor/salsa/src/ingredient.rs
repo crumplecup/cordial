@@ -156,6 +156,16 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         false
     }
 
+    /// Mark the struct of `id` as not made by the current run of its maker (see the tracked struct's `dormant`).
+    #[doc(hidden)]
+    fn set_dormant(&self, _zalsa: &Zalsa, _id: Id) {}
+
+    /// Whether the struct of `id` is marked so.
+    #[doc(hidden)]
+    fn is_dormant(&self, _zalsa: &Zalsa, _id: Id) -> bool {
+        false
+    }
+
     /// Whether a tracked field of the struct changed after `revision`: for the ingredient of a tracked struct, and nothing else.
     #[doc(hidden)]
     fn struct_fields_changed_after(&self, _zalsa: &Zalsa, _id: Id, _revision: Revision) -> bool {
