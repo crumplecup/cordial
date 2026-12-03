@@ -918,10 +918,22 @@ where
         let (mut kept, mut not) = (0_u64, 0_u64);
         let mut keys: Vec<Id> = self.recorded.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().flatten().map(|(id, _)| *id).collect();
         keys.extend(self.recorded_created.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().copied());
+        // A query nothing has asked for yet has no view to be asked through, and no key.
+        if keys.is_empty() {
+            return (0, 0);
+        }
+        // SAFETY: `db` is the database of this ingredient.
+        let view = unsafe { self.view_caster().downcast_unchecked(db) };
         for id in keys {
+            // Verified, running nothing: a memo is kept as the answer to the values in force, and one computed before they were written, and not asked for since,
+            // is the answer to the values before them.
+            self.maybe_changed_after(view, id, zalsa.current_revision());
             let Some(memo) = self.get_memo_from_table_for(zalsa, id, self.memo_ingredient_index(zalsa, id)) else {
                 continue;
             };
+            if memo.header.verified_at.load() != zalsa.current_revision() {
+                continue;
+            }
             // A memo that made structs is not what it made, and one with no value to give back is nothing to keep.
             if (memo.value().is_none() && memo.encoded().is_none()) || memo.header.tracked_output_ids().next().is_some() {
                 continue;

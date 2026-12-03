@@ -532,3 +532,28 @@ fn a_result_is_given_back_whose_dependency_nothing_has_asked_for_yet() {
     assert_eq!(flip(&mut db), (1, 1), "not vacuous: both run the first time");
     assert_eq!(flip(&mut db), (0, 0), "a result of the flip ran again, which asking for what it read first would have saved");
 }
+
+// A result is kept only as the answer to the values in force when it is kept.
+
+#[salsa::tracked(returns(copy), persist)]
+fn asked_before_the_flip_writes(db: &dyn Database) -> usize {
+    Setting::get(db).value(db) * 7
+}
+
+#[test]
+fn a_result_from_before_the_write_is_not_kept_as_the_answer_to_what_was_written() {
+    let _serial = serial();
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 1);
+    // The layer begins, a result is first computed with the ordinary value, and only then is the flip written: nothing asks again while it is on.
+    <dyn Database>::record_memo_layer(&mut db);
+    assert_eq!(asked_before_the_flip_writes(&db), 7);
+    setting.set_value(&mut db).to(2);
+    <dyn Database>::keep_variants(&db);
+    setting.set_value(&mut db).to(1);
+    let _layer = <dyn Database>::end_memo_layer(&mut db);
+    // A later flip of the same value.
+    <dyn Database>::record_memo_layer(&mut db);
+    setting.set_value(&mut db).to(2);
+    assert_eq!(asked_before_the_flip_writes(&db), 14, "the ordinary result was given as the flip's");
+}
