@@ -2616,14 +2616,14 @@ static METHODS_ASKED: AtomicUsize = AtomicUsize::new(0);
 fn infers_every_body(db: &dyn ra_ap_hir_ty::db::HirDatabase, krate: Crate) -> usize {
     METHODS_ASKED.fetch_add(1, Ordering::SeqCst);
     let modules: Vec<_> = crate_def_map(db, krate).modules(db).flat_map(|(_, module)| module.scope.declarations().collect::<Vec<_>>()).collect();
-    modules
-        .into_iter()
-        .filter_map(|def| match def {
-            ModuleDefId::FunctionId(id) => Some(DefWithBodyId::from(id)),
-            _ => None,
-        })
-        .map(|function| ra_ap_hir_ty::InferenceResult::of(db, function))
-        .count()
+    let mut inferred = 0;
+    for def in modules {
+        if let ModuleDefId::FunctionId(id) = def {
+            let _ = ra_ap_hir_ty::InferenceResult::of(db, DefWithBodyId::from(id));
+            inferred += 1;
+        }
+    }
+    inferred
 }
 
 /// What a flip computed by asking for impls is kept, by what the impls of each key it read were, and given to the next flip of the same cfg.
