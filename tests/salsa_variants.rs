@@ -685,3 +685,22 @@ fn a_kept_result_is_compared_with_a_query_nothing_has_set_up() {
     Setting::get(&db).set_value(&mut db).to(2);
     assert_eq!(asks_in_the_flip(&db), 20);
 }
+
+/// What a save has to walk is what is not current: found once, and only that handed out to be walked.
+#[test]
+fn only_the_memos_that_are_not_current_are_walked_before_a_save() {
+    let _serial = serial();
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 1);
+    let size = Size::new(&db, 4);
+    assert_eq!((derived(&db), squares(&db).len()), (10, 4));
+    assert_eq!(<dyn Database>::unverified_persisted_memos(&db).len(), 0, "what was just computed is current");
+    // A write leaves each memo to be shown current again, and walking them shows what did not read it.
+    size.set_value(&mut db).to(5);
+    let stale = <dyn Database>::unverified_persisted_memos(&db);
+    assert!(stale.len() > 1, "not vacuous: each persisted memo is from the revision before: {stale:?}");
+    <dyn Database>::verify_memos_without_running(&db, &stale);
+    let left = <dyn Database>::unverified_persisted_memos(&db);
+    assert_eq!(left.len(), 1, "the one that read what was written stays, since nothing runs: {left:?}");
+    assert_eq!((setting.value(&db), derived(&db)), (1, 10));
+}

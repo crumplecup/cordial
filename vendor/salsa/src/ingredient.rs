@@ -110,6 +110,18 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         None
     }
 
+    /// The keys of the persisted memos that are not verified in the current revision.
+    #[doc(hidden)]
+    fn unverified_persisted(&self, _zalsa: &Zalsa, _into: &mut Vec<crate::DatabaseKeyIndex>) {}
+
+    /// Verify the memo of `input`, if it is persisted and not current.
+    ///
+    /// # Safety
+    ///
+    /// `db` is the database of this ingredient.
+    #[doc(hidden)]
+    unsafe fn verify_persisted_key(&self, _zalsa: &Zalsa, _db: crate::database::RawDatabase<'_>, _input: Id) {}
+
     /// Mark each kept result that has not been of use since the last time as idle since `now`: how many were marked.
     #[doc(hidden)]
     fn age_kept(&self, _now: u64) -> u64 {

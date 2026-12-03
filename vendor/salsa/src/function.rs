@@ -1423,6 +1423,37 @@ where
         }
     }
 
+    fn unverified_persisted(&self, zalsa: &Zalsa, into: &mut Vec<crate::DatabaseKeyIndex>) {
+        if !C::PERSIST {
+            return;
+        }
+        let current = zalsa.current_revision();
+        for entry in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa) {
+            let memo_ingredient_index = self.memo_ingredient_indices.get(entry.ingredient_index());
+            if self
+                .get_memo_from_table_for(zalsa, entry.key_index(), memo_ingredient_index)
+                .is_some_and(|memo| memo.should_serialize() && memo.header.verified_at.load() != current)
+            {
+                into.push(self.database_key_index(entry.key_index()));
+            }
+        }
+    }
+
+    unsafe fn verify_persisted_key(&self, zalsa: &Zalsa, db: RawDatabase<'_>, input: Id) {
+        let memo_ingredient_index = self.memo_ingredient_index(zalsa, input);
+        let Some(memo) = self.get_memo_from_table_for(zalsa, input, memo_ingredient_index) else {
+            return;
+        };
+        let verified_at = memo.header.verified_at.load();
+        // What another's walk went through is current by now.
+        if !memo.should_serialize() || verified_at == zalsa.current_revision() {
+            return;
+        }
+        // SAFETY: The caller guarantees `db` is this ingredient's database.
+        let db = unsafe { self.view_caster().downcast_unchecked(db) };
+        self.maybe_changed_after(db, input, verified_at);
+    }
+
     fn all_verified_now(&self, zalsa: &Zalsa) -> bool {
         if !C::PERSIST {
             return true;

@@ -940,7 +940,8 @@ impl super::SourceDatabase {
         let Ok(pool) = pool else {
             tracing::warn!("could not start the verifying threads: verifying on this one");
             ra_ap_hir::attach_db(&self.db, || {
-                <dyn salsa::Database>::verify_persisted_memos_without_running_part(&self.db, 0, 1);
+                let stale = <dyn salsa::Database>::unverified_persisted_memos(&self.db);
+                <dyn salsa::Database>::verify_memos_without_running(&self.db, &stale);
             });
             return;
         };
@@ -960,15 +961,17 @@ impl super::SourceDatabase {
                     });
                 });
         });
-        // Then the rest, a part of the memos on each thread, by walking what they read and running nothing: what is shown current
-        // by revisions is verified, and what is not is written as it is held, with its own stamps, for the next run to ask about.
-        let parts = threads * PARTS_PER_THREAD;
-        let handles: Vec<_> = (0..parts).map(|_| self.db.clone()).collect();
+        // Then the rest, by walking what they read and running nothing: what is shown current by revisions is verified, and what is not is written as it is held, with
+        // its own stamps, for the next run to ask about. Only what is not current, found once: most of a state is.
+        let stale = <dyn salsa::Database>::unverified_persisted_memos(&self.db);
+        tracing::info!(target: "cordial::cache", memos = stale.len() as u64, "the persisted memos that are not current are walked before the save");
+        let share = stale.len().div_ceil(threads * PARTS_PER_THREAD).max(1);
+        let shares: Vec<_> = stale.chunks(share).map(|memos| (self.db.clone(), memos)).collect();
         pool.install(|| {
-            handles.into_par_iter().enumerate().for_each(|(part, db)| {
+            shares.into_par_iter().for_each(|(db, memos)| {
                 tracing::dispatcher::with_default(&dispatch, || {
                     ra_ap_hir::attach_db(&db, || {
-                        verify_query_part(&db, part, parts);
+                        verify_query_part(&db, memos);
                     });
                 });
             });
@@ -1028,8 +1031,8 @@ fn verify_closure_part(db: &RootDatabase, part: usize, parts: usize) {
 }
 
 #[hotpath::measure]
-fn verify_query_part(db: &RootDatabase, part: usize, parts: usize) {
+fn verify_query_part(db: &RootDatabase, memos: &[salsa::DatabaseKeyIndex]) {
     salsa::attach(db, || {
-        <dyn salsa::Database>::verify_persisted_memos_without_running_part(db, part, parts);
+        <dyn salsa::Database>::verify_memos_without_running(db, memos);
     });
 }

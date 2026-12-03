@@ -494,6 +494,29 @@ mod persistence {
             crate::function::maybe_changed_after::running_nothing(|| self.verify_persisted_memos_part(part, parts));
         }
 
+        /// The persisted memos that are not verified in the current revision, found by looking at each once: what a save has to walk. A save that walked every memo
+        /// in each of its parts looked at all of them as many times as it had parts, to walk the few that were not current.
+        pub fn unverified_persisted_memos(&self) -> Vec<crate::DatabaseKeyIndex> {
+            let zalsa = self.zalsa();
+            let mut found = Vec::new();
+            for ingredient in zalsa.ingredients().filter(|ingredient| ingredient.is_persistable()) {
+                ingredient.unverified_persisted(zalsa, &mut found);
+            }
+            found
+        }
+
+        /// [`Self::verify_persisted_memos_without_running_part`] for the memos given, which any share of [`Self::unverified_persisted_memos`] is.
+        pub fn verify_memos_without_running(&self, memos: &[crate::DatabaseKeyIndex]) {
+            let zalsa = self.zalsa();
+            let db = crate::database::RawDatabase::from(self);
+            crate::function::maybe_changed_after::running_nothing(|| {
+                for memo in memos {
+                    // SAFETY: `self` is the database the ingredient was created with.
+                    unsafe { zalsa.lookup_ingredient(memo.ingredient_index()).verify_persisted_key(zalsa, db, memo.key_index()) };
+                }
+            });
+        }
+
         /// Set up every tracked function whose database view has been registered, without calling
         /// any. A tracked function is otherwise set up the first time it is called, and a restored
         /// memo that depends on one is verified before anything has called it: call this after
