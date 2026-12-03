@@ -109,6 +109,9 @@ impl SourceDatabase {
             let (installed, offered) = ra_ap_hir_def::nameres::install_flipped_maps(&self.db, &context.to_string());
             tracing::info!(target: "cordial::eviction", %context, installed = installed as u64, offered = offered as u64, "the maps an earlier process made of this flip");
         }
+        // What the flips replace is kept as it was, so that the ordinary state is put back and not made again: from the first write on. What is computed before it,
+        // with the ordinary cfg, is the ordinary state's and stays.
+        salsa::Database::record_memo_layer(&mut self.db);
         let _write = crate::Segment::begin("flip_write");
         let pairs = cfgs.pairs(context);
         let mut flipped = 0usize;
@@ -267,8 +270,9 @@ impl SourceDatabase {
         // What the flips replace is kept as it was, so that the ordinary state is put back and not made again.
         // And the fields of the cells the flips write: they are put back as they were, with when each was written, and not written back by running what made them.
         ra_ap_hir_def::nameres::keep_cells_over_layers(&mut self.db);
+        // And what the keys of the maps hold is said, so that what a flip computed by reading them is kept by it.
+        ra_ap_hir_def::nameres::key_kinds::describe(&mut self.db);
         ra_ap_hir_ty::method_resolution::keep_impl_cells_over_layers(&mut self.db);
-        salsa::Database::record_memo_layer(&mut self.db);
         // And the modules each crate has now are the ordinary build's, which the maps the flips make are kept against.
         let crates: Vec<InputCrate> = cfgs.cfgs().map(|(krate, _)| *krate).collect();
         ra_ap_hir_def::nameres::begin_flip_pass(&self.db, &crates);
@@ -289,7 +293,8 @@ impl SourceDatabase {
         cfgs: &LocalCfgs,
         run: Option<&mut FlipRun>,
     ) {
-        if run.is_some() {
+        let flipped = run.is_some();
+        if flipped {
             // The maps this flip made are kept, as the flip's, while they are the last the crates made.
             let crates: Vec<InputCrate> = cfgs.cfgs().map(|(krate, _)| *krate).collect();
             let kept = ra_ap_hir_def::nameres::capture_flipped_maps(&self.db, &context.to_string(), &crates);
@@ -301,6 +306,11 @@ impl SourceDatabase {
         {
             let _finish = crate::Segment::begin("finish_context");
             self.finish_context(after);
+        }
+        if flipped {
+            // What the flip computed is kept by what it read while its cfgs are in force, and given back to a later flip, or a later run, that reads the same. Last:
+            // what ending the context computes is the flip's too.
+            ra_ap_hir::attach_db(&self.db, || <dyn salsa::Database>::keep_variants(&self.db));
         }
         self.report_slots(after);
     }

@@ -1721,7 +1721,7 @@ pub fn first_crate_with_file(db: &dyn SourceDatabase, key: base_db::FileKey) -> 
         let start = table.partition_point(|(owned, _)| *owned < file.index());
         table[start..].iter().take_while(|(owned, _)| *owned == file.index()).map(|(_, krate)| *krate).collect()
     });
-    salsa::keyed::read(db, salsa::plumbing::AsId::as_id(&owners_key), salsa::plumbing::AsId::as_id(&key), durability);
+    salsa::keyed::read_of(db, nameres::key_kinds::FILE_OWNERS, salsa::plumbing::AsId::as_id(&owners_key), salsa::plumbing::AsId::as_id(&key), durability);
     let included = included_file_owners(db, owners_key);
     let start = included.partition_point(|(owned, _)| *owned < file.index());
     owners.extend(included[start..].iter().take_while(|(owned, _)| *owned == file.index()).map(|(_, krate)| *krate));

@@ -170,6 +170,8 @@ pub struct Zalsa {
 
     /// The revision a memo layer began recording in.
     layer_started: Revision,
+    /// Whether a layer is being recorded (see [`Self::record_memo_layer`]).
+    layer_recording: bool,
 
     /// Map from the type-id of an `impl Jar` to the index of its first ingredient.
     jar_map: HashMap<TypeId, IngredientIndex, BuildHasherDefault<TypeIdHasher>>,
@@ -230,6 +232,7 @@ impl Zalsa {
             runtime: Runtime::default(),
             memo_ingredient_indices: Default::default(),
             layer_started: Revision::start(),
+            layer_recording: false,
             event_callback,
             owner_index: Default::default(),
             ownership_resolvers: Default::default(),
@@ -700,6 +703,10 @@ impl Zalsa {
     /// Start keeping the memos that queries replace when they run again, so that the state before can be put back (see `Database::record_memo_layer`).
     #[doc(hidden)]
     pub fn record_memo_layer(&mut self) {
+        // One that is being recorded goes on from where it began.
+        if std::mem::replace(&mut self.layer_recording, true) {
+            return;
+        }
         self.layer_started = self.current_revision();
         for ingredient in self.ingredients() {
             ingredient.record_kept_fields();
@@ -714,6 +721,7 @@ impl Zalsa {
     #[doc(hidden)]
     pub fn end_memo_layer(&mut self) -> MemoLayer {
         let started = self.layer_started;
+        self.layer_recording = false;
         let mut tainted = FxHashMap::default();
         let mut planned: Vec<(IngredientIndex, Vec<(Id, Option<Box<dyn std::any::Any + Send>>)>)> = Vec::new();
         let mut layer = MemoLayer::default();

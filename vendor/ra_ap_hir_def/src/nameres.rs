@@ -448,7 +448,7 @@ impl DefMap {
         let key = ScopeKeyLt::new(db, module, name.clone());
         // The scope of a key is the crate of its module: making that crate's map for the first time says all its keys
         // changed, and no key of another crate.
-        salsa::keyed::read(db, module.krate(db).as_id(), key.as_id(), durability);
+        salsa::keyed::read_of(db, key_kinds::SCOPE_NAME, module.krate(db).as_id(), key.as_id(), durability);
         &data.scope
     }
 
@@ -859,6 +859,111 @@ fn cell_facet() -> Name {
 /// collected from. It is not a name that can be written, so that no lookup is of it.
 fn impls_facet() -> Name {
     Name::new_symbol_root(Symbol::intern("#impls"))
+}
+
+/// The kinds of keys the definition maps are read by, and what says what each holds now (see `salsa::keyed::read_of`), so that what read one can be kept by what it held.
+pub mod key_kinds {
+    use std::hash::{Hash as _, Hasher as _};
+
+    use super::*;
+
+    /// A name, or a facet, of a module's scope: a [`ScopeKeyLt`].
+    pub const SCOPE_NAME: u32 = 1;
+    /// The modules of a crate that a file holds: a [`FileInCrateLt`].
+    pub const MODULES_IN_FILE: u32 = 2;
+    /// The crates that have a file as a module: a `FileKey`.
+    pub const FILE_OWNERS: u32 = 3;
+
+    /// Say what the keys of the definition maps hold.
+    #[tracing::instrument(level = "debug", skip(db))]
+    pub fn describe(db: &mut dyn salsa::Database) {
+        <dyn salsa::Database>::describe_keys::<dyn SourceDatabase>(db, SCOPE_NAME, scope_name_holds);
+        <dyn salsa::Database>::describe_keys::<dyn SourceDatabase>(db, MODULES_IN_FILE, modules_in_file_holds);
+        <dyn salsa::Database>::describe_keys::<dyn SourceDatabase>(db, FILE_OWNERS, file_owners_hold);
+    }
+
+    fn number(write: impl FnOnce(&mut rustc_hash::FxHasher)) -> u64 {
+        let mut hasher = rustc_hash::FxHasher::default();
+        write(&mut hasher);
+        hasher.finish()
+    }
+
+    /// What the owner of the names compares to say whether the key changed, of the module as it is now: ids are never reused in a state, so their numbers say which.
+    ///
+    /// A describer is called while a query is being computed, to compare what a kept result of it read: it reads what owns the keys, and no query that reads them.
+    fn scope_name_holds(db: &dyn SourceDatabase, _scope: salsa::Id, key: salsa::Id) -> Option<u64> {
+        let key = ScopeKeyLt::from_id(key);
+        let holds = salsa::keyed::unrecorded(db, || {
+            // SAFETY: The module is of this database, and is not kept.
+            let module = unsafe { key.module(db).to_static() };
+            let name = key.name(db);
+            // From the table of the crate's cells, which owns the keys, and not by the module's cell or its map: those read these keys, and the one comparing may be
+            // one of them, which asking for would be a cycle.
+            let cell = crate_modules_cell(db, module.krate(db)).cells(db).get(&module).copied();
+            number(|hasher| {
+                let Some(cell) = cell else {
+                    false.hash(hasher);
+                    return;
+                };
+                true.hash(hasher);
+                if *name == cell_facet() {
+                    // Which cell, with its generation, and not whether there is one: a result that is the cell is not the answer once the module has another.
+                    cell.as_id().as_bits().hash(hasher);
+                    return;
+                }
+                let scope = &cell.data(db).scope;
+                if *name == traits_facet() {
+                    let mut traits: Vec<String> = scope.traits().map(|found| format!("{found:?}")).collect();
+                    traits.sort();
+                    traits.hash(hasher);
+                } else if *name == impls_facet() {
+                    let mut impls: Vec<String> = scope
+                        .inherent_impls()
+                        .chain(scope.trait_impls())
+                        .map(|found| format!("{found:?}"))
+                        .chain(scope.builtin_derive_impls().map(|found| format!("{found:?}")))
+                        .chain(scope.unnamed_consts().map(|found| format!("{found:?}")))
+                        .collect();
+                    impls.sort();
+                    impls.hash(hasher);
+                } else {
+                    scope.found(name).hash(hasher);
+                }
+            })
+        })
+        .0;
+        Some(holds)
+    }
+
+    fn modules_in_file_holds(db: &dyn SourceDatabase, _scope: salsa::Id, key: salsa::Id) -> Option<u64> {
+        let key = FileInCrateLt::from_id(key);
+        let holds = salsa::keyed::unrecorded(db, || {
+            let (krate, file) = (key.krate(db), key.file(db));
+            let mut found: Vec<u64> = crate_modules_cell(db, krate)
+                .cells(db)
+                .iter()
+                .filter(|(_, cell)| cell.origin(db).file_id().map(|file_id| file_id.file_id(db)) == Some(file))
+                .map(|(id, _)| id.as_id().as_bits())
+                .collect();
+            found.sort_unstable();
+            number(|hasher| found.hash(hasher))
+        })
+        .0;
+        Some(holds)
+    }
+
+    fn file_owners_hold(db: &dyn SourceDatabase, scope: salsa::Id, key: salsa::Id) -> Option<u64> {
+        let (owners_key, key) = (crate::OwnersKey::from_id(scope), base_db::FileKey::from_id(key));
+        let holds = salsa::keyed::unrecorded(db, || {
+            let file = *key.file(db);
+            let table = crate::module_file_owners_cell(db, owners_key).table(db);
+            let start = table.partition_point(|(owned, _)| *owned < file.index());
+            let owners: Vec<u64> = table[start..].iter().take_while(|(owned, _)| *owned == file.index()).map(|(_, krate)| krate.as_id().as_bits()).collect();
+            number(|hasher| owners.hash(hasher))
+        })
+        .0;
+        Some(holds)
+    }
 }
 
 /// Say, for the `cordial::keyed` target, what a key that is touched stands for: the table a stale event's `changed_key`
@@ -1448,7 +1553,7 @@ fn crate_modules_in_file<'db>(db: &'db dyn SourceDatabase, key: FileInCrateLt<'d
             .map(|(&id, _)| id)
             .collect()
     });
-    salsa::keyed::read(db, krate.as_id(), key.as_id(), durability);
+    salsa::keyed::read_of(db, key_kinds::MODULES_IN_FILE, krate.as_id(), key.as_id(), durability);
     found.sort_by_key(|id| id.as_id().as_bits());
     tracing::trace!(
         target: "cordial::scope",
@@ -1473,7 +1578,7 @@ fn crate_module_cell<'db>(db: &'db dyn SourceDatabase, module: ModuleIdLt<'db>) 
     let modules = crate_modules_cell(db, krate);
     let (cell, durability) = salsa::keyed::unrecorded(db, || modules.cells(db).get(&unsafe { module.to_static() }).copied());
     let key = ScopeKeyLt::new(db, module, cell_facet());
-    salsa::keyed::read(db, krate.as_id(), key.as_id(), durability);
+    salsa::keyed::read_of(db, key_kinds::SCOPE_NAME, krate.as_id(), key.as_id(), durability);
     cell
 }
 

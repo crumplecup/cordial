@@ -223,24 +223,29 @@ fn contexts_executed_by_two_runs(files: usize, shape: Shape) -> Result<(std::col
 }
 
 /// What only a context makes (macro calls that only it declares, and the impls they make) is saved with the state after the flips, so that the next run's flip in verifies the
-/// queries that are saved and does not make them: the expanders, the arguments, the items of the impls. What is not saved (the parse, the ast ids and the item tree of each
-/// expansion's file) is made again, and is what the context of the run after still executes.
+/// queries that are saved and does not make them: the expanders, the arguments, the items of the impls, and what each file says. What is not saved (the parse and the ast
+/// ids of a file) is made again.
 #[test]
 fn what_only_the_context_makes_and_is_saved_is_not_made_again_by_the_run_after_it() -> Result<()> {
     let (first, second) = contexts_executed_by_two_runs(1, Shape { calls: 12, ..Shape::default() })?;
     let of = |ran: &std::collections::BTreeMap<String, u64>, query: &str| ran.get(&format!("segment_executed.projection_contexts_{query}.executions")).copied().unwrap_or(0);
     // (The items of the impls are not read at all now: nothing asks for them once the keys of the functions the flip makes are not built, which read their sources.)
-    for query in ["expand_pure_macro_of", "macrocallid_macro_arg"] {
+    for query in ["expand_pure_macro_of", "macrocallid_macro_arg", "macrocallid_parse_macro_expansion", "macro_item_tree_query"] {
         assert!(of(&first, query) >= 12, "not vacuous: the first run's contexts execute {query} for each call: {first:?}");
         assert_eq!(of(&second, query), 0, "the run after executes {query} again for what only the context makes: {second:?}");
     }
-    // And the parse of what each call expands to, its ast ids and its item tree, which are not saved: the map the context's flip made is, and the flip is made from it.
-    // What is left is the files' own: the three files (the root, one more and the module of the calls) are each read in the flipped state, and each has its ast ids made for the
-    // state it is in. None of it is a call's: the calls are twelve.
-    for (query, allowed) in [("macrocallid_parse_macro_expansion", 0), ("hirfileid_ast_id_map", 6), ("macro_item_tree_query", 0)] {
-        assert!(of(&first, query) >= 12, "not vacuous: the first run's contexts make {query} for each call: {first:?}");
-        assert!(of(&second, query) <= allowed, "the run after makes {query} again for the calls: {second:?}");
-    }
+    // And what each file the context reads says.
+    assert!(of(&first, "file_item_tree_stamp") >= 1, "not vacuous: the first run's contexts execute the stamps: {first:?}");
+    assert_eq!(of(&second, "file_item_tree_stamp"), 0, "the run after executes the stamps again, which are saved: {second:?}");
+    Ok(())
+}
+
+/// What the pass reads before it writes any cfg is the ordinary state's: it stays in it, and is saved with it.
+#[test]
+fn what_is_read_before_the_cfg_is_written_is_saved_as_the_ordinary_states() -> Result<()> {
+    let (first, second) = executed_by_two_whole_runs(1, Shape { calls: 12, ..Shape::default() })?;
+    assert!(first.get("crate_files").copied().unwrap_or(0) >= 1, "not vacuous: the first run executes crate_files: {first:?}");
+    assert_eq!(second.get("crate_files").copied().unwrap_or(0), 0, "the run after executes crate_files again, which is saved: {second:?}");
     Ok(())
 }
 
