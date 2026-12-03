@@ -30,6 +30,19 @@ Run the slow one with `cargo nextest run --profile slow --no-default-features --
    run of a maker made other structs than the ordinary run, salsa leaves the flip's memo in the slot out of date; the rebuild after the
    flips is seeded from it, does not make the flip-only structs, and deletes them as stale.
 
+## Measured on the reproduction
+
+| `tests/untouched_crate_after_an_edit.rs`, executions in the flips after an edit to `app` | 3 modules in `base` | 9 modules |
+|---|---|---|
+| Before | 185 | 267 |
+| After step 1 (cause 2 fixed) | 162 | 174 |
+
+No refusal on `crate_module_cells` is left. What remains of the growth is cause 1 (`direct_facts` not kept: `read="keyed"`, then
+`persisted_evidence` refused on it). Other refusals seen in that run, not yet examined: `cfg_atom_enabled` on `cfg_options`, `file_at_path`
+on `roots`, `file_item_tree_stamp` and `attr_flag_bits` on `contents`.
+
+**Next:** cause 1.
+
 ## Decision (Erik, 2026-12-03)
 
 Keep flip-made structs allocated and give a later flip the same ids. Under RAM pressure, write to disk rather than evict ("cache instead of
