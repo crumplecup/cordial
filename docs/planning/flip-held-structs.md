@@ -55,10 +55,7 @@ leaf pass (`contexts/leaves.rs`, `read_leaves`) has the same shape.
 In the release record of 2026-12-02 (amenable) the harvest was 6.1 s after a one-line edit and 21.7 s after an edit in `amenable_core`, and
 the leaf reading 6.1 s and 17.6 s.
 
-**Proposed, not agreed:** make a file's reading in a context a saved query keyed by (file, what of the context reaches it), reading only
-through salsa. Kept results then give it back across runs as they do anything else a flip computes. The reading holds host graph node ids
-(`FunctionReading::node`), which are not stable salsa values: the query would have to say functions by their place in the file and the host
-map them to nodes. Saving `places_in` alone would not remove the walk.
+The plan for it is [saved-context-harvest.md](saved-context-harvest.md).
 
 Also open: `direct_facts` is not kept six times, reading `extern_prelude_lookup`, which gives no number at capture.
 
