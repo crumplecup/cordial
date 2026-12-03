@@ -742,6 +742,8 @@ fn what_two_contexts_add_in_turn_is_not_read_after_it_is_gone() -> Result<()> {
     })?;
     let found = reads.0.lock().unwrap().clone();
     assert!(found.is_empty(), "{found:#?}");
+    // And what compares kept results by what keys hold runs no query to say it: one that did could ask for what is being computed.
+    assert_eq!(salsa::describer_executions(), 0, "a describer of keys ran a query");
     Ok(())
 }
 

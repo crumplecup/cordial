@@ -26,3 +26,33 @@ pub(crate) fn of_bytes(bytes: &[u8]) -> u64 {
     bytes.hash(&mut hasher);
     hasher.finish()
 }
+
+#[cfg(feature = "persistence")]
+thread_local! {
+    /// While a value is being looked into: every id written in it.
+    static WRITTEN: std::cell::RefCell<Option<Vec<crate::Id>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// An id is being written: said to whoever is looking into the value it is part of.
+#[cfg(feature = "persistence")]
+pub(crate) fn said_id(id: crate::Id) {
+    WRITTEN.with(|written| {
+        if let Some(written) = written.borrow_mut().as_mut() {
+            written.push(id);
+        }
+    });
+}
+
+/// Every id `serialize` writes, wherever in the value it is: a handle is written as its id however deep it is held. `None` when it cannot be written.
+#[cfg(feature = "persistence")]
+pub(crate) fn ids_written(serialize: impl FnOnce(&mut rmp_serde::Serializer<&mut Vec<u8>>) -> Result<(), rmp_serde::encode::Error>) -> Option<Vec<crate::Id>> {
+    let before = WRITTEN.with(|written| written.borrow_mut().replace(Vec::new()));
+    let mut bytes = Vec::new();
+    let said = serialize(&mut rmp_serde::Serializer::new(&mut bytes)).ok();
+    let found = WRITTEN.with(|written| std::mem::replace(&mut *written.borrow_mut(), before));
+    said.and(found).map(|mut found| {
+        found.sort_unstable_by_key(|id| id.as_bits());
+        found.dedup();
+        found
+    })
+}

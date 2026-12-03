@@ -98,6 +98,43 @@ pub struct KeyedIngredient {
     describers: std::sync::RwLock<FxHashMap<u32, std::sync::Arc<Describer>>>,
 }
 
+thread_local! {
+    /// How many describers are running on this thread.
+    static DESCRIBING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How many queries this process has run while a describer was saying what a key holds, which none may: the one comparing holds its claim, and what a describer
+/// asks for can be the query being computed (a cycle), or ask for it.
+static DESCRIBER_EXECUTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// See [`DESCRIBER_EXECUTIONS`].
+pub fn describer_executions() -> u64 {
+    DESCRIBER_EXECUTIONS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+struct Describing;
+
+impl Describing {
+    fn enter() -> Self {
+        DESCRIBING.with(|depth| depth.set(depth.get() + 1));
+        Self
+    }
+}
+
+impl Drop for Describing {
+    fn drop(&mut self) {
+        DESCRIBING.with(|depth| depth.set(depth.get() - 1));
+    }
+}
+
+/// A query is about to run: said, and counted, if a describer asked for it.
+pub(crate) fn said_if_describing(query: &'static str) {
+    if DESCRIBING.with(std::cell::Cell::get) > 0 {
+        DESCRIBER_EXECUTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        ::tracing::error!(target: "salsa::variants", query, "a describer of keys ran a query: a describer reads what owns the keys and runs nothing");
+    }
+}
+
 /// A number for what a key, read under a scope, holds now: for a key that nothing holds too.
 pub(crate) type Describer = dyn Fn(&Zalsa, crate::database::RawDatabase<'_>, Id, Id) -> Option<u64> + Send + Sync;
 
@@ -135,6 +172,7 @@ impl KeyedIngredient {
             (*table.scope_of.get(&key)?, *table.kind_of.get(&key)?)
         };
         let describer = self.describers.read().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&kind).cloned()?;
+        let _describing = Describing::enter();
         describer(zalsa, db, scope, key)
     }
 

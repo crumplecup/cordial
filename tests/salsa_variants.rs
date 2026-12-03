@@ -333,3 +333,112 @@ fn a_result_that_read_a_value_a_restored_process_has_not_decoded_is_given_back()
     let before = BOTH.load(Ordering::Relaxed);
     assert_eq!((both(&restored), BOTH.load(Ordering::Relaxed) - before), (27, 0));
 }
+
+// Soundness: what is given back must be right even where the owner of a key says too little of what it holds, and a describer that runs a query is found out.
+
+/// A struct that is another struct when the setting is another: its identity is what the setting says.
+#[salsa::tracked(persist)]
+struct Held<'db> {
+    identity: usize,
+}
+
+#[salsa::tracked(persist)]
+struct Holder<'db> {
+    #[tracked]
+    #[returns(copy)]
+    held: Held<'db>,
+}
+
+#[salsa::tracked(returns(copy), persist)]
+fn holder(db: &dyn Database) -> Holder<'_> {
+    Holder::new(db, Held::new(db, Setting::get(db).value(db)))
+}
+
+static HELD_RUNS: AtomicUsize = AtomicUsize::new(0);
+
+/// The kind of the key of what the holder holds.
+const HELD: u32 = 2;
+
+/// The struct the holder holds, read as a module's cell is read: the handle unrecorded, and a key beside it.
+#[salsa::tracked(returns(copy), persist)]
+fn the_held(db: &dyn Database) -> Held<'_> {
+    use salsa::plumbing::AsId as _;
+    HELD_RUNS.fetch_add(1, Ordering::Relaxed);
+    let holder = holder(db);
+    let (held, durability) = salsa::keyed::unrecorded(db, || holder.held(db));
+    salsa::keyed::read_of(db, HELD, holder.as_id(), holder.as_id(), durability);
+    held
+}
+
+/// A describer that says too little: that there is a struct, and not which.
+fn something_is_held(_db: &dyn Database, _scope: salsa::Id, _key: salsa::Id) -> Option<u64> {
+    Some(1)
+}
+
+/// Write the setting, as the owner of the key does: the key changes when what is held does.
+fn write_what_is_held(db: &mut Db, setting: Setting, value: usize) {
+    use salsa::plumbing::AsId as _;
+    setting.set_value(db).to(value);
+    let key = holder(db).as_id();
+    salsa::keyed::touch(db, key);
+}
+
+#[salsa::tracked(returns(copy))]
+fn identity_of_the_held(db: &dyn Database) -> usize {
+    *the_held(db).identity(db)
+}
+
+#[test]
+fn a_kept_result_that_is_a_handle_to_a_struct_since_replaced_is_not_given_back() {
+    let _serial = serial();
+    let mut db = Db::default();
+    <dyn Database>::describe_keys::<dyn Database>(&mut db, HELD, something_is_held);
+    let setting = Setting::new(&db, 1);
+    assert_eq!(identity_of_the_held(&db), 1);
+    <dyn Database>::record_memo_layer(&mut db);
+    write_what_is_held(&mut db, setting, 2);
+    assert_eq!(identity_of_the_held(&db), 2);
+    <dyn Database>::keep_variants(&db);
+    write_what_is_held(&mut db, setting, 1);
+    let _layer = <dyn Database>::end_memo_layer(&mut db);
+    // Revisions pass in which the struct of the flip is replaced and its slot used again.
+    for value in [3, 4, 1] {
+        write_what_is_held(&mut db, setting, value);
+        assert_eq!(identity_of_the_held(&db), value);
+    }
+    write_what_is_held(&mut db, setting, 2);
+    let gone = salsa::dead_reads();
+    let runs = HELD_RUNS.load(Ordering::Relaxed);
+    assert_eq!(identity_of_the_held(&db), 2, "the handle of a struct that is not there any more was given back");
+    assert_eq!(salsa::dead_reads(), gone, "a struct that is gone was read");
+    assert!(HELD_RUNS.load(Ordering::Relaxed) > runs, "not vacuous: a result was kept that the describer alone would have given back, and it was refused for its handle");
+}
+
+/// A describer that asks a query, which it must not: asking while a result is compared can ask for the very query being computed.
+fn describes_by_asking(db: &dyn Database, _scope: salsa::Id, _key: salsa::Id) -> Option<u64> {
+    Some(asked_by_a_describer(db) as u64)
+}
+
+#[salsa::tracked(returns(copy))]
+fn asked_by_a_describer(db: &dyn Database) -> usize {
+    Setting::get(db).value(db)
+}
+
+#[test]
+fn a_describer_that_runs_a_query_is_counted() {
+    let _serial = serial();
+    let mut db = Db::default();
+    <dyn Database>::describe_keys::<dyn Database>(&mut db, HELD, describes_by_asking);
+    let setting = Setting::new(&db, 1);
+    assert_eq!(identity_of_the_held(&db), 1);
+    <dyn Database>::record_memo_layer(&mut db);
+    write_what_is_held(&mut db, setting, 2);
+    assert_eq!(identity_of_the_held(&db), 2);
+    <dyn Database>::keep_variants(&db);
+    write_what_is_held(&mut db, setting, 1);
+    let _layer = <dyn Database>::end_memo_layer(&mut db);
+    let before = salsa::describer_executions();
+    write_what_is_held(&mut db, setting, 2);
+    assert_eq!(identity_of_the_held(&db), 2);
+    assert!(salsa::describer_executions() > before, "the describer ran a query and nothing said so");
+}

@@ -1301,6 +1301,19 @@ where
         }
     }
 
+    fn is_tracked_struct(&self) -> bool {
+        true
+    }
+
+    /// Whether the slot of `input` holds the struct the id is of: its generation, if it does and the struct is there.
+    #[cfg(feature = "persistence")]
+    fn fingerprint(&self, zalsa: &Zalsa, _db: crate::database::RawDatabase<'_>, input: Id) -> Option<u64> {
+        let data = Self::data_raw(zalsa.table(), input);
+        // SAFETY: The id is one a value held, of a slot of this ingredient; the generation and the mark of its last update are atomics.
+        let (generation, there) = unsafe { ((*data).generation.load(std::sync::atomic::Ordering::Acquire), (*data).updated_at.load().is_some()) };
+        (generation == input.generation() && there).then_some(u64::from(generation))
+    }
+
     fn struct_fields_changed_after(&self, zalsa: &Zalsa, id: Id, revision: Revision) -> bool {
         let data = Self::data_raw(zalsa.table(), id);
         // SAFETY: The struct is one the memo of a key made, which is alive.

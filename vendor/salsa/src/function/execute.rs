@@ -60,7 +60,8 @@ where
         // SAFETY: The allocation is the entry's, which is not dropped.
         let mut memo = unsafe { *Box::from_raw(boxed.0.as_ptr()) };
         // The memo reads what was compared, not what it read when it was computed: queries it read that are not saved have no memo here.
-        memo.header.revisions.set_reads(read.iter().map(|&(key, _)| key));
+        let reads: Vec<_> = read.iter().filter(|(key, _)| !zalsa.lookup_ingredient(key.ingredient_index()).is_tracked_struct()).map(|&(key, _)| key).collect();
+        memo.header.revisions.set_reads(reads.into_iter());
         let current = zalsa.current_revision();
         memo.header.revisions.changed_at = current;
         memo.header.verified_at.store(current);
@@ -99,6 +100,7 @@ where
     ) -> Option<&'db Memo<C>> {
         let database_key_index = claim_guard.database_key_index();
         let zalsa = claim_guard.zalsa();
+        crate::keyed::said_if_describing(C::DEBUG_NAME);
 
         // A kept result whose dependencies all hold what they held is the answer, and is not computed again.
         #[cfg(feature = "persistence")]

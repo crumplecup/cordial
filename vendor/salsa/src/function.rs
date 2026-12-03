@@ -952,6 +952,24 @@ where
                     break;
                 }
             }
+            // And every struct the value holds a handle to, however deep: the result is only that while each is the struct it was.
+            let read = read.and_then(|mut read| {
+                let written = match memo.value() {
+                    Some(value) => crate::variants::ids_written(|serializer| C::serialize(value, serializer)),
+                    None => {
+                        let decoded = C::deserialize(&mut rmp_serde::Deserializer::new(memo.encoded()?.as_ref())).ok()?;
+                        crate::variants::ids_written(|serializer| C::serialize(&decoded, serializer))
+                    }
+                };
+                for held in written? {
+                    let index = zalsa.ingredient_index(held);
+                    let ingredient = zalsa.lookup_ingredient(index);
+                    if ingredient.is_tracked_struct() {
+                        read.push((crate::key::DatabaseKeyIndex::new(index, held), ingredient.fingerprint(zalsa, db, held)?));
+                    }
+                }
+                Some(read)
+            });
             if let Some(read) = read {
                 self.pending_variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, read);
                 kept += 1;
@@ -1738,7 +1756,8 @@ mod persistence {
                             .iter()
                             .map(|(read, memo)| {
                                 let said = read.iter().map(|(key, held)| (key.ingredient_index().as_u32(), key.key_index().as_bits(), *held)).collect();
-                                let edges: Box<[QueryEdge]> = read.iter().map(|&(key, _)| QueryEdge::input(key)).collect();
+                                // A struct the value holds is compared and not depended on.
+                                let edges: Box<[QueryEdge]> = read.iter().filter(|(key, _)| !zalsa.lookup_ingredient(key.ingredient_index()).is_tracked_struct()).map(|&(key, _)| QueryEdge::input(key)).collect();
                                 // SAFETY: The entry owns the allocation, which is alive while the map is locked.
                                 let memo = unsafe { memo.0.as_ref() };
                                 (said, memo.with_origin(PersistentQueryOrigin::shared_derived(Vec::new(), edges), zalsa.current_revision()))
