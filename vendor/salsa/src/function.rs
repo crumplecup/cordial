@@ -478,7 +478,10 @@ pub struct IngredientImpl<C: Configuration> {
     pending_variants: std::sync::Mutex<crate::hash::FxHashMap<Id, crate::variants::Read>>,
 
     /// The kept results of each key, with what each read.
-    variants: std::sync::Mutex<crate::hash::FxHashMap<Id, Vec<(crate::variants::Read, delete::SharedBox<memo::Memo<C>>)>>>,
+    variants: std::sync::Mutex<crate::hash::FxHashMap<Id, Vec<crate::variants::Kept<delete::SharedBox<memo::Memo<C>>>>>>,
+
+    /// What a state holds of a kept result that was given back, for it to be kept again as it is: one that reads the same is the same result.
+    given_back: std::sync::Mutex<crate::hash::FxHashMap<Id, (crate::variants::Read, Arc<[u8]>)>>,
 
     /// Whether there is a kept result: looked at before the map is, so that a query that runs when none is takes no lock.
     has_variants: std::sync::atomic::AtomicBool,
@@ -492,8 +495,15 @@ where
     fn keep_variant(&self, id: Id, read: crate::variants::Read, memo: delete::SharedBox<memo::Memo<C>>) {
         let mut variants = self.variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let of_key = variants.entry(id).or_default();
-        of_key.retain(|(held, _)| *held != read);
-        of_key.push((read, memo));
+        // To replace the one that reads the same, what each reads is wanted.
+        #[cfg(feature = "persistence")]
+        self.decode_kept(of_key);
+        let mut given = self.given_back.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let saved = given.get(&id).is_some_and(|(held, _)| *held == read).then(|| given.remove(&id).map(|(_, saved)| saved)).flatten();
+        of_key.retain(|kept| kept.held.as_ref().is_none_or(|(held, _)| *held != read));
+        of_key.push(crate::variants::Kept { held: Some((read, memo)), saved });
+        // What is saved of this ingredient is not what the state it was restored from holds.
+        self.touched.touch();
         self.has_variants.store(true, std::sync::atomic::Ordering::Release);
     }
 
@@ -515,6 +525,7 @@ where
             recorded_created: std::sync::Mutex::new(Vec::new()),
             pending_variants: Default::default(),
             variants: Default::default(),
+            given_back: Default::default(),
             has_variants: Default::default(),
             view_caster: OnceLock::new(),
             sync_table: SyncTable::new(index),
@@ -1780,34 +1791,11 @@ mod persistence {
                 .sum();
 
             // The memos, and the list of edges and the sets they refer to.
-            let kept = ingredient.variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut map = serializer.serialize_map(Some(count + 2 + usize::from(!kept.is_empty())))?;
+            let mut kept = ingredient.variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut map = serializer.serialize_map(Some(count + 2 + kept.len()))?;
             // The list of edges the sets are positions in, then the sets.
             map.serialize_entry("universe", &universe)?;
             map.serialize_entry("sets", &table)?;
-            // The kept results (see `crate::variants`), by key and in the order of the keys: each with what it read, which is what its memo is written reading.
-            if !kept.is_empty() {
-                let mut keys: Vec<&Id> = kept.keys().collect();
-                keys.sort_unstable_by_key(|id| id.as_bits());
-                let entries: Vec<(u64, Vec<(Vec<(u32, u64, u64)>, crate::function::memo::persistence::MappedMemo<'_, C>)>)> = keys
-                    .into_iter()
-                    .map(|id| {
-                        let of_key = kept[id]
-                            .iter()
-                            .map(|(read, memo)| {
-                                let said = read.iter().map(|(key, held)| (key.ingredient_index().as_u32(), key.key_index().as_bits(), *held)).collect();
-                                // A struct the value holds is compared and not depended on.
-                                let edges: Box<[QueryEdge]> = read.iter().filter(|(key, _)| !zalsa.lookup_ingredient(key.ingredient_index()).is_tracked_struct()).map(|&(key, _)| QueryEdge::input(key)).collect();
-                                // SAFETY: The entry owns the allocation, which is alive while the map is locked.
-                                let memo = unsafe { memo.0.as_ref() };
-                                (said, memo.with_origin(PersistentQueryOrigin::shared_derived(Vec::new(), edges), zalsa.current_revision()))
-                            })
-                            .collect();
-                        (id.as_bits(), of_key)
-                    })
-                    .collect();
-                map.serialize_entry("variants", &entries)?;
-            }
             // Second pass: each memo, with its origin as the sets are numbered, and for each run of
             // memos that is a chunk of the last state and as it was, the chunk and not the memos.
             let mut reused_chunks = 0_u64;
@@ -1872,6 +1860,29 @@ mod persistence {
                     );
                     write(&mut map, &key, memo)?;
                 }
+            }
+
+            // The kept results (see `crate::variants`), an entry for each key and in the order of the keys, so that they are cut and taken from the last state as the
+            // memos are. Each result is the bytes it has, and is encoded only when it has none.
+            let mut keys: Vec<Id> = kept.keys().copied().collect();
+            keys.sort_unstable_by_key(|id| id.as_bits());
+            for id in keys {
+                let Some(of_key) = kept.get_mut(&id) else { continue };
+                for result in of_key.iter_mut().filter(|result| result.saved.is_none()) {
+                    let Some((read, memo)) = result.held.as_ref() else { continue };
+                    let said: Vec<(u32, u64, u64)> = read.iter().map(|(key, held)| (key.ingredient_index().as_u32(), key.key_index().as_bits(), *held)).collect();
+                    // A struct the value holds is compared and not depended on.
+                    let edges: Box<[QueryEdge]> = read.iter().filter(|(key, _)| !zalsa.lookup_ingredient(key.ingredient_index()).is_tracked_struct()).map(|&(key, _)| QueryEdge::input(key)).collect();
+                    // SAFETY: The entry owns the allocation, which is alive while the map is locked.
+                    let memo = unsafe { memo.0.as_ref() };
+                    let memo = memo.with_origin(PersistentQueryOrigin::shared_derived(Vec::new(), edges), zalsa.current_revision());
+                    let bytes = rmp_serde::to_vec(&(said, memo)).map_err(serde::ser::Error::custom)?;
+                    crate::variants::ENCODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    result.saved = Some(Arc::from(bytes));
+                }
+                let mut results: Vec<AsBytes<'_>> = of_key.iter().filter_map(|result| result.saved.as_deref().map(AsBytes)).collect();
+                results.sort_unstable_by_key(|result| result.0);
+                map.serialize_entry(&format!("{KEPT}{}", id.as_bits()), &results)?;
             }
 
             if count > 0 {
@@ -2073,6 +2084,67 @@ mod persistence {
         }
     }
 
+    /// The start of the key of an entry that holds the kept results of a key.
+    const KEPT: &str = "kept:";
+
+    /// Bytes written as a byte string.
+    struct AsBytes<'a>(&'a [u8]);
+
+    impl serde::Serialize for AsBytes<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.serialize_bytes(self.0)
+        }
+    }
+
+    /// A byte string read back.
+    struct FromBytes(Vec<u8>);
+
+    impl<'de> serde::Deserialize<'de> for FromBytes {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct Bytes;
+            impl<'de> de::Visitor<'de> for Bytes {
+                type Value = FromBytes;
+
+                fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    formatter.write_str("a byte string")
+                }
+
+                fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<FromBytes, E> {
+                    Ok(FromBytes(bytes.to_vec()))
+                }
+
+                fn visit_byte_buf<E: de::Error>(self, bytes: Vec<u8>) -> Result<FromBytes, E> {
+                    Ok(FromBytes(bytes))
+                }
+            }
+            deserializer.deserialize_bytes(Bytes)
+        }
+    }
+
+    impl<C: Configuration> IngredientImpl<C> {
+        /// Decode what of `results` is only as a state has it. One that cannot be decoded is dropped, and said: its query runs.
+        pub(super) fn decode_kept(&self, results: &mut Vec<crate::variants::Kept<crate::function::delete::SharedBox<Memo<C>>>>) {
+            results.retain_mut(|result| {
+                if result.held.is_some() {
+                    return true;
+                }
+                let Some(saved) = result.saved.as_deref() else { return false };
+                match rmp_serde::from_slice::<(Vec<(u32, u64, u64)>, Memo<C>)>(saved) {
+                    Ok((said, memo)) => {
+                        let read = said.into_iter().map(|(ingredient, id, held)| (crate::key::DatabaseKeyIndex::new(IngredientIndex::new(ingredient), Id::from_bits(id)), held)).collect();
+                        crate::variants::DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        result.held = Some((read, crate::function::delete::SharedBox(NonNull::from(Box::leak(Box::new(memo))))));
+                        true
+                    }
+                    Err(error) => {
+                        ::tracing::warn!(target: "salsa::variants", query = C::DEBUG_NAME, %error, "a kept result in the state could not be decoded");
+                        false
+                    }
+                }
+            });
+        }
+    }
+
     // Slice deserializers can lend a key; reader deserializers reuse their input buffers.
     // The borrowing annotation makes Serde keep the former borrowed and own only the latter.
     #[derive(serde::Deserialize)]
@@ -2127,18 +2199,13 @@ mod persistence {
                     universe = access.next_value()?;
                     continue;
                 }
-                if key == "variants" {
-                    let entries: Vec<(u64, Vec<(Vec<(u32, u64, u64)>, Memo<C>)>)> = access.next_value()?;
-                    let variants = ingredient.variants.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    for (id, of_key) in entries {
-                        let of_key = of_key.into_iter().map(|(said, memo)| {
-                            let read = said.into_iter().map(|(ingredient, id, held)| (crate::key::DatabaseKeyIndex::new(IngredientIndex::new(ingredient), Id::from_bits(id)), held)).collect();
-                            (read, crate::function::delete::SharedBox(NonNull::from(Box::leak(Box::new(memo)))))
-                        });
-                        variants.insert(Id::from_bits(id), of_key.collect());
-                    }
-                    ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, keys = ?variants.keys().map(|id| id.as_bits()).collect::<Vec<_>>(), "kept results are restored with the state");
-                    ingredient.has_variants.store(!variants.is_empty(), std::sync::atomic::Ordering::Release);
+                if let Some(id) = key.strip_prefix(KEPT) {
+                    // Left as it is saved: decoded when its key is looked at.
+                    let id = Id::from_bits(id.parse::<u64>().map_err(de::Error::custom)?);
+                    let results: Vec<FromBytes> = access.next_value()?;
+                    let of_key = results.into_iter().map(|result| crate::variants::Kept { held: None, saved: Some(Arc::from(result.0)) }).collect();
+                    ingredient.variants.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, of_key);
+                    ingredient.has_variants.store(true, std::sync::atomic::Ordering::Release);
                     continue;
                 }
                 if key == "sets" {

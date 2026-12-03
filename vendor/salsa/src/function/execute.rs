@@ -50,13 +50,14 @@ where
             ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "nothing is kept for this key, which is computed");
             return None;
         };
+        self.decode_kept(&mut kept);
         let raw = crate::database::RawDatabase::from(db);
-        let found = kept.iter().position(|(read, _)| {
+        let found = kept.iter().position(|result| result.held.as_ref().is_some_and(|(read, _)| {
             read.iter().all(|(key, held)| zalsa.lookup_ingredient(key.ingredient_index()).fingerprint(zalsa, raw, key.key_index()) == Some(*held))
-        });
+        }));
         // Work that was done and is about to be done again: said with the first thing each kept result read that is not what it was.
         if found.is_none() && ::tracing::enabled!(target: "salsa::variants", ::tracing::Level::DEBUG) {
-            for (read, _) in &kept {
+            for (read, _) in kept.iter().filter_map(|result| result.held.as_ref()) {
                 let differs = read.iter().find(|(key, held)| zalsa.lookup_ingredient(key.ingredient_index()).fingerprint(zalsa, raw, key.key_index()) != Some(*held));
                 ::tracing::debug!(
                     target: "salsa::variants",
@@ -75,7 +76,12 @@ where
         if !kept.is_empty() {
             self.variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(id).or_default().extend(kept);
         }
-        let (read, boxed) = taken?;
+        let taken = taken?;
+        let (read, boxed) = taken.held?;
+        if let Some(saved) = taken.saved {
+            self.given_back.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, (read.clone(), saved));
+        }
+        self.touched.touch();
         let boxed = std::mem::ManuallyDrop::new(boxed);
         // SAFETY: The allocation is the entry's, which is not dropped.
         let mut memo = unsafe { *Box::from_raw(boxed.0.as_ptr()) };

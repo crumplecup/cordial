@@ -6,9 +6,44 @@
 //! no number, or reads something that has none, is run.
 
 use crate::key::DatabaseKeyIndex;
+use crate::sync::Arc;
 
 /// What each dependency of a kept memo held.
 pub(crate) type Read = Vec<(DatabaseKeyIndex, u64)>;
+
+/// One kept result of a key: as it is saved, as it is read, or both. A restore has the bytes and decodes nothing until the key is looked at, and a save writes the bytes
+/// it has, so that what did not change is the state's still and costs neither.
+pub(crate) struct Kept<M> {
+    /// What it read and its memo, once looked at or computed.
+    pub(crate) held: Option<(Read, M)>,
+    /// What a state holds of it, while it is what that was made from.
+    pub(crate) saved: Option<Arc<[u8]>>,
+}
+
+/// How many kept results this process has decoded from a state, and how many it has encoded for one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeptResults {
+    /// Decoded because their key was looked at.
+    pub decoded: u64,
+    /// Encoded because no state held them as they are.
+    pub encoded: u64,
+}
+
+#[cfg(feature = "persistence")]
+pub(crate) static DECODED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(feature = "persistence")]
+pub(crate) static ENCODED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// See [`KeptResults`].
+pub fn kept_results() -> KeptResults {
+    #[cfg(feature = "persistence")]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        KeptResults { decoded: DECODED.load(Relaxed), encoded: ENCODED.load(Relaxed) }
+    }
+    #[cfg(not(feature = "persistence"))]
+    KeptResults { decoded: 0, encoded: 0 }
+}
 
 /// A number for a value, by what it is saved as.
 #[cfg(feature = "persistence")]

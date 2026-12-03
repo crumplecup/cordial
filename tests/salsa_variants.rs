@@ -593,3 +593,41 @@ fn what_read_a_value_a_kept_result_leaves_as_it_was_is_not_run_again_after_a_res
     assert_eq!(reads_whether_set(&db), 1);
     assert_eq!(READER_RUNS.load(Ordering::Relaxed) - before, 0, "the reader ran again, and what it read is what it was");
 }
+
+// What is kept is saved as the rest is: left encoded until it is asked for, and written again as it was when it is what it was.
+
+#[test]
+fn a_restore_decodes_no_kept_result_until_one_is_asked_for() {
+    let _serial = serial();
+    let saved = save(&mut flipped_once());
+    let before = salsa::kept_results().decoded;
+    let mut db = restore(&saved);
+    assert_eq!(salsa::kept_results().decoded - before, 0, "the restore decoded a kept result");
+    Setting::get(&db).set_value(&mut db).to(2);
+    assert_eq!(derived(&db), 20);
+    assert!(salsa::kept_results().decoded > before, "not vacuous: what is asked for is decoded");
+}
+
+#[test]
+fn a_save_encodes_only_the_kept_results_that_are_not_what_the_state_had() {
+    let _serial = serial();
+    let before = salsa::kept_results().encoded;
+    let saved = save(&mut flipped_once());
+    assert!(salsa::kept_results().encoded > before, "not vacuous: a new kept result is encoded");
+    // Nothing asked: what was restored is written as it was.
+    let mut db = restore(&saved);
+    let before = salsa::kept_results().encoded;
+    let again = save(&mut db);
+    assert_eq!(salsa::kept_results().encoded - before, 0, "a result nothing asked for was encoded again");
+    // Asked, given back and kept again by the same flip: it is what the state had.
+    let mut db = restore(&again);
+    flip(&mut db, 2);
+    let before = salsa::kept_results().encoded;
+    let third = save(&mut db);
+    assert_eq!(salsa::kept_results().encoded - before, 0, "a result that was given back and kept as it was is encoded again");
+    // And it is still there.
+    let mut db = restore(&third);
+    Setting::get(&db).set_value(&mut db).to(2);
+    let runs = RUNS.load(Ordering::Relaxed);
+    assert_eq!((derived(&db), RUNS.load(Ordering::Relaxed) - runs), (20, 0));
+}

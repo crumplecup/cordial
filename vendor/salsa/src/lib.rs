@@ -351,6 +351,7 @@ pub use self::database::Database;
 #[cfg(feature = "persistence")]
 pub use self::chunks::{PlannedChunk, REUSED_PREFIX, key_digest};
 pub use self::keyed::describer_executions;
+pub use self::variants::{KeptResults, kept_results};
 pub use self::database::{Segment, SegmentHeader};
 pub use self::database_impl::DatabaseImpl;
 pub use self::durability::Durability;

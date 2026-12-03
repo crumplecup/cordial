@@ -262,6 +262,30 @@ fn a_flip_in_whose_saved_map_nothing_differs_from_lowers_only_the_roots_item_tre
     Ok(())
 }
 
+/// Saving is of the diff: once the results a context's flips keep are in the state, a run that changes nothing encodes none of them again.
+#[test]
+fn a_run_that_changes_nothing_encodes_no_kept_result_again() -> Result<()> {
+    cordial::init_tracing();
+    let root = workspace(2, Shape { calls: 12, ..Shape::default() }, "#[cfg_attr(not(kani), tracing::instrument)]")?;
+    let state = tempfile::tempdir().into_diagnostic()?;
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
+    let options = SemanticCargoOptions::default().with_cfg_contexts(vec![SemanticContextKey::enabling(["kani"])]).with_cfg_planning(CfgPlanning::Explicit);
+    let paths: Vec<PathBuf> = ["src/lib.rs", "src/m0.rs", "src/m1.rs", "src/made.rs"].iter().map(|path| root.path().join(path)).collect();
+    let run = || -> Result<u64> {
+        let before = salsa::kept_results().encoded;
+        SourceDatabase::load_saved(root.path(), &options, Some(saved.clone()))
+            .into_diagnostic()?
+            .project(&CrateTarget::new("host", root.path()), &paths)
+            .into_diagnostic()?;
+        Ok(salsa::kept_results().encoded - before)
+    };
+    let first = run()?;
+    assert!(first > 0, "not vacuous: the first run's flips keep results, and they are saved");
+    let (second, third) = (run()?, run()?);
+    assert_eq!(third, 0, "a run that changes nothing encodes kept results again (the first {first}, the second {second})");
+    Ok(())
+}
+
 /// What each region of the warm run executed of the queries named, as the run's metrics say it: the values after the run less the values after the cold one.
 fn executed_by_region(files: usize, shape: Shape, queries: &[&str]) -> Result<std::collections::BTreeMap<String, u64>> {
     cordial::init_tracing();
