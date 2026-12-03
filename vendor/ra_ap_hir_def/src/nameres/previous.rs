@@ -203,6 +203,8 @@ pub(crate) struct Built {
     pub(crate) trees: FxHashMap<FileId, Stamp>,
     /// What each file whose module defines a macro said of macros (see [`macro_stamp`]).
     pub(crate) macros: FxHashMap<FileId, MacroStamp>,
+    /// The derive helpers in scope of each item of the map.
+    pub(crate) helpers: super::DeriveHelpers,
 }
 
 /// What the cells and the record of a restored state hold of one crate's map, taken once before any map is made in the process (see [`seed_from_cells`]).
@@ -247,6 +249,9 @@ pub(crate) struct Record {
     /// What each file whose module defines a macro said of macros (see [`macro_stamp`]).
     #[serde(default)]
     pub(crate) macros: Vec<(crate::HirFileId, MacroStamp)>,
+    /// The derive helpers in scope of each item, which a module that is taken keeps (see [`super::DeriveHelpers`]).
+    #[serde(default)]
+    pub(crate) helpers: super::DeriveHelpersSaved,
 }
 
 /// What a file says of macros, in two parts that reach differently: what is written, which the modules that call a macro are made again for, and the crate's cfgs, which say
@@ -398,6 +403,7 @@ pub(crate) fn remember(
     reads: Reads,
     diagnostics: FxHashMap<ModuleId, Vec<super::diagnostics::DefDiagnostic>>,
     read: Externals,
+    helpers: super::DeriveHelpers,
 ) {
     let mut reads = reads;
     reads.locals.extend(read.local.iter().flat_map(|(reader, modules)| modules.iter().map(move |module| (*reader, *module))));
@@ -460,7 +466,7 @@ pub(crate) fn remember(
             macros.insert(file.file_id(db), macro_stamp(db, file, krate));
         }
     }
-    let built = Built { reads, externals, unattributed, read_hashes, paths, diagnostics, root: map.root, modules, trees, macros };
+    let built = Built { reads, externals, unattributed, read_hashes, paths, diagnostics, root: map.root, modules, trees, macros, helpers };
     let kept = salsa::plumbing::extension::<Previous, _>(db);
     kept.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(krate, std::sync::Arc::new(built));
     // What a restored state held of the crate is what this map replaces.
@@ -483,6 +489,7 @@ pub(crate) fn record_of_last_map(db: &dyn SourceDatabase, krate: Crate) -> Recor
             unattributed: Vec::new(),
             diagnostics: Vec::new(),
             macros: Vec::new(),
+            helpers: Vec::new(),
         },
     }
 }
@@ -558,6 +565,7 @@ impl Built {
             modules,
             trees,
             macros: record.macros.iter().filter_map(|(file, stamp)| Some((file.file_id()?.file_id(db), *stamp))).collect(),
+            helpers: record.helpers.iter().cloned().collect(),
         }
     }
 
@@ -601,6 +609,11 @@ impl Built {
             externals,
             unattributed,
             diagnostics,
+            helpers: {
+                let mut helpers: super::DeriveHelpersSaved = self.helpers.iter().map(|(item, said)| (*item, said.clone())).collect();
+                helpers.sort_by_cached_key(|(item, _)| format!("{item:?}"));
+                helpers
+            },
             macros: {
                 let mut macros: Vec<(crate::HirFileId, MacroStamp)> = self
                     .modules

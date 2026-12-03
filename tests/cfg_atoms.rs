@@ -2572,3 +2572,39 @@ fn a_changed_macro_body_reaches_the_modules_that_call_it() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// The helpers a derive from another crate brings are said of the item by the map, which keeps them for the whole map and not by module: a module taken from the map made
+/// before says them still.
+#[test]
+fn a_taken_module_keeps_the_derive_helpers_of_its_items() {
+    use ra_ap_hir_def::{AdtId, Lookup as _};
+    let _serial = SERIAL.lock().unwrap();
+    let taken = Taken::default();
+    let subscriber = tracing_subscriber::registry().with(taken.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        let dep = [("lib.rs", "#[rustc_builtin_macro]\npub macro derive($item:item) {}\n#[rustc_builtin_macro(Default, attributes(default))]\npub macro Default($item:item) {}\n")];
+        let app = [("lib.rs", "mod m;\n"), ("m.rs", "#[dep::derive(dep::Default)]\npub enum Chosen { #[default] First, Second }\n")];
+        let (mut db, _, krate) = two_crates(&dep, &app, CfgOptions::default(), CfgOptions::default());
+        let helpers = |db: &RootDatabase| -> usize {
+            let map = crate_def_map(db, krate);
+            let found = map
+                .modules(db)
+                .flat_map(|(_, module)| module.scope.declarations())
+                .find_map(|def| match def {
+                    ModuleDefId::AdtId(AdtId::EnumId(id)) => Some(id),
+                    _ => None,
+                })
+                .expect("the enum");
+            let item = found.lookup(db).id.map(|it| it.upcast());
+            map.derive_helpers_in_scope(db, item).map_or(0, <[_]>::len)
+        };
+        assert_eq!(helpers(&db), 1, "not vacuous: the derive brings its helper");
+        // The root changes, and the module under it does not.
+        let mut change = FileChange::default();
+        change.change_file(FileId::from_raw(1), Some("mod m;\npub fn added() {}\n".to_owned()));
+        let _ = change.apply(&mut db);
+        let after = helpers(&db);
+        assert!(taken.0.load(Ordering::SeqCst) > 0, "not vacuous: the module is taken");
+        assert_eq!(after, 1, "the helpers of an item of a taken module are gone");
+    });
+}

@@ -5,9 +5,8 @@ removed from here. Wrong answers come before repeated work.
 
 ## Possible wrong answers (not yet reproduced)
 
-1. **Derive helpers of a taken module.** `derive_helpers_in_scope` is a table of the whole map and is not brought from the map before when a
-   module is taken. Modules that define macros and have attribute or derive calls are walked; ones that define none may have been losing
-   their entries all along.
+1. **Derive helpers an expansion inherits.** A taken module brings the helpers of its items that have derives. An item an attribute macro made
+   from one with helpers, with no derive of its own, is not looked up. Not reproduced.
 2. **Reads outside salsa.** A kept result is matched by what it read through salsa. A query that depends on a process table (the last map
    of a crate, for one) has not been audited.
 
@@ -23,6 +22,7 @@ removed from here. Wrong answers come before repeated work.
 7. **Macro stamps are parsed for.** A file that defines a macro is parsed on each flip in to compare its stamp, which is not saved.
 8. **Trait impl keys have no describer.** A result that read an impl's key is not matched.
 9. **The root of each map is walked on every flip in.**
+16. **A module that defines macros and has derive calls is still walked**, which keeping their helpers may make unnecessary.
 10. **Item trees, ast ids and parses of real files are not saved**, nor is `extract_file`.
 11. **`places_in` and `observability_file`** run in a flip pass that changes nothing.
 12. **A dependency that exists only in a flip** and has nothing kept for it refuses what read it.

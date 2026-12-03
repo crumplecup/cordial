@@ -2826,6 +2826,17 @@ impl ModCollector<'_, '_> {
                 self.def_collector.def_map.macro_def_to_macro_id.insert(definition, mac);
             }
         }
+        // The helpers the derives of their items brought into scope, which are the map's and not their data's.
+        if let Some(shared) = self.def_collector.shared.as_ref() {
+            for (_, data) in &subtree {
+                for (item, _) in data.scope.derive_macro_invocs() {
+                    let item = item.map(|it| it.upcast());
+                    if let Some(said) = shared.built.helpers.get(&item) {
+                        self.def_collector.def_map.derive_helpers_in_scope.insert(item, said.clone());
+                    }
+                }
+            }
+        }
         for (id, mut data) in subtree {
             if own {
                 // This query made the module the last time it ran, and deletes what it does not make again: it is

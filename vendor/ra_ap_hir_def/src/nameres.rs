@@ -1423,13 +1423,18 @@ impl PartialEq for DefMapPair {
     }
 }
 
+/// The helper attributes that derives from other crates, and the built-in ones, put in scope of each item.
+pub(crate) type DeriveHelpers = FxHashMap<AstId<ast::Item>, Vec<(Name, MacroId, Either<MacroCallId, BuiltinDeriveImplId>)>>;
+
+/// [`DeriveHelpers`] as a state saves them, in an order of their own.
+pub(crate) type DeriveHelpersSaved = Vec<(AstId<ast::Item>, Vec<(Name, MacroId, Either<MacroCallId, BuiltinDeriveImplId>)>)>;
+
 /// What a crate's map says of macro definitions and derive helpers, read by whoever asks for them and by no
 /// resolution of a name.
 #[derive(Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DefMapExtras {
     pub(crate) macro_def_to_macro_id: FxHashMap<ErasedAstId, MacroId>,
-    pub(crate) derive_helpers_in_scope:
-        FxHashMap<AstId<ast::Item>, Vec<(Name, MacroId, Either<MacroCallId, BuiltinDeriveImplId>)>>,
+    pub(crate) derive_helpers_in_scope: DeriveHelpers,
 }
 
 // Independent projections backdate external and local changes separately. They share
@@ -1656,7 +1661,7 @@ pub(crate) fn crate_local_def_map(db: &dyn SourceDatabase, crate_id: Crate) -> D
     let seeded = if recalled.is_none() { previous::take_seed(db, crate_id) } else { None };
     touch_changed_names(db, crate_id, recalled.as_deref().map(|built| &built.modules).or(seeded.as_ref()), &held);
     let def_map = Arc::new(def_map);
-    previous::remember(db, crate_id, &def_map, held, reads, said, read);
+    previous::remember(db, crate_id, &def_map, held, reads, said, read, extras.derive_helpers_in_scope.clone());
     DefMapPair { def_map, local: Arc::new(local_def_map), cells: Arc::new(cells), extras: Arc::new(extras) }
 }
 
