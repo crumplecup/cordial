@@ -754,9 +754,31 @@ impl Zalsa {
                 planned.push((index, entries));
             }
         }
+        // What the flip's memos read was said while it was in force: each is kept by that and not with the layer, whether the swap takes it out of its slot or leaves it
+        // there (one that read nothing that changed, or had no memo before), in which case it is taken out here: whoever asks with the values it read is given it.
+        let pending: Vec<(IngredientIndex, Vec<(Id, crate::variants::Read)>)> =
+            self.ingredients().map(|ingredient| (ingredient.ingredient_index(), ingredient.take_pending_variants())).filter(|(_, pending)| !pending.is_empty()).collect();
         for (index, entries) in planned {
             let displaced = self.swap_entries(index, entries);
             layer.entries.push((index, displaced));
+        }
+        for (index, pending) in pending {
+            let mut reads: FxHashMap<Id, crate::variants::Read> = pending.into_iter().collect();
+            let mut taken = Vec::new();
+            for (_, entries) in layer.entries.iter_mut().filter(|(held, _)| *held == index) {
+                for (id, memo) in entries.iter_mut() {
+                    if let Some(read) = reads.remove(id)
+                        && let Some(memo) = memo.take()
+                    {
+                        taken.push((*id, read, memo));
+                    }
+                }
+            }
+            let emptied = self.swap_entries(index, reads.keys().map(|id| (*id, None)).collect());
+            taken.extend(emptied.into_iter().filter_map(|(id, memo)| Some((id, reads.remove(&id)?, memo?))));
+            for (id, read, memo) in taken {
+                self.lookup_ingredient(index).keep_taken(id, read, memo);
+            }
         }
         // And what the flip wrote in the structs whose fields are put back, after what was found out of date by them is.
         let kept: Vec<(IngredientIndex, Box<dyn std::any::Any + Send>)> =

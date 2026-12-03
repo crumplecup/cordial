@@ -803,17 +803,6 @@ where
             // SAFETY: Exclusive access: nothing borrows the memo that was in the slot, and it is owned here from now on.
             let old = unsafe { self.insert_memo_with_exclusive_access(zalsa, id, incoming, memo_ingredient_index) }
                 .map(|old| unsafe { Box::from_raw(old.as_ptr()) } as Box<dyn std::any::Any + Send>);
-            // The flip's memo, which said what it read while the flip was in force, is kept by that and not with the layer.
-            let old = match (old, self.pending_variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id)) {
-                (Some(old), Some(read)) => match old.downcast::<memo::Memo<C>>() {
-                    Ok(memo) => {
-                        self.keep_variant(id, read, delete::SharedBox(NonNull::from(Box::leak(memo))));
-                        None
-                    }
-                    Err(old) => Some(old),
-                },
-                (old, _) => old,
-            };
             displaced.push((id, old));
         }
         displaced
@@ -890,6 +879,16 @@ where
         }
         let value = memo.value()?;
         crate::variants::of_serialized(|serializer| C::serialize(value, serializer))
+    }
+
+    fn take_pending_variants(&self) -> Vec<(Id, crate::variants::Read)> {
+        std::mem::take(&mut *self.pending_variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner)).into_iter().collect()
+    }
+
+    fn keep_taken(&self, id: Id, read: crate::variants::Read, memo: Box<dyn std::any::Any + Send>) {
+        if let Ok(memo) = memo.downcast::<memo::Memo<C>>() {
+            self.keep_variant(id, read, delete::SharedBox(NonNull::from(Box::leak(memo))));
+        }
     }
 
     fn unsaved_reads(&self, zalsa: &Zalsa, input: Id) -> Option<Vec<crate::zalsa_local::QueryEdge>> {

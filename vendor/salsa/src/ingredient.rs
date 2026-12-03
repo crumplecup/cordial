@@ -117,6 +117,16 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         (0, 0)
     }
 
+    /// The keys of the memos that said what they read in a flip and are still in their slots, which stop being pending.
+    #[doc(hidden)]
+    fn take_pending_variants(&self) -> Vec<(Id, crate::variants::Read)> {
+        Vec::new()
+    }
+
+    /// Keep `memo`, taken out of the slot of `id`, as a result that read `read`.
+    #[doc(hidden)]
+    fn keep_taken(&self, _id: Id, _read: crate::variants::Read, _memo: Box<dyn std::any::Any + Send>) {}
+
     /// Whether a tracked field of the struct changed after `revision`: for the ingredient of a tracked struct, and nothing else.
     #[doc(hidden)]
     fn struct_fields_changed_after(&self, _zalsa: &Zalsa, _id: Id, _revision: Revision) -> bool {

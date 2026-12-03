@@ -272,3 +272,23 @@ fn a_result_that_read_a_key_nothing_holds_is_given_back_while_nothing_does() {
 fn a_result_that_read_a_key_nothing_held_is_computed_once_something_does() {
     assert_eq!(lookups_of_a_second_flip(vec![(2, 1)], vec![(1, 40)]), (40, 1));
 }
+
+/// A result a flip computes for what had none before, which the swap out leaves in its slot, is the flip's all the same: kept, and given back.
+#[test]
+fn a_result_first_computed_in_a_flip_is_given_back_to_a_later_process() {
+    let _serial = serial();
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 1);
+    <dyn Database>::record_memo_layer(&mut db);
+    setting.set_value(&mut db).to(2);
+    assert_eq!(derived(&db), 20);
+    <dyn Database>::keep_variants(&db);
+    setting.set_value(&mut db).to(1);
+    let _layer = <dyn Database>::end_memo_layer(&mut db);
+    assert_eq!(derived(&db), 10, "what the ordinary state computes is its own, and replaces what is in the slot");
+    let saved = save(&mut db);
+    let mut restored = restore(&saved);
+    Setting::get(&restored).set_value(&mut restored).to(2);
+    let before = RUNS.load(Ordering::Relaxed);
+    assert_eq!((derived(&restored), RUNS.load(Ordering::Relaxed) - before), (20, 0));
+}
