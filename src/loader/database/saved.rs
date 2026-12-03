@@ -783,6 +783,10 @@ impl super::SourceDatabase {
     /// of them) is kept at the flip out, and with the ordinary cfg back and the maps settled it is in this save, so that the next run's flip in verifies it and does not make it.
     #[instrument(level = "debug", skip(self))]
     pub(super) fn save_state_after_the_flips(&mut self) {
+        // Before whether to save is asked, so that a save that is made has what the run had no use for.
+        if !self.targets_follow {
+            <dyn salsa::Database>::age_kept_results(&self.db);
+        }
         if self.saved.is_none() || !self.saved_once || crate::result_store::active() {
             return;
         }

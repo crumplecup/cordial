@@ -286,6 +286,28 @@ fn a_run_that_changes_nothing_encodes_no_kept_result_again() -> Result<()> {
     Ok(())
 }
 
+/// What a run had no use for is marked once, by the run's last target and not by one that others follow.
+#[test]
+fn a_run_marks_what_it_had_no_use_for_after_its_last_target_only() -> Result<()> {
+    cordial::init_tracing();
+    let root = workspace(2, Shape { calls: 12, ..Shape::default() }, "#[cfg_attr(not(kani), tracing::instrument)]")?;
+    let state = tempfile::tempdir().into_diagnostic()?;
+    let saved = cordial::testing::state_with_base(&state.path().join("analysis-state")).into_diagnostic()?;
+    let options = SemanticCargoOptions::default().with_cfg_contexts(vec![SemanticContextKey::enabling(["kani"])]).with_cfg_planning(CfgPlanning::Explicit);
+    let paths: Vec<PathBuf> = ["src/lib.rs", "src/m0.rs", "src/m1.rs", "src/made.rs"].iter().map(|path| root.path().join(path)).collect();
+    let run = |more_follow: bool| -> Result<u64> {
+        let before = salsa::kept_results().marked;
+        let mut session = SourceDatabase::load_saved(root.path(), &options, Some(saved.clone())).into_diagnostic()?;
+        session.more_targets_follow(more_follow);
+        session.project(&CrateTarget::new("host", root.path()), &paths).into_diagnostic()?;
+        Ok(salsa::kept_results().marked - before)
+    };
+    assert_eq!(run(false)?, 0, "what the first run's flips computed is in use");
+    assert_eq!(run(true)?, 0, "a target that others follow marks nothing");
+    assert!(run(false)? > 0, "not vacuous: a run that changes nothing asks for few of the kept results, and the rest are marked");
+    Ok(())
+}
+
 /// What each region of the warm run executed of the queries named, as the run's metrics say it: the values after the run less the values after the cold one.
 fn executed_by_region(files: usize, shape: Shape, queries: &[&str]) -> Result<std::collections::BTreeMap<String, u64>> {
     cordial::init_tracing();

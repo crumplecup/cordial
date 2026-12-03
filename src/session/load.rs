@@ -227,7 +227,8 @@ pub(super) fn load_and_probe(
         let task = progress.clone();
         crate::loader::Reporter::new(move |message| task.set_message(message))
     });
-    for target in targets {
+    for (index, target) in targets.iter().enumerate() {
+        parsed_source_session.more_targets_follow(index + 1 < targets.len());
         let crate_ir = if loaders.iter().any(|loader| loader.id() == SourceLoader::ID) {
             progress.set_message(format!("Building source IR for {}", target.crate_name()));
             let built = timings.measure("pipeline", "source_ir", || {

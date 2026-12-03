@@ -390,6 +390,27 @@ mod persistence {
             crate::keyed::KeyedIngredient::describe(self.zalsa(), kind, describer);
         }
 
+        /// Say which kept results the pass that just ended had no use for: one that was neither computed nor given back since the last call, and is not marked, is idle
+        /// since the current revision. A host calls it when a pass that asks what it asks has completed, so that what a cleanup drops first is what has gone longest
+        /// unused. Returns how many were marked now.
+        pub fn age_kept_results(&self) -> u64 {
+            let zalsa = self.zalsa();
+            let now = zalsa.current_revision().as_usize() as u64;
+            let marked = zalsa.ingredients().map(|ingredient| ingredient.age_kept(now)).sum();
+            crate::variants::MARKED.fetch_add(marked, std::sync::atomic::Ordering::Relaxed);
+            ::tracing::info!(target: "salsa::variants", marked, now, "kept results the pass had no use for are marked idle");
+            marked
+        }
+
+        /// Since which revision each kept result has been idle, `None` for one in use.
+        pub fn kept_idle_since(&self) -> Vec<Option<u64>> {
+            let mut found = Vec::new();
+            for ingredient in self.zalsa().ingredients() {
+                ingredient.kept_idle_since(&mut found);
+            }
+            found
+        }
+
         /// Keep, by what each read, the results the layer being recorded has computed, while the values they read are in force: called before what a flip wrote is
         /// written back. A kept result is given back in place of running its query when everything it read holds what it held.
         ///

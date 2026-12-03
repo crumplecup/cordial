@@ -40,6 +40,7 @@ impl SourceDatabase {
             persisted_at_load: salsa::persisted_executions(),
             persisted_at_save: salsa::persisted_executions(),
             saving_after_the_flips: false,
+            targets_follow: false,
             kept_from_the_flips: 0,
             kept_by_context: std::collections::HashMap::new(),
             files_reached_by_the_flips: std::sync::atomic::AtomicU64::new(0),
@@ -50,6 +51,13 @@ impl SourceDatabase {
             #[cfg(feature = "cfg_hygiene")]
             workspace_root: None,
         }
+    }
+
+    /// Say whether the run projects more targets after the next. What a run keeps of its flips and has no use for is marked idle once, when its last target is done: marked
+    /// after each, what one target keeps was marked for not being another's, and unmarked by the next run.
+    #[instrument(level = "debug", skip(self))]
+    pub fn more_targets_follow(&mut self, follow: bool) {
+        self.targets_follow = follow;
     }
 
     /// Say future long phases through `reporter`.

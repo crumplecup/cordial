@@ -163,6 +163,8 @@ pub struct SourceDatabase {
     files_reached_by_the_flips: std::sync::atomic::AtomicU64,
     // Whether the save in progress is the one after the flips, which the log and the metrics say apart from the first: what each verifies and runs is its own.
     saving_after_the_flips: bool,
+    // Whether the run has targets after this one to project: what it has no use for is said when its last is done (see `more_targets_follow`).
+    targets_follow: bool,
     // How many it had executed when the state was last saved, so that the save after the flips can tell whether they computed anything that the first lacks.
     persisted_at_save: u64,
     // What the last pass of flips changed, as the memos it replaced and made, to be swapped back in when its flips are made again (see `finish_flips`).

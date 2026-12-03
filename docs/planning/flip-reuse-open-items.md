@@ -13,8 +13,8 @@ removed from here. Wrong answers come before repeated work.
 
 ## Kept results
 
-3. **When each was last used.** Needed before any cleanup. Must not make a run that changes nothing write anything.
-4. **Cleanup.** At exit, or sooner under storage pressure: first what can never match again, then the least recently used.
+3. **The save after the flips is skipped** when they kept few items of structure, and then what they kept by value is not saved.
+4. **Cleanup.** At exit, or sooner under storage pressure: first what can never match again, then what has been idle longest.
 5. **Chunk shortcut.** A chunk that holds kept results is hashed on every save before it is linked; a memo chunk is taken unread.
 6. **Settling.** Only what a flip computes is kept. Undoing an edit in the ordinary build computes again.
 

@@ -110,6 +110,16 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         None
     }
 
+    /// Mark each kept result that has not been of use since the last time as idle since `now`: how many were marked.
+    #[doc(hidden)]
+    fn age_kept(&self, _now: u64) -> u64 {
+        0
+    }
+
+    /// Since when each kept result has been idle, if it is.
+    #[doc(hidden)]
+    fn kept_idle_since(&self, _into: &mut Vec<Option<u64>>) {}
+
     /// Keep what the memos the layer recorded hold now depend on, while the values they read are in force (see [`crate::variants`]): how many were, and how many could not
     /// be for what they read.
     #[doc(hidden)]

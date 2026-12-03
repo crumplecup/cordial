@@ -631,3 +631,32 @@ fn a_save_encodes_only_the_kept_results_that_are_not_what_the_state_had() {
     let runs = RUNS.load(Ordering::Relaxed);
     assert_eq!((derived(&db), RUNS.load(Ordering::Relaxed) - runs), (20, 0));
 }
+
+// When each kept result was last of use, said so that a run that changes nothing writes nothing.
+
+#[test]
+fn a_kept_result_is_marked_idle_once_and_unmarked_when_it_is_of_use() {
+    let _serial = serial();
+    let mut db = flipped_once();
+    assert_eq!(<dyn Database>::age_kept_results(&db), 0, "what was just computed is in use");
+    let kept = <dyn Database>::kept_idle_since(&db).len();
+    assert!(kept > 0, "not vacuous: results are kept");
+    let saved = save(&mut db);
+
+    // A pass that asks for none of them marks each, once.
+    let mut db = restore(&saved);
+    let counts = salsa::kept_results();
+    assert_eq!(<dyn Database>::age_kept_results(&db), kept as u64);
+    assert_eq!(<dyn Database>::age_kept_results(&db), 0, "a result already marked is marked again");
+    assert!(<dyn Database>::kept_idle_since(&db).iter().all(Option::is_some));
+    let marked = save(&mut db);
+    let after = salsa::kept_results();
+    assert_eq!((after.decoded, after.encoded), (counts.decoded, counts.encoded), "marking decoded or encoded a result");
+
+    // The marks are saved, and one that is given back is in use again.
+    let mut db = restore(&marked);
+    assert!(<dyn Database>::kept_idle_since(&db).iter().all(Option::is_some), "the marks are saved");
+    flip(&mut db, 2);
+    let _ = <dyn Database>::age_kept_results(&db);
+    assert!(<dyn Database>::kept_idle_since(&db).iter().any(Option::is_none), "what was given back is in use again");
+}

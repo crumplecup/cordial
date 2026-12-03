@@ -132,6 +132,7 @@ impl SourceDatabase {
             persisted_at_load: salsa::persisted_executions(),
             persisted_at_save: salsa::persisted_executions(),
             saving_after_the_flips: false,
+            targets_follow: false,
             kept_from_the_flips: 0,
             kept_by_context: std::collections::HashMap::new(),
             files_reached_by_the_flips: std::sync::atomic::AtomicU64::new(0),

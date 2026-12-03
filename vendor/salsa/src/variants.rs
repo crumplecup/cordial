@@ -18,6 +18,11 @@ pub(crate) struct Kept<M> {
     pub(crate) held: Option<(Read, M)>,
     /// What a state holds of it, while it is what that was made from.
     pub(crate) saved: Option<Arc<[u8]>>,
+    /// The revision since which no pass has had a use for it, said once (see `Database::age_kept_results`): beside the bytes, so that saying it encodes nothing, and
+    /// changed only when it stops or starts being of use, so that a pass that changes nothing writes nothing.
+    pub(crate) idle_since: Option<u64>,
+    /// Computed or given back and kept again since the last time results were aged.
+    pub(crate) used: bool,
 }
 
 /// How many kept results this process has decoded from a state, and how many it has encoded for one.
@@ -27,22 +32,25 @@ pub struct KeptResults {
     pub decoded: u64,
     /// Encoded because no state held them as they are.
     pub encoded: u64,
+    /// Marked idle (see `Database::age_kept_results`).
+    pub marked: u64,
 }
 
 #[cfg(feature = "persistence")]
 pub(crate) static DECODED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "persistence")]
 pub(crate) static ENCODED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static MARKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// See [`KeptResults`].
 pub fn kept_results() -> KeptResults {
     #[cfg(feature = "persistence")]
     {
         use std::sync::atomic::Ordering::Relaxed;
-        KeptResults { decoded: DECODED.load(Relaxed), encoded: ENCODED.load(Relaxed) }
+        KeptResults { decoded: DECODED.load(Relaxed), encoded: ENCODED.load(Relaxed), marked: MARKED.load(Relaxed) }
     }
     #[cfg(not(feature = "persistence"))]
-    KeptResults { decoded: 0, encoded: 0 }
+    KeptResults { decoded: 0, encoded: 0, marked: MARKED.load(std::sync::atomic::Ordering::Relaxed) }
 }
 
 /// A number for a value, by what it is saved as.

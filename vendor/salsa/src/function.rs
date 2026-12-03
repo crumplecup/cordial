@@ -501,7 +501,7 @@ where
         let mut given = self.given_back.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let saved = given.get(&id).is_some_and(|(held, _)| *held == read).then(|| given.remove(&id).map(|(_, saved)| saved)).flatten();
         of_key.retain(|kept| kept.held.as_ref().is_none_or(|(held, _)| *held != read));
-        of_key.push(crate::variants::Kept { held: Some((read, memo)), saved });
+        of_key.push(crate::variants::Kept { held: Some((read, memo)), saved, idle_since: None, used: true });
         // What is saved of this ingredient is not what the state it was restored from holds.
         self.touched.touch();
         self.has_variants.store(true, std::sync::atomic::Ordering::Release);
@@ -947,6 +947,25 @@ where
     }
 
     #[cfg(feature = "persistence")]
+    fn age_kept(&self, now: u64) -> u64 {
+        let mut kept = self.variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut marked = 0;
+        for result in kept.values_mut().flatten() {
+            if !std::mem::take(&mut result.used) && result.idle_since.is_none() {
+                result.idle_since = Some(now);
+                marked += 1;
+            }
+        }
+        if marked > 0 {
+            self.touched.touch();
+        }
+        marked
+    }
+
+    fn kept_idle_since(&self, into: &mut Vec<Option<u64>>) {
+        into.extend(self.variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().flatten().map(|result| result.idle_since));
+    }
+
     fn keep_variants(&self, zalsa: &Zalsa, db: RawDatabase<'_>) -> (u64, u64) {
         if !C::PERSIST || !self.recording.load(std::sync::atomic::Ordering::Acquire) {
             return (0, 0);
@@ -1880,8 +1899,8 @@ mod persistence {
                     crate::variants::ENCODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     result.saved = Some(Arc::from(bytes));
                 }
-                let mut results: Vec<AsBytes<'_>> = of_key.iter().filter_map(|result| result.saved.as_deref().map(AsBytes)).collect();
-                results.sort_unstable_by_key(|result| result.0);
+                let mut results: Vec<(Option<u64>, AsBytes<'_>)> = of_key.iter().filter_map(|result| result.saved.as_deref().map(|saved| (result.idle_since, AsBytes(saved)))).collect();
+                results.sort_unstable_by_key(|result| result.1.0);
                 map.serialize_entry(&format!("{KEPT}{}", id.as_bits()), &results)?;
             }
 
@@ -2202,8 +2221,8 @@ mod persistence {
                 if let Some(id) = key.strip_prefix(KEPT) {
                     // Left as it is saved: decoded when its key is looked at.
                     let id = Id::from_bits(id.parse::<u64>().map_err(de::Error::custom)?);
-                    let results: Vec<FromBytes> = access.next_value()?;
-                    let of_key = results.into_iter().map(|result| crate::variants::Kept { held: None, saved: Some(Arc::from(result.0)) }).collect();
+                    let results: Vec<(Option<u64>, FromBytes)> = access.next_value()?;
+                    let of_key = results.into_iter().map(|(idle_since, result)| crate::variants::Kept { held: None, saved: Some(Arc::from(result.0)), idle_since, used: false }).collect();
                     ingredient.variants.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, of_key);
                     ingredient.has_variants.store(true, std::sync::atomic::Ordering::Release);
                     continue;

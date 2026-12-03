@@ -33,6 +33,8 @@ struct Slot {
 /// It owns the run's single source database, created on first use because most
 /// views never need one, and the cached results that let a run skip loading it.
 pub(in crate::loader::source) struct CacheToken {
+    // Whether the run projects more targets after the one it is on (see `SourceDatabase::more_targets_follow`).
+    targets_follow: std::sync::atomic::AtomicBool,
     id: u64,
     slot: Mutex<Slot>,
     recipe: Mutex<Option<LoadRecipe>>,
@@ -53,6 +55,7 @@ impl Default for CacheToken {
     fn default() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
+            targets_follow: Default::default(),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             slot: crate::sync::mutex!(Slot::default(), "cache-token-slot"),
             recipe: crate::sync::mutex!(None, "cache-token-recipe"),
@@ -182,7 +185,11 @@ impl CacheToken {
                 "crate IR {name}: no cache key; analysing from scratch"
             ));
         }
-        let ir = self.with_loaded_database(|database| database.project_target(target))?;
+        let follow = self.targets_follow.load(std::sync::atomic::Ordering::Relaxed);
+        let ir = self.with_loaded_database(|database| {
+            database.more_targets_follow(follow);
+            database.project_target(target)
+        })?;
         if let Some(cache) = &cache
             && let Err(error) = cache.write_crate_ir(name, &ir)
         {
@@ -359,6 +366,12 @@ impl ParsedSourceSession {
         });
         *locked(&session.token.cache) = cache.map(Arc::new);
         session
+    }
+
+    /// Say whether more targets are projected after the next (see `SourceDatabase::more_targets_follow`).
+    #[tracing::instrument(level = "trace", skip(self))]
+    pub(crate) fn more_targets_follow(&self, follow: bool) {
+        self.token.targets_follow.store(follow, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Say the database's long phases and cache decisions through `reporter`.
