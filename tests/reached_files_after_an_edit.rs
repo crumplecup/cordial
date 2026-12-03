@@ -308,6 +308,19 @@ fn a_run_marks_what_it_had_no_use_for_after_its_last_target_only() -> Result<()>
     Ok(())
 }
 
+/// What a flip computes is saved whether or not it declares anything the ordinary build does not: here the context only takes an attribute off, in several files, and the run
+/// after computes none of what the first one's flip did that is saved.
+#[test]
+fn what_a_flip_that_declares_nothing_computes_is_saved() -> Result<()> {
+    let (first, second) = contexts_executed_by_two_runs(4, Shape::default())?;
+    let of = |ran: &std::collections::BTreeMap<String, u64>| -> u64 {
+        ["attr_flag_bits", "direct_facts", "file_item_tree_stamp"].iter().map(|query| ran.get(&format!("segment_executed.projection_contexts_{query}.executions")).copied().unwrap_or(0)).sum()
+    };
+    assert!(of(&first) >= 4, "not vacuous: the first run's flip computes saved results for each file: {first:?}");
+    assert_eq!(of(&second), 0, "the run after computes them again: {second:?}");
+    Ok(())
+}
+
 /// What each region of the warm run executed of the queries named, as the run's metrics say it: the values after the run less the values after the cold one.
 fn executed_by_region(files: usize, shape: Shape, queries: &[&str]) -> Result<std::collections::BTreeMap<String, u64>> {
     cordial::init_tracing();
@@ -351,7 +364,8 @@ fn putting_the_ordinary_cfg_back_lowers_no_item_tree_again() -> Result<()> {
     let by_region = executed_by_region(4, Shape::default(), &["file_item_tree_query"])?;
     let lowered_when_it_flips_out: u64 = by_region.iter().filter(|(name, _)| name.contains("finish_flips")).map(|(_, count)| *count).sum();
     let lowered_when_it_flips_in: u64 = by_region.iter().filter(|(name, _)| name.contains("projection_contexts_")).map(|(_, count)| *count).sum();
-    assert!(lowered_when_it_flips_in >= 4, "not vacuous: the flip in lowers the trees of the files it reaches: {by_region:?}");
+    // Not the trees of the files the edit left alone: what the flips computed of them is saved after them.
+    assert!(lowered_when_it_flips_in >= 1, "not vacuous: the flip in lowers the tree of what the edit reached: {by_region:?}");
     assert_eq!(lowered_when_it_flips_out, 0, "the flip out lowers item trees again: {by_region:?}");
     Ok(())
 }

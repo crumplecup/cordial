@@ -790,24 +790,12 @@ impl super::SourceDatabase {
         if self.saved.is_none() || !self.saved_once || crate::result_store::active() {
             return;
         }
-        // The state is saved as a diff on the last save, so what it costs is what changed since: with no persisted query run since, there is nothing to add. What it adds to the
-        // next run is not yet all gain: a module's data that a flip wrote and wrote back is dated by the write, and what read it is saved out of date and runs again, for each file
-        // the flips reached. It is made when what the flips kept since the last save (what the next run's flip in would make again) is more than the files that costs, and not for one
-        // gated function in a crate of many files. When a write back restores what it wrote over, this is only the first check.
-        let files = self.files_reached_by_the_flips.load(std::sync::atomic::Ordering::Relaxed);
-        if self.kept_from_the_flips <= files || salsa::persisted_executions() == self.persisted_at_save {
-            tracing::info!(
-                target: "cordial::cache",
-                kept = self.kept_from_the_flips,
-                files,
-                persisted_executed = salsa::persisted_executions().saturating_sub(self.persisted_at_save),
-                "the state is not saved after these flips: what they kept since the last save is not more than the files it costs to verify"
-            );
+        // The state is saved as a diff on the last save, so what it costs is what changed since: with no persisted query run since, there is nothing to add. Whatever the flips
+        // computed is saved, whether or not they declare anything the ordinary build does not: a write back puts the fields it wrote over as they were, with their dates.
+        if salsa::persisted_executions() == self.persisted_at_save {
+            tracing::info!(target: "cordial::cache", "the state is not saved after these flips: nothing that is saved has run since it was last saved");
             return;
         }
-        // What is kept and read from here is counted from this save.
-        self.kept_from_the_flips = 0;
-        self.files_reached_by_the_flips.store(0, std::sync::atomic::Ordering::Relaxed);
         let _save = crate::Segment::begin("save_after_flips");
         // What each crate of the workspace's map was made from is the settled ordinary map's now.
         ra_ap_hir_def::nameres::prime_crate_records(&self.db, &ra_ap_ide_db::base_db::all_crates(&self.db));

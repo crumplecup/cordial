@@ -13,7 +13,7 @@ removed from here. Wrong answers come before repeated work.
 
 ## Kept results
 
-3. **The save after the flips is skipped** when they kept few items of structure, and then what they kept by value is not saved.
+3. **What the save after the flips costs** now that it is made whenever something saved ran. Not measured.
 4. **Cleanup.** At exit, or sooner under storage pressure: first what can never match again, then what has been idle longest.
 5. **Chunk shortcut.** A chunk that holds kept results is hashed on every save before it is linked; a memo chunk is taken unread.
 6. **Settling.** Only what a flip computes is kept. Undoing an edit in the ordinary build computes again.
@@ -28,3 +28,4 @@ removed from here. Wrong answers come before repeated work.
 12. **A dependency that exists only in a flip** and has nothing kept for it refuses what read it.
 13. **The registry dump runs cargo** on any change of a token.
 14. **Memos computed in a process are encoded again at its next save.**
+15. **What only the flip declares is counted for a log line** in every context.

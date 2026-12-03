@@ -240,7 +240,7 @@ impl SourceDatabase {
 
     /// What the flipped crates declare that the ordinary build does not: the expansions of a macro call only the flip declares, and the impls and items they make. It is kept in the
     /// saved state and not forgotten: its ids are never deleted, its queries that are saved are guarded against a module the map does not have, what the tool saved of it is
-    /// saved with it, and what the next run's flip in would make again is then verified and not made. It is counted here, for the save after the flips to say whether it pays.
+    /// saved with it, and what the next run's flip in would make again is then verified and not made.
     #[instrument(level = "debug", skip(self, ordinary))]
     pub(super) fn say_what_only_the_flip_declares(&mut self, ordinary: &Ordinary, context: &SemanticContextKey) {
         let _declared = crate::Segment::begin("declared_keys");
@@ -251,10 +251,9 @@ impl SourceDatabase {
             before_total += before.len() as u64;
             kept += declared.iter().filter(|key| !before.contains(*key)).count() as u64;
         }
-        let was = self.kept_by_context.insert(context.to_string(), kept).unwrap_or(0);
-        self.kept_from_the_flips += kept.saturating_sub(was);
         tracing::info!(
             target: "cordial::eviction",
+            %context,
             declared_flipped = now,
             declared_ordinary = before_total,
             declared_only_flipped_and_kept = kept,

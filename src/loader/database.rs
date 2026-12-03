@@ -155,12 +155,6 @@ pub struct SourceDatabase {
     // How many persisted queries the process had executed when this session was made, so that
     // a restored session can tell whether it has computed anything a saved state lacks.
     persisted_at_load: u64,
-    // How many items only a flip declared it has kept in the database at the flip out since the state was last saved (see `declared_only_when_flipped`): what the save after the flips
-    // is for. What a context kept is counted as what it kept more than the last time it was counted, so that a pass of flips that finds what an earlier one kept adds nothing.
-    kept_from_the_flips: u64,
-    kept_by_context: std::collections::HashMap<String, u64>,
-    // How many files the flips since then read (or were given the reading of): what verifying the state after them costs, for each of them.
-    files_reached_by_the_flips: std::sync::atomic::AtomicU64,
     // Whether the save in progress is the one after the flips, which the log and the metrics say apart from the first: what each verifies and runs is its own.
     saving_after_the_flips: bool,
     // Whether the run has targets after this one to project: what it has no use for is said when its last is done (see `more_targets_follow`).
