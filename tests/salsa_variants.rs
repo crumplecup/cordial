@@ -704,3 +704,55 @@ fn only_the_memos_that_are_not_current_are_walked_before_a_save() {
     assert_eq!(left.len(), 1, "the one that read what was written stays, since nothing runs: {left:?}");
     assert_eq!((setting.value(&db), derived(&db)), (1, 10));
 }
+
+/// The table of dependency sets an ingredient is saved with is part of what the last state wrote, and is taken from it when no set is new, as its memos are.
+#[test]
+fn the_table_of_sets_is_taken_from_the_last_state_when_no_set_is_new() {
+    let _serial = serial();
+    let mut db = Db::default();
+    Setting::new(&db, 1);
+    assert_eq!(derived(&db), 10);
+    let first = save(&mut db);
+    let keys = |bytes: &[u8]| -> Vec<String> {
+        struct Keys<'a>(&'a mut Vec<String>);
+        impl<'de> serde::de::Visitor<'de> for Keys<'_> {
+            type Value = ();
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a map")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
+                let mut found = Vec::new();
+                // To where the bytes end: a chunk that is taken stands as one entry, and the map's header counts those it stands for, which the tool that writes the
+                // state accounts for and a plain decoding does not.
+                while let Ok(Some(key)) = map.next_key::<String>() {
+                    if map.next_value::<serde::de::IgnoredAny>().is_err() {
+                        break;
+                    }
+                    found.push(key);
+                }
+                *self.0 = found;
+                Ok(())
+            }
+        }
+        let mut found = Vec::new();
+        // The decoding ends in an error where the header counts more than the bytes hold, with the keys it read kept.
+        let _ = serde::Deserializer::deserialize_map(&mut rmp_serde::Deserializer::new(bytes), Keys(&mut found));
+        found
+    };
+    // As the tool says it cut them: each ingredient that has a table, as one chunk of all its entries.
+    let planned: Vec<(u32, Vec<salsa::PlannedChunk>)> = first
+        .segments
+        .iter()
+        .map(|(index, bytes)| (*index, keys(bytes)))
+        .filter(|(_, keys)| keys.first().is_some_and(|key| key == "universe"))
+        .map(|(index, keys)| (index, vec![salsa::PlannedChunk { first_key: keys[0].clone(), entries: keys.len() as u64, keys: salsa::key_digest(keys.iter().map(String::as_str)) }]))
+        .collect();
+    assert!(!planned.is_empty(), "not vacuous: an ingredient is saved with a table");
+    let mut db = restore(&first);
+    <dyn Database>::set_chunk_plan(&mut db, planned.clone());
+    let again = save(&mut db);
+    for (index, _) in &planned {
+        let written = again.segments.iter().find(|(found, _)| found == index).map(|(_, bytes)| keys(bytes)).unwrap_or_default();
+        assert_eq!(written, [format!("{}0", salsa::REUSED_PREFIX)], "the table was written again, and not taken");
+    }
+}

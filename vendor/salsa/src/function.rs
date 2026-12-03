@@ -1835,11 +1835,25 @@ mod persistence {
                 }
             }
             let after_memos = started.elapsed();
-            let (universe, table) = flattener.localize(&distinct);
+            // The table of sets is the last state's when no set is new: the sets it had, in the order it had them, are what its universe was made from. It is taken
+            // with the chunk it is in, and not made and written again, when that chunk is the plan's first and the memos that share it hold.
+            let table_taken: Option<(usize, usize)> = plan
+                .as_ref()
+                .zip(keeping)
+                .filter(|(_, (_, restored))| distinct.len() == *restored as usize)
+                .and_then(|(plan, _)| {
+                    let (index, chunk) = plan.iter().enumerate().find(|(_, chunk)| chunk.first_key == "universe")?;
+                    let memos = usize::try_from(chunk.entries.checked_sub(2)?).ok()?;
+                    let sharing = items.get(..memos)?;
+                    (sharing.iter().all(|item| item.2)
+                        && crate::chunks::key_digest(["universe", "sets"].into_iter().chain(sharing.iter().map(|item| item.0.as_str()))) == chunk.keys)
+                        .then_some((index, memos))
+                });
+            let table = table_taken.is_none().then(|| flattener.localize(&distinct));
             let after_localize = started.elapsed();
             let set_edges: u64 = table
                 .iter()
-                .flatten()
+                .flat_map(|(_, table)| table.iter().flatten())
                 .map(|(_, length)| u64::from(*length))
                 .sum();
 
@@ -1847,12 +1861,19 @@ mod persistence {
             let mut kept = ingredient.variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut map = serializer.serialize_map(Some(count + 2 + kept.len()))?;
             // The list of edges the sets are positions in, then the sets.
-            map.serialize_entry("universe", &universe)?;
-            map.serialize_entry("sets", &table)?;
+            match (&table, table_taken) {
+                (Some((universe, table)), _) => {
+                    map.serialize_entry("universe", universe)?;
+                    map.serialize_entry("sets", table)?;
+                }
+                (None, Some((index, _))) => map.serialize_entry(&format!("{}{index}", crate::chunks::REUSED_PREFIX), &())?,
+                (None, None) => {}
+            }
+            let after_table = started.elapsed();
             // Second pass: each memo, with its origin as the sets are numbered, and for each run of
             // memos that is a chunk of the last state and as it was, the chunk and not the memos.
-            let mut reused_chunks = 0_u64;
-            let mut reused_memos = 0_u64;
+            let mut reused_chunks = u64::from(table_taken.is_some());
+            let mut reused_memos = table_taken.map_or(0, |(_, memos)| memos as u64);
             let mut write = |map: &mut S::SerializeMap, key: &str, memo: &Memo<C>| -> Result<(), S::Error> {
                 let number = |set: &LeafSet| numbers[&Arc::as_ptr(set)];
                 let origin = match flat_of(memo, &mut flattener) {
@@ -1876,7 +1897,7 @@ mod persistence {
                     .enumerate()
                     .map(|(index, chunk)| (chunk.first_key.as_str(), (index, chunk)))
                     .collect();
-                let mut at = 0;
+                let mut at = table_taken.map_or(0, |(_, memos)| memos);
                 while at < items.len() {
                     let (key, memo, clean) = &items[at];
                     if *clean
@@ -1915,6 +1936,8 @@ mod persistence {
                 }
             }
 
+            let after_written = started.elapsed();
+
             // The kept results (see `crate::variants`), an entry for each key and in the order of the keys, so that they are cut and taken from the last state as the
             // memos are. Each result is the bytes it has, and is encoded only when it has none.
             let mut keys: Vec<Id> = kept.keys().copied().collect();
@@ -1938,26 +1961,29 @@ mod persistence {
                 map.serialize_entry(&format!("{KEPT}{}", id.as_bits()), &results)?;
             }
 
+            let after_kept = started.elapsed();
             if count > 0 {
                 let stats = flattener.stats();
-                let held_runs: u64 = table.iter().map(|set| set.len() as u64).sum();
+                // Of what is written: none when the table is taken.
+                let held_runs: u64 = table.iter().flat_map(|(_, table)| table.iter()).map(|set| set.len() as u64).sum();
                 crate::flatten::note_breadth(C::DEBUG_NAME, flattener.breadth(12));
                 ::tracing::info!(
                     target: "salsa::persistence",
                     ingredient = C::DEBUG_NAME,
                     memos = count,
-                    sets = table.len(),
+                    sets = distinct.len(),
+                    table_taken = table_taken.is_some(),
                     set_edges,
                     set_runs = held_runs,
                     own_edges,
                     walked = stats.walked - before.walked,
                     reused = stats.reused - before.reused,
                     incomplete = stats.incomplete - before.incomplete,
-                    universe = universe.len() as u64,
-                    distinct_sets = table.len(),
+                    universe = table.as_ref().map_or(0, |(universe, _)| universe.len() as u64),
+                    distinct_sets = distinct.len(),
                     held_runs,
                     held_bytes = held_runs * 8,
-                    widest_set_runs = table.iter().map(|set| set.len() as u64).max().unwrap_or(0),
+                    widest_set_runs = table.iter().flat_map(|(_, table)| table.iter()).map(|set| set.len() as u64).max().unwrap_or(0),
                     kept_results = flattener.kept(),
                     reused_chunks,
                     reused_memos,
@@ -1974,6 +2000,9 @@ mod persistence {
                     micros_restored_sets = u64::try_from(after_restored_sets.as_micros()).unwrap_or(u64::MAX),
                     micros_flattening_memos = u64::try_from((after_memos - after_restored_sets).as_micros()).unwrap_or(u64::MAX),
                     micros_localizing = u64::try_from((after_localize - after_memos).as_micros()).unwrap_or(u64::MAX),
+                    micros_table = u64::try_from((after_table - after_localize).as_micros()).unwrap_or(u64::MAX),
+                    micros_writing_memos = u64::try_from((after_written - after_table).as_micros()).unwrap_or(u64::MAX),
+                    micros_writing_kept = u64::try_from((after_kept - after_written).as_micros()).unwrap_or(u64::MAX),
                     micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
                     "flattened the dependencies of the persisted memos"
                 );

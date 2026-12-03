@@ -12,8 +12,11 @@ removed from here. Wrong answers come before repeated work.
 
 ## Kept results
 
-3. **A save costs the whole state, not its diff.** Verification walks only what is not current now (1.4 s to 0.17 s on a specimen). The write is
-   still 0.7 to 1.3 s there, and a restore 3 s, with the sysroot's memos in both.
+3. **A save costs the whole state, not its diff.** Verification walks only what is not current, and the table of sets is taken when no set is new.
+   What is left on a specimen, where a write is 0.3 to 0.9 s and a restore 3 s:
+   - Interned ids have no chunk reuse: one new value encodes the whole ingredient again (`MacroCallId`, `FunctionId`, `ImplId`,
+     `SyntaxContextImpl`, some 0.4 s in a save that added a few).
+   - One new set writes the whole table of its ingredient again (0.25 s for the trait impls).
 17. **Tests load the real sysroot.** `cargo_config` always discovers it, so each whole run of a test restores and saves the state of
    `core`, `alloc` and `std`; analysing the specimen is under 1 s of an 18 s test of two runs. A small sysroot for tests would remove
    most of that.
