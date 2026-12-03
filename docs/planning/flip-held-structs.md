@@ -44,7 +44,23 @@ No refusal on `crate_module_cells` is left, and no result is refused for reading
 **What still grows with the untouched crate** is one execution a module each of `places_in` and `HirFileId::ast_id_map_` in the context
 pass. `direct_facts` is also not kept six times: it reads `extern_prelude_lookup`, which gives no number at capture.
 
-**Next:** those two, from the reproduction.
+### Why those two still grow (examined 2026-12-03, no change made)
+
+Both are asked for by no query, in `contexts/context/harvest`: the host asks. The harvest (`src/loader/database/contexts/pass.rs`) walks
+every file a context reaches with plain host code (parse, `sema.to_def` per function, evidence, places), and keeps a file's reading only in
+`FileResults` (`contexts/file_results.rs`), a table in memory that is shared by the contexts of one run and gone with the process. So every
+run walks every reached file again. `places_in` and `ast_id_map` are only what that walk needs that is not saved; the walk is the cost. The
+leaf pass (`contexts/leaves.rs`, `read_leaves`) has the same shape.
+
+In the release record of 2026-12-02 (amenable) the harvest was 6.1 s after a one-line edit and 21.7 s after an edit in `amenable_core`, and
+the leaf reading 6.1 s and 17.6 s.
+
+**Proposed, not agreed:** make a file's reading in a context a saved query keyed by (file, what of the context reaches it), reading only
+through salsa. Kept results then give it back across runs as they do anything else a flip computes. The reading holds host graph node ids
+(`FunctionReading::node`), which are not stable salsa values: the query would have to say functions by their place in the file and the host
+map them to nodes. Saving `places_in` alone would not remove the walk.
+
+Also open: `direct_facts` is not kept six times, reading `extern_prelude_lookup`, which gives no number at capture.
 
 ## Decision (Erik, 2026-12-03)
 
