@@ -1489,7 +1489,7 @@ enum Before {
 
 /// What executes at each step of a flip in, a flip out and a second flip in, of `files` files that each have an attribute macro that `kani` takes off, and what each step reads
 /// of the item trees and the impls: the same for a flip kept as a layer as for one forgotten, and not the same in the two cfgs.
-fn executed_by_the_steps_of_a_flip(files: usize, flipped: Flipped, before: Before) -> ([usize; 4], [u64; 5]) {
+fn executed_by_the_steps_of_a_flip(files: usize, flipped: Flipped, before: Before) -> ([usize; 4], [String; 5]) {
     let executed = Runs::default();
     let subscriber = tracing_subscriber::registry().with(executed.clone());
     tracing::subscriber::with_default(subscriber, || {
@@ -1498,26 +1498,26 @@ fn executed_by_the_steps_of_a_flip(files: usize, flipped: Flipped, before: Befor
             .collect();
         let borrowed: Vec<(&str, &str)> = files.iter().map(|(name, text)| (name.as_str(), text.as_str())).collect();
         let (mut db, krate) = crate_of(&borrowed, CfgOptions::default());
-        // What is read, and a number for what it says: the item trees of the files and the macro calls of the impls.
-        let everything_of = |db: &RootDatabase, krate: Crate| -> u64 {
-            use std::hash::{Hash, Hasher};
+        // What is read, and what it says: the item trees of the files and the macro calls of the impls. As text and not a number, so that a difference is read.
+        let everything_of = |db: &RootDatabase, krate: Crate| -> String {
+            use std::fmt::Write as _;
             read_methods(db, krate);
             infer_bodies(db, krate);
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            let mut said = String::new();
             let mut modules: Vec<_> = crate_def_map(db, krate).modules(db).map(|(_, module)| module).collect();
             modules.sort_by_key(|module| format!("{:?}", module.origin));
             for module in modules {
                 if let Some(file) = module.origin.file_id() {
-                    format!("{:?}", ra_ap_hir_def::item_tree::file_item_tree(db, file.into(), krate)).hash(&mut hasher);
+                    let _ = writeln!(said, "{:?}: {:?}", module.origin, ra_ap_hir_def::item_tree::file_item_tree(db, file.into(), krate));
                 }
                 // What the map declares: the function only `kani` declares is in it in one state and not in the other.
-                module.scope.declarations().count().hash(&mut hasher);
+                let _ = writeln!(said, "declarations: {}", module.scope.declarations().count());
                 for implementation in module.scope.impls().collect::<Vec<_>>() {
                     let (items, _) = ra_ap_hir_def::nameres::assoc::ImplItems::of(db, implementation);
-                    items.macro_calls.len().hash(&mut hasher);
+                    let _ = writeln!(said, "macro calls of an impl: {}", items.macro_calls.len());
                 }
             }
-            hasher.finish()
+            said
         };
         // What the ordinary state says, from a database that never flipped.
         let ordinary = {
