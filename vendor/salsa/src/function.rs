@@ -870,12 +870,17 @@ where
         }
         // SAFETY: `db` is the database of this ingredient.
         let view = unsafe { self.view_caster().downcast_unchecked(db) };
-        // Up to date first: verified, or run, or a kept result of its own taken.
+        // Up to date first: verified, or run. Not fetched as a reader would fetch it: the one comparing holds its claim, and a fetch that runs a query which reads it
+        // back is a cycle. A slot with no memo (a flip's result that the swap took out) is therefore taken as changed.
         self.maybe_changed_after(view, input, zalsa.current_revision());
         let memo = self.get_memo_from_table_for(zalsa, input, self.memo_ingredient_index(zalsa, input))?;
         // What could not be brought up to date (a capture runs nothing) holds no value to tell of.
         if memo.header.verified_at.load() != zalsa.current_revision() {
             return None;
+        }
+        // A value that is still the bytes it was restored as is told by them: a restored memo nothing has read is not decoded to be compared.
+        if let Some(bytes) = memo.encoded() {
+            return Some(crate::variants::of_bytes(&bytes));
         }
         let value = memo.value()?;
         crate::variants::of_serialized(|serializer| C::serialize(value, serializer))
@@ -915,14 +920,16 @@ where
                 continue;
             };
             // A memo that made structs is not what it made, and one with no value to give back is nothing to keep.
-            if memo.value().is_none() || memo.header.tracked_output_ids().next().is_some() {
+            if (memo.value().is_none() && memo.encoded().is_none()) || memo.header.tracked_output_ids().next().is_some() {
                 continue;
             }
             let crate::zalsa_local::QueryOriginRef::Derived(edges) = memo.header.origin() else {
                 continue;
             };
             // What it read of queries that are not saved is what those read, and so on down to what is.
+            // In the order they were read: an interned slot is validated, as verification validates it, before what is keyed by it is asked.
             let mut pending: Vec<crate::zalsa_local::QueryEdge> = edges.iter().collect();
+            pending.reverse();
             let mut seen = rustc_hash::FxHashSet::default();
             let mut read = Some(crate::variants::Read::new());
             while let Some(edge) = pending.pop() {
@@ -936,7 +943,7 @@ where
                 }
                 let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
                 if let Some(below) = ingredient.unsaved_reads(zalsa, key.key_index()) {
-                    pending.extend(below);
+                    pending.extend(below.into_iter().rev());
                 } else if let (Some(read), Some(held)) = (read.as_mut(), ingredient.fingerprint(zalsa, db, key.key_index())) {
                     read.push((key, held));
                 } else {
@@ -2071,6 +2078,7 @@ mod persistence {
                         });
                         variants.insert(Id::from_bits(id), of_key.collect());
                     }
+                    ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, keys = ?variants.keys().map(|id| id.as_bits()).collect::<Vec<_>>(), "kept results are restored with the state");
                     ingredient.has_variants.store(!variants.is_empty(), std::sync::atomic::Ordering::Release);
                     continue;
                 }

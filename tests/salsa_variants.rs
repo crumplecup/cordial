@@ -292,3 +292,44 @@ fn a_result_first_computed_in_a_flip_is_given_back_to_a_later_process() {
     let before = RUNS.load(Ordering::Relaxed);
     assert_eq!((derived(&restored), RUNS.load(Ordering::Relaxed) - before), (20, 0));
 }
+
+#[salsa::input(persist, singleton)]
+struct Steady {
+    #[returns(copy)]
+    value: usize,
+}
+
+/// A saved query nothing writes under: in a process that restored it, its value is the bytes it was saved as until something asks for it.
+#[salsa::tracked(returns(copy), persist)]
+fn steady(db: &dyn Database) -> usize {
+    Steady::get(db).value(db)
+}
+
+static BOTH: AtomicUsize = AtomicUsize::new(0);
+
+#[salsa::tracked(returns(copy), persist)]
+fn both(db: &dyn Database) -> usize {
+    BOTH.fetch_add(1, Ordering::Relaxed);
+    read(db) * 10 + steady(db)
+}
+
+#[test]
+fn a_result_that_read_a_value_a_restored_process_has_not_decoded_is_given_back() {
+    cordial::init_tracing();
+    let _serial = serial();
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 1);
+    Steady::new(&db, 7);
+    assert_eq!((both(&db), steady(&db)), (17, 7));
+    <dyn Database>::record_memo_layer(&mut db);
+    setting.set_value(&mut db).to(2);
+    assert_eq!(both(&db), 27);
+    <dyn Database>::keep_variants(&db);
+    setting.set_value(&mut db).to(1);
+    let _layer = <dyn Database>::end_memo_layer(&mut db);
+    let saved = save(&mut db);
+    let mut restored = restore(&saved);
+    Setting::get(&restored).set_value(&mut restored).to(2);
+    let before = BOTH.load(Ordering::Relaxed);
+    assert_eq!((both(&restored), BOTH.load(Ordering::Relaxed) - before), (27, 0));
+}

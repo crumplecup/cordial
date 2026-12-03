@@ -26,7 +26,10 @@ where
             return None;
         }
         // Taken out while it is looked at: fetching what it read runs queries, which look at their own.
-        let mut kept = self.variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id)?;
+        let Some(mut kept) = self.variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id) else {
+            ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "nothing is kept for this key, which is computed");
+            return None;
+        };
         let raw = crate::database::RawDatabase::from(db);
         let found = kept.iter().position(|(read, _)| {
             read.iter().all(|(key, held)| zalsa.lookup_ingredient(key.ingredient_index()).fingerprint(zalsa, raw, key.key_index()) == Some(*held))
@@ -42,6 +45,8 @@ where
                     variants = kept.len() as u64,
                     differs = differs.map_or("nothing", |(key, _)| zalsa.lookup_ingredient(key.ingredient_index()).debug_name()),
                     differs_key = differs.map_or(0, |(key, _)| key.key_index().as_bits()),
+                    // Whether there is a value to compare at all, which a mismatch of values and a value that cannot be told are not the same.
+                    told = differs.is_some_and(|(key, _)| zalsa.lookup_ingredient(key.ingredient_index()).fingerprint(zalsa, raw, key.key_index()).is_some()),
                     "a kept result is not given back: what it read is not what it was"
                 );
             }

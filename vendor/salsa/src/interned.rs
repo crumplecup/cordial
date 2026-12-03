@@ -1092,10 +1092,25 @@ impl<C> Ingredient for IngredientImpl<C>
 where
     C: Configuration,
 {
-    /// An interned value that is never reused is what it was for as long as the state is.
+    /// An interned value that is never reused is what it was for as long as the state is; the slot of one that may be reused is told by what it holds, which is what
+    /// it was read for (the arguments of a query among them).
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, _zalsa: &Zalsa, _db: crate::database::RawDatabase<'_>, _input: Id) -> Option<u64> {
-        (C::PERSIST && C::REVISIONS == IMMORTAL).then_some(0)
+    fn fingerprint(&self, zalsa: &Zalsa, db: crate::database::RawDatabase<'_>, input: Id) -> Option<u64> {
+        if !C::PERSIST {
+            return None;
+        }
+        if C::REVISIONS == IMMORTAL {
+            return Some(0);
+        }
+        // Validated for this revision, as verification validates it: a slot that was reused since is not what was read.
+        // SAFETY: `db` is the database of this ingredient.
+        if !unsafe { Ingredient::maybe_changed_after(self, zalsa, db, input, zalsa.current_revision()) }.is_unchanged() {
+            return None;
+        }
+        let value = zalsa.table().get::<Value<C>>(input);
+        // SAFETY: The fields of a slot are written when it is made or reused, which needs the revision's exclusive access.
+        let fields = unsafe { &*value.fields.get() };
+        crate::variants::of_serialized(|serializer| C::serialize(Self::from_internal_data(fields), serializer))
     }
 
     fn location(&self) -> &'static crate::ingredient::Location {
