@@ -183,6 +183,10 @@ where
     /// lock, so it must only be published after initializing the fields and memos and removing
     /// the value from the LRU. A non-reusable value never becomes reusable again.
     durability: AtomicDurability,
+
+    /// Whether what is saved of the slot is not what the state it was restored from has for it, so that the chunk it is in is not taken from that state: set where
+    /// the fields or the durability are written, which is all that is saved besides a stamp every save writes alike.
+    changed: std::sync::atomic::AtomicBool,
 }
 
 /// Type-erased state stored in the intrusive LRU list.
@@ -492,6 +496,9 @@ where
                     // was previously reusable, so is in the list.
                     unsafe { shard.lru.cursor_mut_from_ptr(&value.lru).remove() };
                 }
+                if value.durability.load() != durability {
+                    value.changed.store(true, std::sync::atomic::Ordering::Release);
+                }
                 value.durability.store(durability);
             }
 
@@ -598,6 +605,7 @@ where
         // Either atomic can allow a reader to access the slot without locking. Publish only
         // after the new fields, empty memo table and LRU membership are consistent. Doing this
         // before dropping the old fields also leaves a valid slot if their destructor panics.
+        value.changed.store(true, std::sync::atomic::Ordering::Release);
         value.durability.store(durability);
         value.lru.last_interned_at.store(last_interned_at);
 
@@ -656,6 +664,7 @@ where
             // our `MemoTableTypes`.
             memos: UnsafeCell::new(unsafe { MemoTable::new(self.memo_table_types()) }),
             durability: AtomicDurability::new(durability),
+            changed: std::sync::atomic::AtomicBool::new(true),
         });
 
         // Insert the newly allocated value.
@@ -1258,7 +1267,7 @@ where
     ) {
         f(&persistence::SerializeIngredient {
             zalsa,
-            _ingredient: self,
+            ingredient: self,
         })
     }
 
@@ -1713,7 +1722,7 @@ mod persistence {
         C: Configuration,
     {
         pub zalsa: &'db Zalsa,
-        pub _ingredient: &'db IngredientImpl<C>,
+        pub ingredient: &'db IngredientImpl<C>,
     }
 
     impl<C> serde::Serialize for SerializeIngredient<'_, C>
@@ -1724,20 +1733,55 @@ mod persistence {
         where
             S: serde::Serializer,
         {
-            let Self { zalsa, .. } = *self;
+            let Self { zalsa, ingredient } = *self;
 
-            // Counting slots does not access shard metadata or interned fields. The exclusive
-            // storage access acquired by `SerializeDatabase::new` keeps the count stable.
-            let count = zalsa.table().slots_of::<Value<C>>().count();
-            let mut map = serializer.serialize_map(Some(count))?;
+            // Every slot is written, in the order they were allocated, so that restoring gives each the id it had. The key is text, as a memo's is, so that the tool
+            // that cuts the entries into chunks can say which are which.
+            // SAFETY: The safety invariant of `Ingredient::serialize` ensures we have exclusive access to the database.
+            let slots: Vec<(String, &Value<C>)> = zalsa.table().slots_of::<Value<C>>().map(|(_, value)| (unsafe { *value.lru.id.get() }.as_bits().to_string(), value)).collect();
 
-            for (_, value) in zalsa.table().slots_of::<Value<C>>() {
-                // SAFETY: The safety invariant of `Ingredient::serialize` ensures we have exclusive access
-                // to the database.
-                let id = unsafe { *value.lru.id.get() };
+            // The chunks of the last state, where the tool said how it cut this ingredient: a run of slots that is one of them, none of which changed since, is not
+            // encoded again.
+            let plan = zalsa.chunk_plan_of(ingredient.ingredient_index);
+            let first: crate::hash::FxHashMap<&str, (usize, &crate::chunks::PlannedChunk)> = plan
+                .as_ref()
+                .map(|plan| plan.iter().enumerate().map(|(index, chunk)| (chunk.first_key.as_str(), (index, chunk))).collect())
+                .unwrap_or_default();
+            let unchanged = |value: &Value<C>| !value.changed.load(std::sync::atomic::Ordering::Acquire);
 
-                map.serialize_entry(&id.as_bits(), value)?;
+            // Each slot, and each run that stands for a chunk, is an entry; the length is not known before the runs are.
+            let mut map = serializer.serialize_map(None)?;
+            let (mut reused_chunks, mut reused_slots) = (0_u64, 0_u64);
+            let mut at = 0;
+            while at < slots.len() {
+                let (key, value) = &slots[at];
+                if unchanged(value)
+                    && let Some((index, chunk)) = first.get(key.as_str())
+                {
+                    let end = at.saturating_add(usize::try_from(chunk.entries).unwrap_or(usize::MAX));
+                    if end <= slots.len()
+                        && slots[at..end].iter().all(|(_, value)| unchanged(value))
+                        && crate::chunks::key_digest(slots[at..end].iter().map(|(key, _)| key.as_str())) == chunk.keys
+                    {
+                        map.serialize_entry(&format!("{}{index}", crate::chunks::REUSED_PREFIX), &())?;
+                        reused_chunks += 1;
+                        reused_slots += chunk.entries;
+                        at = end;
+                        continue;
+                    }
+                }
+                map.serialize_entry(key, *value)?;
+                at += 1;
             }
+            ::tracing::debug!(
+                target: "salsa::persistence",
+                ingredient = C::DEBUG_NAME,
+                slots = slots.len(),
+                planned_chunks = plan.as_ref().map_or(0, |plan| plan.len()),
+                reused_chunks,
+                reused_slots,
+                "interned values saved, where the chunks of the last state that nothing changed in are linked"
+            );
 
             map.end()
         }
@@ -1759,6 +1803,7 @@ mod persistence {
                 durability,
                 shard: _,
                 memos: _,
+                changed: _,
             } = self;
             let LruEntry {
                 link: _,
@@ -1834,8 +1879,8 @@ mod persistence {
         {
             let DeserializeIngredient { zalsa, ingredient } = self;
 
-            while let Some((id, value)) = access.next_entry::<u64, DeserializeValue<C>>()? {
-                let id = Id::from_bits(id);
+            while let Some((id, value)) = access.next_entry::<String, DeserializeValue<C>>()? {
+                let id = Id::from_bits(id.parse::<u64>().map_err(de::Error::custom)?);
                 let (page_idx, _) = crate::table::split_id(id);
 
                 // Determine the value shard.
@@ -1866,6 +1911,7 @@ mod persistence {
                         MemoTable::new(ingredient.memo_table_types())
                     }),
                     durability: AtomicDurability::new(value.durability),
+                    changed: std::sync::atomic::AtomicBool::new(false),
                 };
 
                 // Force initialize the relevant page.

@@ -705,6 +705,39 @@ fn only_the_memos_that_are_not_current_are_walked_before_a_save() {
     assert_eq!((setting.value(&db), derived(&db)), (1, 10));
 }
 
+/// The keys of the entries of a saved ingredient.
+fn keys_of(bytes: &[u8]) -> Vec<String> {
+    struct Keys<'a>(&'a mut Vec<String>);
+    impl<'de> serde::de::Visitor<'de> for Keys<'_> {
+        type Value = ();
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("a map")
+        }
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
+            let mut found = Vec::new();
+            // To where the bytes end: a chunk that is taken stands as one entry, and the map's header counts those it stands for, which the tool that writes the
+            // state accounts for and a plain decoding does not.
+            while let Ok(Some(key)) = map.next_key::<String>() {
+                if map.next_value::<serde::de::IgnoredAny>().is_err() {
+                    break;
+                }
+                found.push(key);
+            }
+            *self.0 = found;
+            Ok(())
+        }
+    }
+    let mut found = Vec::new();
+    // The decoding ends in an error where the header counts more than the bytes hold, with the keys it read kept.
+    let _ = serde::Deserializer::deserialize_map(&mut rmp_serde::Deserializer::new(bytes), Keys(&mut found));
+    found
+}
+
+/// As the tool says it cut an ingredient: one chunk of all its entries.
+fn one_chunk(keys: &[String]) -> Vec<salsa::PlannedChunk> {
+    vec![salsa::PlannedChunk { first_key: keys[0].clone(), entries: keys.len() as u64, keys: salsa::key_digest(keys.iter().map(String::as_str)) }]
+}
+
 /// The table of dependency sets an ingredient is saved with is part of what the last state wrote, and is taken from it when no set is new, as its memos are.
 #[test]
 fn the_table_of_sets_is_taken_from_the_last_state_when_no_set_is_new() {
@@ -713,37 +746,11 @@ fn the_table_of_sets_is_taken_from_the_last_state_when_no_set_is_new() {
     Setting::new(&db, 1);
     assert_eq!(derived(&db), 10);
     let first = save(&mut db);
-    let keys = |bytes: &[u8]| -> Vec<String> {
-        struct Keys<'a>(&'a mut Vec<String>);
-        impl<'de> serde::de::Visitor<'de> for Keys<'_> {
-            type Value = ();
-            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-                formatter.write_str("a map")
-            }
-            fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
-                let mut found = Vec::new();
-                // To where the bytes end: a chunk that is taken stands as one entry, and the map's header counts those it stands for, which the tool that writes the
-                // state accounts for and a plain decoding does not.
-                while let Ok(Some(key)) = map.next_key::<String>() {
-                    if map.next_value::<serde::de::IgnoredAny>().is_err() {
-                        break;
-                    }
-                    found.push(key);
-                }
-                *self.0 = found;
-                Ok(())
-            }
-        }
-        let mut found = Vec::new();
-        // The decoding ends in an error where the header counts more than the bytes hold, with the keys it read kept.
-        let _ = serde::Deserializer::deserialize_map(&mut rmp_serde::Deserializer::new(bytes), Keys(&mut found));
-        found
-    };
     // As the tool says it cut them: each ingredient that has a table, as one chunk of all its entries.
     let planned: Vec<(u32, Vec<salsa::PlannedChunk>)> = first
         .segments
         .iter()
-        .map(|(index, bytes)| (*index, keys(bytes)))
+        .map(|(index, bytes)| (*index, keys_of(bytes)))
         .filter(|(_, keys)| keys.first().is_some_and(|key| key == "universe"))
         .map(|(index, keys)| (index, vec![salsa::PlannedChunk { first_key: keys[0].clone(), entries: keys.len() as u64, keys: salsa::key_digest(keys.iter().map(String::as_str)) }]))
         .collect();
@@ -752,7 +759,83 @@ fn the_table_of_sets_is_taken_from_the_last_state_when_no_set_is_new() {
     <dyn Database>::set_chunk_plan(&mut db, planned.clone());
     let again = save(&mut db);
     for (index, _) in &planned {
-        let written = again.segments.iter().find(|(found, _)| found == index).map(|(_, bytes)| keys(bytes)).unwrap_or_default();
+        let written = again.segments.iter().find(|(found, _)| found == index).map(|(_, bytes)| keys_of(bytes)).unwrap_or_default();
         assert_eq!(written, [format!("{}0", salsa::REUSED_PREFIX)], "the table was written again, and not taken");
     }
+}
+
+// Interned values are taken from the last state a chunk at a time, as memos are: the ones nothing changed, and no others.
+
+#[salsa::interned(persist)]
+struct Word<'db> {
+    number: usize,
+}
+
+#[salsa::input(persist, singleton)]
+struct Count {
+    #[returns(copy)]
+    value: usize,
+}
+
+#[salsa::tracked(returns(copy), persist)]
+fn names(db: &dyn Database) -> usize {
+    // How many of the numbers their words give back.
+    (0..Count::get(db).value(db)).filter(|&number| *Word::new(db, number).number(db) == number).count()
+}
+
+#[salsa::tracked(returns(copy), persist)]
+fn the_first_name(db: &dyn Database) -> usize {
+    Setting::get(db).value(db) + Word::new(db, 0).number(db)
+}
+
+/// The segments of `saved` that hold the interned names, with the chunks a tool would plan for each.
+fn names_of(saved: &Saved) -> Vec<(u32, Vec<String>)> {
+    saved
+        .segments
+        .iter()
+        .map(|(index, bytes)| (*index, keys_of(bytes)))
+        .filter(|(_, keys)| keys.len() == 3 && keys.iter().all(|key| key.parse::<u64>().is_ok()))
+        .collect()
+}
+
+#[test]
+fn interned_values_that_nothing_changed_are_taken_from_the_last_state() {
+    let _serial = serial();
+    let mut db = Db::default();
+    Setting::new(&db, 1);
+    let count = Count::new(&db, 3);
+    assert_eq!(names(&db), 3);
+    let first = save(&mut db);
+    let found = names_of(&first);
+    assert_eq!(found.len(), 1, "not vacuous: one ingredient holds the three names");
+    let (index, keys) = &found[0];
+    let mut db = restore(&first);
+    <dyn Database>::set_chunk_plan(&mut db, vec![(*index, one_chunk(keys))]);
+    Count::get(&db).set_value(&mut db).to(4);
+    let _ = count;
+    assert_eq!(names(&db), 4);
+    let again = save(&mut db);
+    let written = again.segments.iter().find(|(found, _)| found == index).map(|(_, bytes)| keys_of(bytes)).unwrap_or_default();
+    assert_eq!(written.first().cloned(), Some(format!("{}0", salsa::REUSED_PREFIX)), "the three that did not change are written again: {written:?}");
+    assert_eq!(written.len(), 2, "the chunk and the new name: {written:?}");
+}
+
+#[test]
+fn an_interned_value_whose_durability_rose_is_written_again() {
+    let _serial = serial();
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 1);
+    let count = Count::new(&db, 3);
+    assert_eq!(names(&db), 3);
+    let first = save(&mut db);
+    let (index, keys) = names_of(&first).remove(0);
+    let mut db = restore(&first);
+    <dyn Database>::set_chunk_plan(&mut db, vec![(index, one_chunk(&keys))]);
+    // Interned again by a query that reads only what changes seldom: the value lasts as long as that.
+    Setting::get(&db).set_value(&mut db).with_durability(salsa::Durability::HIGH).to(2);
+    let _ = (setting, count);
+    assert_eq!(the_first_name(&db), 2);
+    let again = save(&mut db);
+    let written = again.segments.iter().find(|(found, _)| *found == index).map(|(_, bytes)| keys_of(bytes)).unwrap_or_default();
+    assert!(!written.iter().any(|key| key.starts_with(salsa::REUSED_PREFIX)), "a chunk with a changed value is taken as it was: {written:?}");
 }
