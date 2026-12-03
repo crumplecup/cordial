@@ -6,24 +6,20 @@
 //! stays valid, and a context's facts are read from its own crates and copied
 //! into the IR.
 
+use super::super::file_functions::{WrittenFunction, functions_of_file};
+use super::super::queries::evidence_of_written;
 use super::LocalCfgs;
 use super::activity::Activity;
 use super::file_results::{FileResults, FunctionReading};
 use super::merge::{Pending, declares_a_name_twice, group};
 use super::plan::{Covered, asked};
-use crate::loader::database::{
-    SourceDatabase,
-    item_key,
-    populate::expanded_definition,
-    queries::evidence_of,
-    types,
-};
+use crate::loader::database::{SourceDatabase, item_key};
 use crate::{
     CfgPlanning, CordialResult, CrateIr, NodeId, SemanticContextFunction, SemanticContextKey,
     SemanticContextPlan, SemanticItemId,
 };
-use ra_ap_hir::{Semantics, attach_db};
-use ra_ap_syntax::{AstNode, TextRange, ast};
+use ra_ap_hir::attach_db;
+use ra_ap_syntax::TextRange;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use tracing::instrument;
@@ -541,27 +537,11 @@ impl SourceDatabase {
         );
     }
 
-    /// Say how the definition of a function of a flipped context was found (what is written, or what an attribute
-    /// macro made of it), how it was made, and whether its crate is one the context flipped.
-    #[instrument(level = "trace", skip(self, function, definition, context))]
-    fn say_how_a_function_was_found(
-        &self,
-        function: &ast::Fn,
-        definition: ra_ap_hir::Function,
-        via_to_def: bool,
-        context: &crate::ContextCrates,
-    ) {
-        let krate = definition.module(&self.db).krate(&self.db);
-        let identity = types::identity(&self.db, definition.into());
-        tracing::debug!(
-            target: "cordial::semantic::harvest",
-            function = %ast::HasName::name(function).map_or_else(String::new, |name| name.text().to_string()),
-            found_by = if via_to_def { "what is written" } else { "the attribute macro's expansion" },
-            made = ?item_key::made_how(&self.db, identity),
-            krate = %krate.display_name(&self.db).map_or_else(|| "?".to_owned(), |name| name.to_string()),
-            krate_flipped = context.crate_set().contains(&krate.base()),
-            "a function of the context is found"
-        );
+    /// The functions written in `file`, which `path` names, in the cfg in force (see [`super::super::file_functions`]).
+    #[instrument(level = "trace", skip(self))]
+    fn written_functions(&self, file: ra_ap_vfs::FileId, path: &Path) -> &[WrittenFunction] {
+        let semantic: &dyn super::super::SemanticDatabase = &self.db;
+        functions_of_file(semantic, super::super::queries::FileKey::new(semantic, file, path.to_path_buf()))
     }
 
     /// The files, of those given, whose attributes the ordinary build could not resolve for want of a scope.
@@ -648,7 +628,6 @@ impl SourceDatabase {
     ) -> CordialResult<()> {
         self.say_the_crates(&format!("flipped {context}"), Some(&files.context.crate_set()));
         attach_db(&self.db, || {
-            let sema = Semantics::new(&self.db);
             let roots = self
                 .projection_context()?
                 .packages()
@@ -700,10 +679,10 @@ impl SourceDatabase {
                     // of it is read.
                     skipped_files += 1;
                     if !activity.knows(path) {
-                        let tree = time.of(Reading::Parse, || sema.parse(sema.attach_first_edition(file)));
+                        let found = time.of(Reading::Parse, || self.written_functions(file, path));
                         let mut ordinary = Vec::new();
-                        for function in tree.syntax().descendants().filter_map(ast::Fn::cast) {
-                            let Some(node) = files.nodes.get(path, function.syntax().text_range()) else {
+                        for function in found {
+                            let Some(node) = files.nodes.get(path, written_range(function)) else {
                                 continue;
                             };
                             if let Some(facts) = crate::IrView::semantic_function(graph, node)? {
@@ -745,40 +724,22 @@ impl SourceDatabase {
                 }
                 results.read += 1;
                 let mut reading: Vec<FunctionReading> = Vec::new();
-                let tree = time.of(Reading::Parse, || sema.parse(sema.attach_first_edition(file)));
-                for function in tree.syntax().descendants().filter_map(ast::Fn::cast) {
-                    let range = function.syntax().text_range();
-                    let Some(node) = files.nodes.get(path, range) else {
+                let found = time.of(Reading::Parse, || self.written_functions(file, path));
+                for written in found {
+                    let Some(node) = files.nodes.get(path, written_range(written)) else {
                         continue;
                     };
-                    let (definition, via_to_def) = match time.of(Reading::ToDef, || sema.to_def(&function)) {
-                        Some(definition) => (definition, true),
-                        None => match time.of(Reading::ToDef, || expanded_definition(&sema, &function)) {
-                            Some(definition) => (definition, false),
-                            None => continue,
-                        },
-                    };
-                    self.say_how_a_function_was_found(&function, definition, via_to_def, files.context);
-                    definitions.insert(
-                        types::identity(&self.db, definition.into()),
-                        node,
-                    );
+                    let (definition, id) = (*written.function(), *written.id());
+                    definitions.insert(id, node);
                     activity.push(node, index);
                     functions += 1;
                     let ordinary = time.of(Reading::Compare, || crate::IrView::semantic_function(graph, node))?;
                     let new = ordinary.is_none();
-                    let id = types::identity(&self.db, definition.into());
                     if new {
                         new_here += 1;
-                        time.of(Reading::Graph, || {
-                            locator.record_trait_implementation(
-                                graph,
-                                types::identity(&self.db, definition.into()),
-                                node,
-                            )
-                        })?;
+                        time.of(Reading::Graph, || locator.record_trait_implementation(graph, id, node))?;
                     }
-                    let facts = time.of(Reading::Evidence, || evidence_of(&self.db, definition).as_ref());
+                    let facts = time.of(Reading::Evidence, || evidence_of_written(&self.db, id, definition).as_ref());
                     // The crates are the ordinary ones, so what is asked of them is the ordinary build's
                     // own answer when the cfg changed nothing it read: the facts are kept when they are
                     // not the ordinary ones.
@@ -792,7 +753,8 @@ impl SourceDatabase {
                         continue;
                     };
                     let compared = std::time::Instant::now();
-                    let here = super::super::queries::in_file(&self.db, definition, facts);
+                    // Ranges from where the function is written, which what an attribute macro made of it is not.
+                    let here = if *written.expanded() { facts.clone() } else { facts.with_ranges_from(*written.start() as usize) };
                     let same = ordinary.as_ref() == Some(&here);
                     time.compare += compared.elapsed();
                     if same {
@@ -833,7 +795,7 @@ impl SourceDatabase {
                     }
 
                     kept += 1;
-                    let facts = super::super::queries::in_file(&self.db, definition, facts);
+                    let facts = here;
                     let mut called = Vec::new();
                     for call in facts.calls() {
                         if let crate::SemanticCallTarget::Function(target) = call.target() {
@@ -864,7 +826,6 @@ impl SourceDatabase {
                 differing_together = ?differing_together,
                 identity_changes = ?identity_changes,
                 parse_micros = micros(time.parse),
-                to_def_micros = micros(time.to_def),
                 evidence_micros = micros(time.evidence),
                 compare_micros = micros(time.compare),
                 graph_micros = micros(time.graph),
@@ -911,7 +872,6 @@ struct HarvestTime {
     /// Parsing the files.
     parse: std::time::Duration,
     /// Finding the definition each function is.
-    to_def: std::time::Duration,
     /// Asking for the evidence of each function.
     evidence: std::time::Duration,
     /// Comparing what a function says here with what the ordinary build said.
@@ -924,7 +884,6 @@ struct HarvestTime {
 #[derive(Clone, Copy)]
 enum Reading {
     Parse,
-    ToDef,
     Evidence,
     Compare,
     Graph,
@@ -938,7 +897,6 @@ impl HarvestTime {
         let spent = started.elapsed();
         match part {
             Reading::Parse => self.parse += spent,
-            Reading::ToDef => self.to_def += spent,
             Reading::Evidence => self.evidence += spent,
             Reading::Compare => self.compare += spent,
             Reading::Graph => self.graph += spent,
@@ -1009,3 +967,8 @@ fn push_attributes(
     )
 }
 
+/// Where a written function is, as the graph's nodes are found by.
+#[instrument(level = "trace", skip(function))]
+fn written_range(function: &WrittenFunction) -> TextRange {
+    TextRange::new((*function.start()).into(), (*function.end()).into())
+}

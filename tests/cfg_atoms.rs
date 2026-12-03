@@ -2768,3 +2768,28 @@ fn a_file_its_parent_no_longer_declares_has_no_functions_though_it_did_not_chang
     assert_eq!(harvested(&db)[1], Vec::<String>::new(), "ordinary");
     assert_eq!(harvested_in_a_flip(&mut db, krate)[1], Vec::<String>::new(), "a flip's kept result is given for a module that is gone");
 }
+
+/// And on what a macro written in another file declares.
+#[test]
+fn a_file_a_changed_macro_no_longer_declares_has_no_functions() {
+    let _serial = SERIAL.lock().unwrap();
+    let declares = "#[macro_export]\nmacro_rules! declares { () => { #[cfg(kani)] mod proofs; } }\n";
+    let files = [("lib.rs", "mod defs;\ncrate::declares!();\n"), ("defs.rs", declares), ("proofs.rs", "pub fn harness() {}\n")];
+    let (mut db, krate) = ready_to_flip(&files);
+    let in_proofs = |db: &mut RootDatabase| -> usize {
+        <dyn salsa::Database>::record_memo_layer(db);
+        krate.set_cfg_options(db).to(kani_only());
+        let said = cordial::testing::functions_of_file_for_tests(db, FileId::from_raw(2), std::path::Path::new("proofs.rs")).len();
+        ra_ap_hir::attach_db(db, || <dyn salsa::Database>::keep_variants(db));
+        krate.set_cfg_options(db).to(CfgOptions::default());
+        let _layer = <dyn salsa::Database>::end_memo_layer(db);
+        said
+    };
+    let _ = crate_def_map(&db, krate);
+    assert_eq!(in_proofs(&mut db), 1, "not vacuous: the macro declares the module");
+    let mut change = FileChange::default();
+    change.change_file(FileId::from_raw(1), Some("#[macro_export]\nmacro_rules! declares { () => {} }\n".to_owned()));
+    let _ = change.apply(&mut db);
+    let _ = crate_def_map(&db, krate);
+    assert_eq!(in_proofs(&mut db), 0, "a flip's kept result is given for a module the macro no longer declares");
+}

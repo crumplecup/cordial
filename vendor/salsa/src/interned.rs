@@ -1101,6 +1101,12 @@ impl<C> Ingredient for IngredientImpl<C>
 where
     C: Configuration,
 {
+    /// Validated for this revision, as its fingerprint validates it.
+    #[cfg(feature = "persistence")]
+    fn key_is_there(&self, zalsa: &Zalsa, db: crate::database::RawDatabase<'_>, input: Id) -> bool {
+        self.fingerprint(zalsa, db, input).is_some()
+    }
+
     /// An interned value that is never reused is what it was for as long as the state is; the slot of one that may be reused is told by what it holds, which is what
     /// it was read for (the arguments of a query among them).
     #[cfg(feature = "persistence")]

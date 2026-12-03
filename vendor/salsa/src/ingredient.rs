@@ -156,6 +156,14 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         false
     }
 
+    /// Whether `input`, a key of a query, is still the value it was, made so that it can be read in this revision. Only what is interned or a tracked struct can
+    /// be gone: an input is there.
+    #[doc(hidden)]
+    #[cfg(feature = "persistence")]
+    fn key_is_there(&self, _zalsa: &Zalsa, _db: crate::database::RawDatabase<'_>, _input: Id) -> bool {
+        true
+    }
+
     /// Mark the struct of `id` as not made by the current run of its maker (see the tracked struct's `dormant`).
     #[doc(hidden)]
     fn set_dormant(&self, _zalsa: &Zalsa, _id: Id) {}

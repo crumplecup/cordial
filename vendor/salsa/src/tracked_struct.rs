@@ -1330,6 +1330,11 @@ where
         (generation == input.generation() && there).then_some(u64::from(generation))
     }
 
+    #[cfg(feature = "persistence")]
+    fn key_is_there(&self, zalsa: &Zalsa, db: crate::database::RawDatabase<'_>, input: Id) -> bool {
+        Ingredient::fingerprint(self, zalsa, db, input).is_some()
+    }
+
     fn set_dormant(&self, zalsa: &Zalsa, id: Id) {
         let data = Self::data_raw(zalsa.table(), id);
         // SAFETY: The id is of a slot of this ingredient; the marks are atomics.

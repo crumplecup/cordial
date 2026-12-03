@@ -914,3 +914,78 @@ fn a_struct_only_a_flip_makes_is_not_listed_once_the_flip_is_out() {
     assert_eq!(reads_the_made(&db), 10);
     assert_eq!(listed(&db), 1, "the flip's struct is listed though nothing makes it");
 }
+
+// Capture looks at every memo a layer recorded, those of an earlier context among them, whose keys nothing has asked for since.
+
+#[salsa::interned(persist)]
+struct Asked<'db> {
+    number: usize,
+}
+
+#[salsa::tracked(returns(copy), persist)]
+fn of_the_asked<'db>(db: &'db dyn Database, asked: Asked<'db>) -> usize {
+    *asked.number(db)
+}
+
+/// Interns its key only under the first context's setting.
+#[salsa::tracked(returns(copy), persist)]
+fn asks_in_one_context(db: &dyn Database) -> usize {
+    match Setting::get(db).value(db) {
+        2 => of_the_asked(db, Asked::new(db, 7)),
+        _ => 0,
+    }
+}
+
+#[test]
+fn capture_after_a_later_context_does_not_read_a_key_only_an_earlier_one_asked_for() {
+    let _serial = serial();
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 1);
+    assert_eq!(asks_in_one_context(&db), 0);
+    <dyn Database>::record_memo_layer(&mut db);
+    setting.set_value(&mut db).to(2);
+    assert_eq!(asks_in_one_context(&db), 7);
+    <dyn Database>::keep_variants(&db);
+    // The next context of the same layer does not ask for the key.
+    setting.set_value(&mut db).to(3);
+    assert_eq!(asks_in_one_context(&db), 0);
+    <dyn Database>::keep_variants(&db);
+}
+
+#[salsa::input(persist)]
+struct Of {
+    #[returns(copy)]
+    number: usize,
+}
+
+static OF_RUNS: AtomicUsize = AtomicUsize::new(0);
+
+/// A query keyed on an input, as the queries of a crate are.
+#[salsa::tracked(returns(copy), persist)]
+fn of_the_input(db: &dyn Database, of: Of) -> usize {
+    OF_RUNS.fetch_add(1, Ordering::Relaxed);
+    of.number(db) * Setting::get(db).value(db)
+}
+
+#[test]
+fn what_a_flip_computed_of_an_input_is_kept() {
+    let _serial = serial();
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 1);
+    let of = Of::new(&db, 5);
+    assert_eq!(of_the_input(&db, of), 5);
+    let flip = |db: &mut Db| -> usize {
+        <dyn Database>::record_memo_layer(db);
+        setting.set_value(db).to(2);
+        let before = OF_RUNS.load(Ordering::Relaxed);
+        assert_eq!(of_the_input(db, of), 10);
+        let ran = OF_RUNS.load(Ordering::Relaxed) - before;
+        <dyn Database>::keep_variants(db);
+        setting.set_value(db).to(1);
+        let _layer = <dyn Database>::end_memo_layer(db);
+        assert_eq!(of_the_input(db, of), 5);
+        ran
+    };
+    assert_eq!(flip(&mut db), 1);
+    assert_eq!(flip(&mut db), 0, "the flip's result of an input was not kept");
+}

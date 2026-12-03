@@ -21,6 +21,8 @@ pub struct WrittenFunction {
     end: u32,
     /// The definition it is: the same in every process of one state.
     id: crate::SemanticItemId,
+    /// The function itself, which is a permanent id of the state's: what its facts are asked by when its description does not find it again.
+    function: ra_ap_hir::Function,
     /// Whether it was found in what an attribute macro made of it, and not as written.
     expanded: bool,
 }
@@ -44,7 +46,13 @@ pub(super) fn functions_of_file<'db>(db: &'db dyn SemanticDatabase, key: FileKey
                     None => (expanded_definition(&sema, &function)?, true),
                 };
                 let range = function.syntax().text_range();
-                Some(WrittenFunction { start: range.start().into(), end: range.end().into(), id: identity(root, definition.into()), expanded })
+                tracing::debug!(
+                    target: "cordial::semantic::harvest",
+                    function = %ast::HasName::name(&function).map_or_else(String::new, |name| name.text().to_string()),
+                    found_by = if expanded { "the attribute macro's expansion" } else { "what is written" },
+                    "a function of a file is found"
+                );
+                Some(WrittenFunction { start: range.start().into(), end: range.end().into(), id: identity(root, definition.into()), function: definition, expanded })
             })
             .collect()
     })

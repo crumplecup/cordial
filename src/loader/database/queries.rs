@@ -541,6 +541,15 @@ impl<'db> Present<'db> {
         Self::declared(db, key, function, false)
     }
 
+    /// `function`, which was just found written in its file and is `key`'s, when its key finds it again and the state in force declares it.
+    #[instrument(level = "trace", skip(db, key, function))]
+    pub(super) fn of_written(db: &'db dyn SemanticDatabase, key: super::item_key::ItemKey<'db>, function: Function) -> Result<Self, Absent> {
+        if !super::item_key::finds(db, key, ra_ap_hir::ModuleDef::Function(function)) {
+            return Err(Absent::Unfound);
+        }
+        Self::declared(db, key, function, false)
+    }
+
     /// `function`, when its description finds it again and the state in force declares it.
     #[instrument(level = "trace", skip(db, function))]
     pub(super) fn of_function(db: &'db dyn SemanticDatabase, function: Function) -> Result<Self, Absent> {
@@ -584,6 +593,20 @@ impl<'db> Present<'db> {
 
 /// What a function that is not there has: nothing.
 static NO_EVIDENCE: Option<SemanticFunction> = None;
+
+/// [`evidence_of`] a function that was just found written in its file, by the key it was found by: what describes it and what looks whether it is written still are
+/// not asked again, which for a file nothing changed parses it.
+#[instrument(level = "trace", skip(db, function))]
+pub(super) fn evidence_of_written<'db>(db: &'db dyn SemanticDatabase, id: crate::SemanticItemId, function: Function) -> &'db Option<SemanticFunction> {
+    match Present::of_written(db, super::item_key::key_for(id), function) {
+        Ok(present) => present.evidence(db),
+        Err(Absent::Unfound) => function_evidence(db, FunctionKey::new(db, function)),
+        Err(absent) => {
+            tracing::trace!(target: "cordial::semantic::identity", %absent, "a function the state in force does not have has no evidence");
+            &NO_EVIDENCE
+        }
+    }
+}
 
 /// The evidence of `function`. From the persisted query when its description finds this same function again and the state
 /// in force declares it (so a restored database can answer without computing it), from the process-local one when it cannot

@@ -37,6 +37,7 @@ Run the slow one with `cargo nextest run --profile slow --no-default-features --
 | Before | 185 | 267 |
 | After step 1 (cause 2 fixed) | 162 | 174 |
 | After cause 1 (impl key describers) | 153 | 165 |
+| After the harvest read a saved query | no growth: the test passes | |
 
 No refusal on `crate_module_cells` is left, and no result is refused for reading a key (`describe_impl_keys` in
 `vendor/ra_ap_hir_ty/src/method_resolution.rs`; test `what_read_the_impls_by_key_in_a_flip_is_given_back_to_the_next` in `cfg_atoms`).

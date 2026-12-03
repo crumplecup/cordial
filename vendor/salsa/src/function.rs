@@ -1052,6 +1052,11 @@ where
         // SAFETY: `db` is the database of this ingredient.
         let view = unsafe { self.view_caster().downcast_unchecked(db) };
         for id in keys {
+            // The key first: one that is an interned value an earlier flip of this layer asked for, and nothing has since, is validated for this revision before
+            // anything reads it, and one whose slot another value has is no key of anything.
+            if !zalsa.lookup_ingredient(zalsa.ingredient_index(id)).key_is_there(zalsa, db, id) {
+                continue;
+            }
             // Verified, running nothing: a memo is kept as the answer to the values in force, and one computed before they were written, and not asked for since,
             // is the answer to the values before them.
             self.maybe_changed_after(view, id, zalsa.current_revision());

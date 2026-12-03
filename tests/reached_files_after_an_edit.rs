@@ -110,9 +110,13 @@ type Growth = (u64, u64, Vec<(i64, String)>);
 
 /// What a run after an edit to one file executes more of over 36 files than over 12, for a crate of the shape.
 fn growth(shape: Shape) -> Result<Growth> {
-    let (small, _, _, small_ran) = ran_after_an_edit(12, shape)?;
-    let (large, _, _, large_ran) = ran_after_an_edit(36, shape)?;
-    assert!(small > 0 && large > small, "the queries the context executes are counted: {small} over 12 files, {large} over 36");
+    let (small, _, small_read, small_ran) = ran_after_an_edit(12, shape)?;
+    let (large, _, large_read, large_ran) = ran_after_an_edit(36, shape)?;
+    // Not that more files execute more: that the context executes nothing for a file the edit did not reach is what these tests are for. That it reaches them, it says.
+    assert!(
+        small > 0 && large >= small && large_read > small_read,
+        "not vacuous: the queries the context executes are counted ({small} over 12 files, {large} over 36), and it reads the files ({small_read} and {large_read})"
+    );
     let mut grew: Vec<(i64, String)> = large_ran.iter().map(|(name, count)| (*count as i64 - small_ran.get(name).copied().unwrap_or(0) as i64, name.clone())).filter(|(by, _)| *by > 0).collect();
     grew.sort_by_key(|(by, _)| std::cmp::Reverse(*by));
     tracing::info!(target: "cordial::specimen", derived = shape.derived, small, large, grew = ?grew.iter().take(12).collect::<Vec<_>>(), "what the context ran over 12 files and over 36, and which queries ran more");

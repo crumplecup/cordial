@@ -1,6 +1,6 @@
 # What a file says in a context is a saved query
 
-**Status:** phase 1 done (2026-12-03). Phase 2 is next.
+**Status:** phases 1 and 2 done (2026-12-03); `tests/untouched_crate_after_an_edit.rs` passes. Phase 3 (the leaf pass) is next.
 
 Follows from [flip-held-structs.md](flip-held-structs.md), whose reproduction still grows with the untouched crate because of this. Open
 list for the area: [flip-reuse-open-items.md](flip-reuse-open-items.md).
@@ -84,6 +84,15 @@ Done when `tests/untouched_crate_after_an_edit.rs` passes and is committed.
 | `to_def` fails for a function and the host then errors (`workspace_source_facts_missing`) | A run that failed before still fails | Same behaviour as today; parity |
 | Parsing inside a saved query keeps trees alive | Peak memory | Trees are the LRU's as before; read the memory watch in the reproduction's log |
 | State grows by one result per (file, cfg) | Larger state | Results are lazy and chunked; spilling is step 2 of `flip-held-structs.md` |
+
+## What phase 2 found
+
+- The query also returns `hir::Function`, and the harvest asks `evidence_of_written` (`queries.rs`): the key is the id's, so no
+  description is built, and the function is not looked up in its file again. `in_file`'s rebasing is done from the query's `start`.
+- Two faults in capture (`keep_variants`), both with salsa tests: it read a reusable interned key that only an earlier context of the
+  layer had asked for (a panic), and the first fix for that stopped capturing every query keyed on an input (`Crate`), which the impl tables
+  are. A key is now asked `key_is_there` (interned and tracked struct keys can be gone; an input cannot).
+- Still not tested: a file shared by two crates; a function found only through an attribute macro's expansion in the query itself.
 
 ## Not in this plan
 
