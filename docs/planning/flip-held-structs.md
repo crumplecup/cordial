@@ -36,12 +36,15 @@ Run the slow one with `cargo nextest run --profile slow --no-default-features --
 |---|---|---|
 | Before | 185 | 267 |
 | After step 1 (cause 2 fixed) | 162 | 174 |
+| After cause 1 (impl key describers) | 153 | 165 |
 
-No refusal on `crate_module_cells` is left. What remains of the growth is cause 1 (`direct_facts` not kept: `read="keyed"`, then
-`persisted_evidence` refused on it). Other refusals seen in that run, not yet examined: `cfg_atom_enabled` on `cfg_options`, `file_at_path`
-on `roots`, `file_item_tree_stamp` and `attr_flag_bits` on `contents`.
+No refusal on `crate_module_cells` is left, and no result is refused for reading a key (`describe_impl_keys` in
+`vendor/ra_ap_hir_ty/src/method_resolution.rs`; test `what_read_the_impls_by_key_in_a_flip_is_given_back_to_the_next` in `cfg_atoms`).
 
-**Next:** cause 1.
+**What still grows with the untouched crate** is one execution a module each of `places_in` and `HirFileId::ast_id_map_` in the context
+pass. `direct_facts` is also not kept six times: it reads `extern_prelude_lookup`, which gives no number at capture.
+
+**Next:** those two, from the reproduction.
 
 ## Decision (Erik, 2026-12-03)
 

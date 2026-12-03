@@ -27,7 +27,7 @@ removed from here. Wrong answers come before repeated work.
 ## Repeated work
 
 7. **Macro stamps are parsed for.** A file that defines a macro is parsed on each flip in to compare its stamp, which is not saved.
-8. **Trait impl keys have no describer.** A result that read an impl's key is not matched.
+8. **`direct_facts` is not kept when it read `extern_prelude_lookup`**, which gives no number at capture.
 9. **The root of each map is walked on every flip in.**
 16. **A module that defines macros and has derive calls is still walked**, which keeping their helpers may make unnecessary.
 10. **Item trees, ast ids and parses of real files are not saved**, nor is `extract_file`.

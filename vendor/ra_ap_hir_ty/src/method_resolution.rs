@@ -570,6 +570,96 @@ fn impl_key(krate: Crate, kind: ImplKeyKind<'_>) -> salsa::Id {
     salsa::Id::from_bits(hasher.finish() | 1)
 }
 
+/// The kind of the keys the cell of a crate's trait impls owns: the impls of a trait for a type, and a trait's blanket impls.
+const TRAIT_IMPL_KEYS: u32 = 11;
+/// The kind of the keys the cell of a crate's inherent impls owns: the impls of a type, all of them or those with an item of a name.
+const INHERENT_IMPL_KEYS: u32 = 12;
+
+/// What each key of one kind of a crate holds, as numbers, in the revision they were made in: within it the cell they are made from is not written.
+type KeyNumbers = std::sync::Mutex<FxHashMap<(Crate, u32), (salsa::Revision, Arc<FxHashMap<salsa::Id, u64>>)>>;
+
+#[derive(Default)]
+struct DescribedImplKeys(KeyNumbers);
+
+fn number_of(hash: &impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher as _;
+    let mut hasher = rustc_hash::FxHasher::default();
+    hash.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// What `key` of `kind` holds in `krate` now, from the numbers `make` gives of the cell that owns them. A key nothing holds has a number too.
+fn impl_key_holds(db: &dyn HirDatabase, krate: Crate, kind: u32, key: salsa::Id, make: impl FnOnce() -> FxHashMap<salsa::Id, u64>) -> u64 {
+    let now = salsa::plumbing::current_revision(db);
+    let kept = salsa::plumbing::extension::<DescribedImplKeys, _>(db);
+    let numbers = {
+        let held = kept.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        held.get(&(krate, kind)).filter(|(revision, _)| *revision == now).map(|(_, numbers)| Arc::clone(numbers))
+    };
+    let numbers = numbers.unwrap_or_else(|| {
+        let numbers = Arc::new(make());
+        kept.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert((krate, kind), (now, Arc::clone(&numbers)));
+        numbers
+    });
+    number_of(&numbers.get(&key))
+}
+
+// A describer is called while a result that read the key is compared: the cell was read before the key, so it is current, and reading it runs nothing.
+fn trait_impl_key_holds(db: &dyn HirDatabase, scope: salsa::Id, key: salsa::Id) -> Option<u64> {
+    let krate: Crate = salsa::plumbing::FromId::from_id(scope);
+    let holds = salsa::keyed::unrecorded(db, || {
+        impl_key_holds(db, krate, TRAIT_IMPL_KEYS, key, || {
+            impls_by_key(trait_impls_cell(db, krate).impls(db))
+                .into_iter()
+                .map(|((trait_, ty), number)| {
+                    let kind = match &ty {
+                        None => ImplKeyKind::Blanket(trait_),
+                        Some(ty) => ImplKeyKind::TraitType(trait_, ty),
+                    };
+                    (impl_key(krate, kind), number)
+                })
+                .collect()
+        })
+    })
+    .0;
+    Some(holds)
+}
+
+fn inherent_impl_key_holds(db: &dyn HirDatabase, scope: salsa::Id, key: salsa::Id) -> Option<u64> {
+    let krate: Crate = salsa::plumbing::FromId::from_id(scope);
+    let holds = salsa::keyed::unrecorded(db, || {
+        impl_key_holds(db, krate, INHERENT_IMPL_KEYS, key, || {
+            let mut numbers = FxHashMap::default();
+            for (self_ty, found) in &inherent_impls_cell(db, krate).impls(db).map {
+                let Ok(saved) = saved::SavedSimplified::of::<serde::de::value::Error>(self_ty) else { continue };
+                numbers.insert(impl_key(krate, ImplKeyKind::Inherent(&saved, None)), number_of(found));
+                let mut named: FxHashMap<Name, Vec<ImplId>> = FxHashMap::default();
+                for &impl_ in found.iter() {
+                    for (name, _) in impl_.assoc_items(db).iter() {
+                        let of_name = named.entry(name.clone()).or_default();
+                        if of_name.last() != Some(&impl_) {
+                            of_name.push(impl_);
+                        }
+                    }
+                }
+                for (name, with_the_item) in named {
+                    numbers.insert(impl_key(krate, ImplKeyKind::Inherent(&saved, Some(&name))), number_of(&with_the_item.as_slice()));
+                }
+            }
+            numbers
+        })
+    })
+    .0;
+    Some(holds)
+}
+
+/// Say what the keys of the impls of a crate hold, so that what a flip computed by reading them is kept by it.
+#[tracing::instrument(level = "debug", skip(db))]
+pub fn describe_impl_keys(db: &mut dyn salsa::Database) {
+    <dyn salsa::Database>::describe_keys::<dyn HirDatabase>(db, TRAIT_IMPL_KEYS, trait_impl_key_holds);
+    <dyn salsa::Database>::describe_keys::<dyn HirDatabase>(db, INHERENT_IMPL_KEYS, inherent_impl_key_holds);
+}
+
 /// Whether the impls of `krate` are asked by key: those of a crate of the workspace, which a flip of its cfg changes. A library's never change, and what asks for
 /// them depends on nothing that does: a query for each (crate, trait, type) of the hundreds of crates a package depends on was 6.8 million runs in a cold run
 /// of cordial, for answers that a lookup in the crate's index gives.
@@ -664,7 +754,7 @@ fn crate_inherent_impls_for_type<'db>(
         Ok(ty) if impls_are_asked_by_key(db, krate) => {
             let cell = inherent_impls_cell(db, krate);
             let (found, durability) = salsa::keyed::unrecorded(db, || cell.impls(db).for_self_ty(self_ty));
-            salsa::keyed::read(db, salsa::plumbing::AsId::as_id(&krate), impl_key(krate, ImplKeyKind::Inherent(&ty, name)), durability);
+            salsa::keyed::read_of(db, INHERENT_IMPL_KEYS, salsa::plumbing::AsId::as_id(&krate), impl_key(krate, ImplKeyKind::Inherent(&ty, name)), durability);
             match name {
                 None => callback(found),
                 Some(name) => {
@@ -962,7 +1052,7 @@ fn impls_of_a_trait_for_a_type<'db>(
     // Only the key of the trait for the type: whether the crate has an impl of the trait at all is no answer to what asks about one type, and a key of it made every body that
     // asked of any type depend on the crate's having an impl of the trait, which a flip that gates the one derive of it changes.
     let (found, durability) = salsa::keyed::unrecorded(db, || cell.impls(db).for_trait_and_self_ty(trait_, self_ty));
-    salsa::keyed::read(db, scope, impl_key(krate, ImplKeyKind::TraitType(trait_, saved)), durability);
+    salsa::keyed::read_of(db, TRAIT_IMPL_KEYS, scope, impl_key(krate, ImplKeyKind::TraitType(trait_, saved)), durability);
     found
 }
 
@@ -970,7 +1060,7 @@ fn impls_of_a_trait_for_a_type<'db>(
 fn blanket_impls_of_a_trait<'db>(db: &'db dyn HirDatabase, krate: Crate, trait_: TraitId) -> &'db [ImplId] {
     let cell = trait_impls_cell(db, krate);
     let (found, durability) = salsa::keyed::unrecorded(db, || cell.impls(db).blanket_impls(trait_));
-    salsa::keyed::read(db, salsa::plumbing::AsId::as_id(&krate), impl_key(krate, ImplKeyKind::Blanket(trait_)), durability);
+    salsa::keyed::read_of(db, TRAIT_IMPL_KEYS, salsa::plumbing::AsId::as_id(&krate), impl_key(krate, ImplKeyKind::Blanket(trait_)), durability);
     found
 }
 

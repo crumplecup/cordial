@@ -2608,3 +2608,51 @@ fn a_taken_module_keeps_the_derive_helpers_of_its_items() {
         assert_eq!(after, 1, "the helpers of an item of a taken module are gone");
     });
 }
+
+static METHODS_ASKED: AtomicUsize = AtomicUsize::new(0);
+
+/// A saved query that infers every body of the crate, whose method calls ask for impls by their keys.
+#[salsa::tracked(returns(copy), persist)]
+fn infers_every_body(db: &dyn ra_ap_hir_ty::db::HirDatabase, krate: Crate) -> usize {
+    METHODS_ASKED.fetch_add(1, Ordering::SeqCst);
+    let modules: Vec<_> = crate_def_map(db, krate).modules(db).flat_map(|(_, module)| module.scope.declarations().collect::<Vec<_>>()).collect();
+    modules
+        .into_iter()
+        .filter_map(|def| match def {
+            ModuleDefId::FunctionId(id) => Some(DefWithBodyId::from(id)),
+            _ => None,
+        })
+        .map(|function| ra_ap_hir_ty::InferenceResult::of(db, function))
+        .count()
+}
+
+/// What a flip computed by asking for impls is kept, by what the impls of each key it read were, and given to the next flip of the same cfg.
+#[test]
+fn what_read_the_impls_by_key_in_a_flip_is_given_back_to_the_next() {
+    let _serial = SERIAL.lock().unwrap();
+    let text = "pub trait Named { fn name(&self) -> u32; }\npub struct S;\nimpl Named for S { fn name(&self) -> u32 { 1 } }\nimpl S { pub fn get(&self) -> u32 { 2 } }\n#[cfg(kani)]\npub struct Other;\n#[cfg(kani)]\nimpl Named for Other { fn name(&self) -> u32 { 3 } }\npub fn calls(s: S) -> u32 { s.name() + s.get() }\n";
+    let (mut db, krate) = crate_of(&[("lib.rs", text)], CfgOptions::default());
+    ra_ap_hir_def::nameres::keep_cells_over_layers(&mut db);
+    ra_ap_hir_def::nameres::key_kinds::describe(&mut db);
+    ra_ap_hir_ty::method_resolution::keep_impl_cells_over_layers(&mut db);
+    ra_ap_hir_ty::method_resolution::describe_impl_keys(&mut db);
+    let mut kani = CfgOptions::default();
+    kani.insert_atom(Symbol::intern("kani"));
+    let flip = |db: &mut RootDatabase| -> usize {
+        <dyn salsa::Database>::record_memo_layer(db);
+        krate.set_cfg_options(db).to(kani.clone());
+        let before = METHODS_ASKED.load(Ordering::SeqCst);
+        assert_eq!(infers_every_body(db, krate), 1);
+        let ran = METHODS_ASKED.load(Ordering::SeqCst) - before;
+        ra_ap_hir_ty::attach_db(db, || <dyn salsa::Database>::keep_variants(db));
+        krate.set_cfg_options(db).to(CfgOptions::default());
+        let _layer = <dyn salsa::Database>::end_memo_layer(db);
+        assert_eq!(infers_every_body(db, krate), 1);
+        ran
+    };
+    assert_eq!(infers_every_body(&db, krate), 1);
+    assert_eq!(flip(&mut db), 1, "not vacuous: the flip runs it, since the impls of the trait are others");
+    let described = salsa::describer_executions();
+    assert_eq!(flip(&mut db), 0, "what the flip computed is computed again: it read a key that says nothing of what it holds");
+    assert_eq!(salsa::describer_executions(), described, "a describer of keys ran a query");
+}

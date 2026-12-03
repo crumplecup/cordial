@@ -272,6 +272,7 @@ impl SourceDatabase {
         // And what the keys of the maps hold is said, so that what a flip computed by reading them is kept by it.
         ra_ap_hir_def::nameres::key_kinds::describe(&mut self.db);
         ra_ap_hir_ty::method_resolution::keep_impl_cells_over_layers(&mut self.db);
+        ra_ap_hir_ty::method_resolution::describe_impl_keys(&mut self.db);
         // And the modules each crate has now are the ordinary build's, which the maps the flips make are kept against.
         let crates: Vec<InputCrate> = cfgs.cfgs().map(|(krate, _)| *krate).collect();
         ra_ap_hir_def::nameres::begin_flip_pass(&self.db, &crates);
