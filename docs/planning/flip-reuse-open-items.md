@@ -12,7 +12,12 @@ removed from here. Wrong answers come before repeated work.
 
 ## Kept results
 
-3. **What the save after the flips costs** now that it is made whenever something saved ran. Not measured.
+3. **A save costs the whole state, not its diff.** On a specimen of a few files, each save is 2.1 to 2.7 s, of which verifying every
+   persisted memo (the sysroot's among them) is about 1.4 s, whether or not anything of theirs changed. The save after the flips pays
+   it again. A restore of the same state is 3 s.
+17. **Tests load the real sysroot.** `cargo_config` always discovers it, so each whole run of a test restores and saves the state of
+   `core`, `alloc` and `std`; analysing the specimen is under 1 s of an 18 s test of two runs. A small sysroot for tests would remove
+   most of that.
 4. **Cleanup.** At exit, or sooner under storage pressure: first what can never match again, then what has been idle longest.
 5. **Chunk shortcut.** A chunk that holds kept results is hashed on every save before it is linked; a memo chunk is taken unread.
 6. **Settling.** Only what a flip computes is kept. Undoing an edit in the ordinary build computes again.
