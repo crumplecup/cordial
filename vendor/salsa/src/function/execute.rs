@@ -31,6 +31,21 @@ where
         let found = kept.iter().position(|(read, _)| {
             read.iter().all(|(key, held)| zalsa.lookup_ingredient(key.ingredient_index()).fingerprint(zalsa, raw, key.key_index()) == Some(*held))
         });
+        // Work that was done and is about to be done again: said with the first thing each kept result read that is not what it was.
+        if found.is_none() && ::tracing::enabled!(target: "salsa::variants", ::tracing::Level::DEBUG) {
+            for (read, _) in &kept {
+                let differs = read.iter().find(|(key, held)| zalsa.lookup_ingredient(key.ingredient_index()).fingerprint(zalsa, raw, key.key_index()) != Some(*held));
+                ::tracing::debug!(
+                    target: "salsa::variants",
+                    query = C::DEBUG_NAME,
+                    key = id.as_bits(),
+                    variants = kept.len() as u64,
+                    differs = differs.map_or("nothing", |(key, _)| zalsa.lookup_ingredient(key.ingredient_index()).debug_name()),
+                    differs_key = differs.map_or(0, |(key, _)| key.key_index().as_bits()),
+                    "a kept result is not given back: what it read is not what it was"
+                );
+            }
+        }
         let taken = found.map(|found| kept.swap_remove(found));
         if !kept.is_empty() {
             self.variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(id).or_default().extend(kept);

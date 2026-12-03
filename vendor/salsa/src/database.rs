@@ -378,13 +378,34 @@ mod persistence {
     use serde::ser::SerializeMap;
 
     impl dyn Database {
+        /// Say how to tell what a key of a kind holds now (see `salsa::keyed::read_of`): `describe` gives a number for what the key, read under a scope, holds in the
+        /// values in force, the same for the same, and a number for a key nothing holds too; `None` for what it cannot tell. A result that read keys no one describes
+        /// is not kept (see [`Self::keep_variants`]). It reads what it reads without being depended on.
+        pub fn describe_keys<View: ?Sized + std::any::Any>(&mut self, kind: u32, describe: fn(&View, crate::Id, crate::Id) -> Option<u64>) {
+            let describer: std::sync::Arc<crate::keyed::Describer> = std::sync::Arc::new(move |zalsa: &crate::zalsa::Zalsa, db: crate::database::RawDatabase<'_>, scope, key| {
+                // SAFETY: `db` is the database the describer was registered with, which has the view.
+                let view = unsafe { zalsa.views().downcaster_for::<View>().downcast_unchecked(db) };
+                describe(view, scope, key)
+            });
+            crate::keyed::KeyedIngredient::describe(self.zalsa(), kind, describer);
+        }
+
         /// Keep, by what each read, the results the layer being recorded has computed, while the values they read are in force: called before what a flip wrote is
         /// written back. A kept result is given back in place of running its query when everything it read holds what it held.
-        pub fn keep_variants(&mut self) {
+        ///
+        /// Runs nothing: a result that read something not current is not kept. Serializing a value may need the database attached, which is the caller's to do.
+        pub fn keep_variants(&self) {
+            let started = std::time::Instant::now();
             let zalsa = self.zalsa();
-            for ingredient in zalsa.ingredients() {
-                ingredient.keep_variants(zalsa, crate::database::RawDatabase::from(&*self));
-            }
+            let (mut kept, mut not_kept) = (0_u64, 0_u64);
+            crate::function::maybe_changed_after::running_nothing(|| {
+                for ingredient in zalsa.ingredients() {
+                    let (said, not) = ingredient.keep_variants(zalsa, crate::database::RawDatabase::from(self));
+                    kept += said;
+                    not_kept += not;
+                }
+            });
+            ::tracing::info!(target: "salsa::variants", variants_kept = kept, variants_not_kept = not_kept, micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX), "the results of a flip are kept by what they read");
         }
 
         /// Have a layer put back the fields of the tracked struct `S`, whose fields are of the types of `F` in order, as it puts back memos: what a recorded layer writes

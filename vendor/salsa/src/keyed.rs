@@ -62,6 +62,8 @@ struct Table {
     changed: FxHashMap<Id, Revision>,
     /// The scope each key was read under.
     scope_of: FxHashMap<Id, Id>,
+    /// The kind each key was read as, for those read as one (see [`read_of`]): what says what the key holds.
+    kind_of: FxHashMap<Id, u32>,
     /// The revision every key of a scope changed in at the latest, whatever `changed` says.
     floors: FxHashMap<Id, Revision>,
 }
@@ -92,7 +94,12 @@ pub struct KeyedIngredient {
     /// Whether a key was touched, or a floor raised, since the state this was restored from was restored (or ever,
     /// if it was not restored): what a save of it would hold is then not what that state holds.
     changed_since_restore: std::sync::atomic::AtomicBool,
+    /// For each kind of key, what says a number for what a key holds now (see `Database::describe_keys`).
+    describers: std::sync::RwLock<FxHashMap<u32, std::sync::Arc<Describer>>>,
 }
+
+/// A number for what a key, read under a scope, holds now: for a key that nothing holds too.
+pub(crate) type Describer = dyn Fn(&Zalsa, crate::database::RawDatabase<'_>, Id, Id) -> Option<u64> + Send + Sync;
 
 /// One entry of what is saved.
 #[cfg(feature = "persistence")]
@@ -102,6 +109,9 @@ struct Entry {
     revision: Revision,
     /// The scope of a key (the bits of its id); 0 for a floor.
     scope: u64,
+    /// The kind it was read as; 0 for none.
+    #[serde(default)]
+    kind: u32,
 }
 
 impl KeyedIngredient {
@@ -110,7 +120,22 @@ impl KeyedIngredient {
             index,
             table: std::sync::RwLock::new(Table::default()),
             changed_since_restore: std::sync::atomic::AtomicBool::new(false),
+            describers: Default::default(),
         }
+    }
+
+    pub(crate) fn describe(zalsa: &Zalsa, kind: u32, describer: std::sync::Arc<Describer>) {
+        Self::of(zalsa).describers.write().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(kind, describer);
+    }
+
+    /// A number for what `key` holds now, as the owner of its kind says it: `None` when no owner does.
+    fn holds(&self, zalsa: &Zalsa, db: crate::database::RawDatabase<'_>, key: Id) -> Option<u64> {
+        let (scope, kind) = {
+            let table = self.table();
+            (*table.scope_of.get(&key)?, *table.kind_of.get(&key)?)
+        };
+        let describer = self.describers.read().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&kind).cloned()?;
+        describer(zalsa, db, scope, key)
     }
 
     fn of(zalsa: &Zalsa) -> &Self {
@@ -152,6 +177,18 @@ impl KeyedIngredient {
         let at = table.changed.entry(key).or_insert(revision);
         *at = (*at).max(revision);
     }
+}
+
+/// [`read`], saying what kind of key it is: the owner of the kind says what such a key holds (see `Database::describe_keys`), so that a result that read it can be kept by
+/// what it held. A key is not a slot of the database and need not be one: its kind is not found from it.
+pub fn read_of(db: &dyn Database, kind: u32, scope: Id, key: Id, durability: Durability) {
+    let ingredient = KeyedIngredient::of(db.zalsa());
+    let said = ingredient.table().kind_of.get(&key) == Some(&kind);
+    if !said {
+        ingredient.table.write().unwrap_or_else(|poisoned| poisoned.into_inner()).kind_of.insert(key, kind);
+        ingredient.changed_since_restore.store(true, std::sync::atomic::Ordering::Release);
+    }
+    read(db, scope, key, durability);
 }
 
 /// Say that the running query read `key` under `scope`, whether it is there or not, and that what it read has the
@@ -202,6 +239,11 @@ pub fn changed_at(db: &dyn Database, key: Id) -> Revision {
 }
 
 impl Ingredient for KeyedIngredient {
+    #[cfg(feature = "persistence")]
+    fn fingerprint(&self, zalsa: &Zalsa, db: crate::database::RawDatabase<'_>, input: Id) -> Option<u64> {
+        self.holds(zalsa, db, input)
+    }
+
     fn location(&self) -> &'static Location {
         &const { Location { file: file!(), line: line!() } }
     }
@@ -278,12 +320,12 @@ impl Ingredient for KeyedIngredient {
             let table = self.table();
             let keys = table.scope_of.iter().map(|(key, scope)| {
                 let revision = table.changed.get(key).copied().unwrap_or_else(Revision::start);
-                (format!("k:{:016x}", key.as_bits()), Entry { revision, scope: scope.as_bits() })
+                (format!("k:{:016x}", key.as_bits()), Entry { revision, scope: scope.as_bits(), kind: table.kind_of.get(key).copied().unwrap_or(0) })
             });
             let floors = table
                 .floors
                 .iter()
-                .map(|(scope, revision)| (format!("f:{:016x}", scope.as_bits()), Entry { revision: *revision, scope: 0 }));
+                .map(|(scope, revision)| (format!("f:{:016x}", scope.as_bits()), Entry { revision: *revision, scope: 0, kind: 0 }));
             keys.chain(floors).collect()
         };
         f(&saved);
@@ -306,6 +348,9 @@ impl Ingredient for KeyedIngredient {
             if let Some(key) = name.strip_prefix("k:") {
                 let key = Id::from_bits(bits(key)?);
                 table.scope_of.insert(key, Id::from_bits(entry.scope));
+                    if entry.kind != 0 {
+                        table.kind_of.insert(key, entry.kind);
+                    }
                 if entry.revision > Revision::start() {
                     table.changed.insert(key, entry.revision);
                 }

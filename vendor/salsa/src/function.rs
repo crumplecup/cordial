@@ -488,6 +488,15 @@ impl<C> IngredientImpl<C>
 where
     C: Configuration,
 {
+    /// Keep `memo` as a result of `id` that read `read`, in place of one kept that read the same.
+    fn keep_variant(&self, id: Id, read: crate::variants::Read, memo: delete::SharedBox<memo::Memo<C>>) {
+        let mut variants = self.variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let of_key = variants.entry(id).or_default();
+        of_key.retain(|(held, _)| *held != read);
+        of_key.push((read, memo));
+        self.has_variants.store(true, std::sync::atomic::Ordering::Release);
+    }
+
     pub fn new(
         index: IngredientIndex,
         memo_ingredient_indices: <C::SalsaStruct<'static> as SalsaStructInDb>::MemoIngredientMap,
@@ -580,7 +589,11 @@ where
             let recording = self.recording.load(std::sync::atomic::Ordering::Acquire);
             let makes_structs = recording && unsafe { old_value.as_ref() }.header.tracked_output_ids().next().is_some();
             let mut kept = false;
-            if recording {
+            // A flip's result that said what it read is kept by that when another replaces it, and not freed: the next context of the layer, or the next run of this one.
+            if let Some(read) = self.pending_variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id) {
+                self.keep_variant(id, read, delete::SharedBox(old_value));
+                kept = true;
+            } else if recording {
                 let mut recorded = self.recorded.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let (Some(log), false) = (recorded.as_mut(), makes_structs) {
                     log.push((id, delete::SharedBox(old_value)));
@@ -794,8 +807,7 @@ where
             let old = match (old, self.pending_variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id)) {
                 (Some(old), Some(read)) => match old.downcast::<memo::Memo<C>>() {
                     Ok(memo) => {
-                        self.variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(id).or_default().push((read, delete::SharedBox(NonNull::from(Box::leak(memo)))));
-                        self.has_variants.store(true, std::sync::atomic::Ordering::Release);
+                        self.keep_variant(id, read, delete::SharedBox(NonNull::from(Box::leak(memo))));
                         None
                     }
                     Err(old) => Some(old),
@@ -871,7 +883,12 @@ where
         let view = unsafe { self.view_caster().downcast_unchecked(db) };
         // Up to date first: verified, or run, or a kept result of its own taken.
         self.maybe_changed_after(view, input, zalsa.current_revision());
-        let value = self.get_memo_from_table_for(zalsa, input, self.memo_ingredient_index(zalsa, input))?.value()?;
+        let memo = self.get_memo_from_table_for(zalsa, input, self.memo_ingredient_index(zalsa, input))?;
+        // What could not be brought up to date (a capture runs nothing) holds no value to tell of.
+        if memo.header.verified_at.load() != zalsa.current_revision() {
+            return None;
+        }
+        let value = memo.value()?;
         crate::variants::of_serialized(|serializer| C::serialize(value, serializer))
     }
 
@@ -887,10 +904,11 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn keep_variants(&self, zalsa: &Zalsa, db: RawDatabase<'_>) {
+    fn keep_variants(&self, zalsa: &Zalsa, db: RawDatabase<'_>) -> (u64, u64) {
         if !C::PERSIST || !self.recording.load(std::sync::atomic::Ordering::Acquire) {
-            return;
+            return (0, 0);
         }
+        let (mut kept, mut not) = (0_u64, 0_u64);
         let mut keys: Vec<Id> = self.recorded.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().flatten().map(|(id, _)| *id).collect();
         keys.extend(self.recorded_created.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().copied());
         for id in keys {
@@ -930,8 +948,15 @@ where
             }
             if let Some(read) = read {
                 self.pending_variants.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, read);
+                kept += 1;
+            } else {
+                not += 1;
             }
         }
+        if kept + not > 0 {
+            ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, variants_kept = kept, variants_not_kept = not, "the results of a flip of one query that said what they read");
+        }
+        (kept, not)
     }
 
     fn location(&self) -> &'static crate::ingredient::Location {

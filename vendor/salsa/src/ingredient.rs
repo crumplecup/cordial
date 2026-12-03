@@ -110,9 +110,12 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         None
     }
 
-    /// Keep what the memos the layer recorded hold now depend on, while the values they read are in force (see [`crate::variants`]).
+    /// Keep what the memos the layer recorded hold now depend on, while the values they read are in force (see [`crate::variants`]): how many were, and how many could not
+    /// be for what they read.
     #[doc(hidden)]
-    fn keep_variants(&self, _zalsa: &Zalsa, _db: crate::database::RawDatabase<'_>) {}
+    fn keep_variants(&self, _zalsa: &Zalsa, _db: crate::database::RawDatabase<'_>) -> (u64, u64) {
+        (0, 0)
+    }
 
     /// Whether a tracked field of the struct changed after `revision`: for the ingredient of a tracked struct, and nothing else.
     #[doc(hidden)]

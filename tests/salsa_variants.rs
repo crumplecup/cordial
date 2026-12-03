@@ -153,3 +153,122 @@ fn a_result_that_was_given_back_is_computed_again_when_what_it_read_is_written()
     setting.set_value(&mut db).to(3);
     assert_eq!((derived(&db), RUNS.load(Ordering::Relaxed) - before), (30, 1));
 }
+
+/// Contexts are flipped one after another over each other: what the first computed is replaced by the second, and is kept all the same.
+#[test]
+fn a_result_replaced_by_the_next_flip_of_the_same_layer_is_given_back() {
+    let _serial = serial();
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 1);
+    assert_eq!(derived(&db), 10);
+    <dyn Database>::record_memo_layer(&mut db);
+    for value in [2, 3] {
+        setting.set_value(&mut db).to(value);
+        assert_eq!(derived(&db), value * 10);
+        <dyn Database>::keep_variants(&db);
+    }
+    setting.set_value(&mut db).to(1);
+    let _layer = <dyn Database>::end_memo_layer(&mut db);
+    let before = RUNS.load(Ordering::Relaxed);
+    for value in [2, 3] {
+        setting.set_value(&mut db).to(value);
+        assert_eq!(derived(&db), value * 10);
+    }
+    assert_eq!(RUNS.load(Ordering::Relaxed) - before, 0, "a result of one of the two flips was computed again");
+}
+
+/// A table of what names hold, read one name at a time.
+#[salsa::input(persist, singleton)]
+struct Names {
+    #[returns(ref)]
+    held: Vec<(usize, usize)>,
+}
+
+#[salsa::interned(persist, revisions = usize::MAX)]
+struct Name<'db> {
+    n: usize,
+}
+
+static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+/// The kind the names are read as.
+const NAMES: u32 = 1;
+
+/// What one name holds, 0 for a name nothing holds: a dependency on the name and not on the table.
+#[salsa::tracked(returns(copy), persist)]
+fn looked_up<'db>(db: &'db dyn Database, name: Name<'db>) -> usize {
+    use salsa::plumbing::AsId as _;
+    LOOKUPS.fetch_add(1, Ordering::Relaxed);
+    let names = Names::get(db);
+    let (found, durability) = salsa::keyed::unrecorded(db, || names.held(db).iter().find(|(n, _)| *n == *name.n(db)).map_or(0, |(_, value)| *value));
+    salsa::keyed::read_of(db, NAMES, names.as_id(), name.as_id(), durability);
+    found
+}
+
+#[salsa::tracked(returns(copy))]
+fn one<'db>(db: &'db dyn Database) -> Name<'db> {
+    Name::new(db, 1)
+}
+
+/// What a name holds now, said by the owner of the keys: a name nothing holds says so too.
+fn name_holds(db: &dyn Database, _scope: salsa::Id, key: salsa::Id) -> Option<u64> {
+    use salsa::plumbing::FromId as _;
+    let name = Name::from_id(key);
+    Some(salsa::keyed::unrecorded(db, || Names::get(db).held(db).iter().find(|(n, _)| *n == *name.n(db)).map_or(u64::MAX, |(_, value)| *value as u64)).0)
+}
+
+/// Write the table and say which names are not what they were, as the owner of keys does.
+fn write(db: &mut Db, names: Names, held: Vec<(usize, usize)>) {
+    use salsa::plumbing::AsId as _;
+    let before = names.held(db).clone();
+    names.set_held(db).to(held.clone());
+    for n in 1..=3 {
+        let of = |held: &[(usize, usize)]| held.iter().find(|(name, _)| *name == n).map(|(_, value)| *value);
+        if of(&before) != of(&held) {
+            let key = Name::new(db, n).as_id();
+            salsa::keyed::touch(db, key);
+        }
+    }
+}
+
+/// How often the name is looked up again by a second flip to `second`, after a first to `first`.
+fn lookups_of_a_second_flip(first: Vec<(usize, usize)>, second: Vec<(usize, usize)>) -> (usize, usize) {
+    let _serial = serial();
+    let mut db = Db::default();
+    <dyn Database>::describe_keys::<dyn Database>(&mut db, NAMES, name_holds);
+    let names = Names::new(&db, vec![(1, 10)]);
+    looked_up(&db, one(&db));
+    let mut said = 0;
+    let mut lookups = 0;
+    for held in [first, second] {
+        <dyn Database>::record_memo_layer(&mut db);
+        write(&mut db, names, held);
+        let before = LOOKUPS.load(Ordering::Relaxed);
+        said = looked_up(&db, one(&db));
+        lookups = LOOKUPS.load(Ordering::Relaxed) - before;
+        <dyn Database>::keep_variants(&db);
+        write(&mut db, names, vec![(1, 10)]);
+        let _layer = <dyn Database>::end_memo_layer(&mut db);
+    }
+    (said, lookups)
+}
+
+#[test]
+fn a_result_that_read_a_key_that_holds_what_it_held_is_given_back_whatever_else_changed() {
+    assert_eq!(lookups_of_a_second_flip(vec![(1, 20), (2, 1)], vec![(1, 20), (2, 2)]), (20, 0));
+}
+
+#[test]
+fn a_result_that_read_a_key_that_holds_something_else_is_computed() {
+    assert_eq!(lookups_of_a_second_flip(vec![(1, 20)], vec![(1, 30)]), (30, 1));
+}
+
+#[test]
+fn a_result_that_read_a_key_nothing_holds_is_given_back_while_nothing_does() {
+    assert_eq!(lookups_of_a_second_flip(vec![(2, 1)], vec![(2, 2), (3, 3)]), (0, 0));
+}
+
+#[test]
+fn a_result_that_read_a_key_nothing_held_is_computed_once_something_does() {
+    assert_eq!(lookups_of_a_second_flip(vec![(2, 1)], vec![(1, 40)]), (40, 1));
+}
