@@ -87,7 +87,8 @@ where
         memo.header.verified_at.store(current);
         // Dated as the value before it when it is that value, as a computed result is.
         if let Some(old) = opt_old_memo
-            && let (Some(before), Some(value)) = (old.value.as_ref(), memo.value.as_ref())
+            // Decoded to be compared, as a run's value is compared with them: a restored memo nothing has read is still bytes.
+            && let (Some(before), Some(value)) = (old.value(), memo.value())
             && C::values_equal(before, value)
             && memo.header.revisions.durability >= old.header.revisions.durability
         {
@@ -455,8 +456,14 @@ where
         );
         let total = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let children = CHILDREN_NANOS.replace(outer.saturating_add(total));
+        // Which query asked for this one: the one below it on the stack, or none, when what asked is not a query (the host, or a verification running it again).
+        let asked_by = crate::plumbing::ZalsaDatabase::zalsa_local(db)
+            .try_with_query_stack(|stack| stack.iter().rev().nth(1).map(|query| zalsa.lookup_ingredient(query.database_key_index.ingredient_index()).debug_name()))
+            .flatten()
+            .unwrap_or("none");
         ::tracing::info!(
             target: "salsa::execution",
+            asked_by,
             ingredient = C::DEBUG_NAME,
             nanos = total.saturating_sub(children),
             again = u64::from(again),

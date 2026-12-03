@@ -557,3 +557,39 @@ fn a_result_from_before_the_write_is_not_kept_as_the_answer_to_what_was_written(
     setting.set_value(&mut db).to(2);
     assert_eq!(asked_before_the_flip_writes(&db), 14, "the ordinary result was given as the flip's");
 }
+
+// A kept result that is the value it replaces has not changed it, whether or not that value was decoded.
+
+static READER_RUNS: AtomicUsize = AtomicUsize::new(0);
+
+/// The same under every setting of the test.
+#[salsa::tracked(returns(copy), persist)]
+fn is_set(db: &dyn Database) -> bool {
+    Setting::get(db).value(db) > 0
+}
+
+#[salsa::tracked(returns(copy), persist)]
+fn reads_whether_set(db: &dyn Database) -> usize {
+    READER_RUNS.fetch_add(1, Ordering::Relaxed);
+    usize::from(is_set(db))
+}
+
+#[test]
+fn what_read_a_value_a_kept_result_leaves_as_it_was_is_not_run_again_after_a_restore() {
+    let _serial = serial();
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 1);
+    assert_eq!(reads_whether_set(&db), 1);
+    <dyn Database>::record_memo_layer(&mut db);
+    setting.set_value(&mut db).to(2);
+    assert_eq!(reads_whether_set(&db), 1);
+    <dyn Database>::keep_variants(&db);
+    setting.set_value(&mut db).to(1);
+    let _layer = <dyn Database>::end_memo_layer(&mut db);
+    let saved = save(&mut db);
+    let mut db = restore(&saved);
+    Setting::get(&db).set_value(&mut db).to(2);
+    let before = READER_RUNS.load(Ordering::Relaxed);
+    assert_eq!(reads_whether_set(&db), 1);
+    assert_eq!(READER_RUNS.load(Ordering::Relaxed) - before, 0, "the reader ran again, and what it read is what it was");
+}
