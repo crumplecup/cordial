@@ -660,3 +660,28 @@ fn a_kept_result_is_marked_idle_once_and_unmarked_when_it_is_of_use() {
     let _ = <dyn Database>::age_kept_results(&db);
     assert!(<dyn Database>::kept_idle_since(&db).iter().any(Option::is_none), "what was given back is in use again");
 }
+
+/// What a kept result read is compared by asking the query it read, which nothing in the process may have asked yet.
+#[test]
+fn a_kept_result_is_compared_with_a_query_nothing_has_set_up() {
+    let _serial = serial();
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 1);
+    assert_eq!(asks_in_the_flip(&db), 0);
+    <dyn Database>::record_memo_layer(&mut db);
+    setting.set_value(&mut db).to(2);
+    assert_eq!(asks_in_the_flip(&db), 20);
+    <dyn Database>::keep_variants(&db);
+    setting.set_value(&mut db).to(1);
+    let _layer = <dyn Database>::end_memo_layer(&mut db);
+    let saved = save(&mut db);
+    // Restored as `restore` does, and no view set up for what nothing calls.
+    let mut db = Db::default();
+    let header: salsa::SegmentHeader = rmp_serde::from_slice(&saved.header).expect("a header");
+    for (index, bytes) in &saved.segments {
+        <dyn Database>::restore_segment(&mut db, &header, *index, &mut rmp_serde::Deserializer::new(bytes.as_slice())).expect("a segment restores");
+    }
+    <dyn Database>::finish_segments(&mut db, header);
+    Setting::get(&db).set_value(&mut db).to(2);
+    assert_eq!(asks_in_the_flip(&db), 20);
+}
