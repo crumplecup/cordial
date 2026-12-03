@@ -247,7 +247,8 @@ pub(super) fn expanded_definition(
             expansion.as_ref().and_then(|expansion| {
                 let call = expansion.value.file_id.macro_file()?;
                 let krate = call.loc(sema.db).krate;
-                let cfg = format!("{:?}", krate.cfg_options(sema.db));
+                // Without depending on it: what is said at one log level is not what a saved query that expands depends on.
+                let cfg = salsa::keyed::unrecorded(sema.db, || format!("{:?}", krate.cfg_options(sema.db))).0;
                 Some((
                     ra_ap_hir::Crate::from(krate)
                         .display_name(sema.db)

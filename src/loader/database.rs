@@ -23,6 +23,7 @@ mod def_map_cutoff;
 mod edition;
 mod eviction;
 mod external;
+mod file_functions;
 #[cfg(any(
     feature = "error_sites",
     feature = "error_chain",
@@ -88,6 +89,7 @@ pub use options::{CfgPlanning, SemanticCargoOptions};
     feature = "panics",
     feature = "antipatterns"
 ))]
+pub use file_functions::{WrittenFunction, functions_of_file_for_tests};
 pub(super) use queries::SemanticDatabase;
 pub use contexts::{certify_flips, reuse_file_readings, skip_unreached_files};
 pub use saved::SavedState;

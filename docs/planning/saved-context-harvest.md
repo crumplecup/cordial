@@ -1,6 +1,6 @@
 # What a file says in a context is a saved query
 
-**Status:** planned (2026-12-03). No code yet.
+**Status:** phase 1 done (2026-12-03). Phase 2 is next.
 
 Follows from [flip-held-structs.md](flip-held-structs.md), whose reproduction still grows with the untouched crate because of this. Open
 list for the area: [flip-reuse-open-items.md](flip-reuse-open-items.md).
@@ -49,6 +49,13 @@ It shares one reading between contexts that change the same of what reaches a fi
 redundant afterwards. Keep it until a measurement on the reproduction says it saves nothing; removing it is its own change.
 
 ## Phases
+
+Phase 1 is `src/loader/database/file_functions.rs`, exported for tests as `cordial::testing::functions_of_file_for_tests`; its tests are at
+the end of `tests/cfg_atoms.rs` (fast: ordinary and flipped answers, kept across flips, found again after a function moves, and gone
+when the parent stops declaring the file). Not covered by them: a function found through an attribute macro's expansion (`expanded`), a
+macro changed in another file, and a file in two crates. Phase 2 puts the first under the existing parity suites.
+
+Learned: a syntax node includes the comments before it, so a function's `start` is where its leading comment begins.
 
 Each phase: a failing test first, the smallest that shows it.
 

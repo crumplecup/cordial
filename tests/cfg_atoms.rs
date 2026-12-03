@@ -2656,3 +2656,115 @@ fn what_read_the_impls_by_key_in_a_flip_is_given_back_to_the_next() {
     assert_eq!(flip(&mut db), 0, "what the flip computed is computed again: it read a key that says nothing of what it holds");
     assert_eq!(salsa::describer_executions(), described, "a describer of keys ran a query");
 }
+
+// What a file has in a context is a saved query (`docs/planning/saved-context-harvest.md`).
+
+const HARVESTED: [(&str, &str); 3] = [
+    (
+        "lib.rs",
+        "mod m;\n#[cfg(kani)]\nmod proofs;\npub fn plain() {}\n#[cfg(kani)]\npub fn gated() {}\nmacro_rules! make { () => { pub fn made() {} } }\nmake!();\n",
+    ),
+    ("m.rs", "pub struct S;\nimpl S {\n    pub fn method(&self) {}\n}\n"),
+    ("proofs.rs", "pub fn harness() {}\n"),
+];
+
+/// The names of the functions the query says each file has, by the text at the range it gives.
+fn harvested(db: &RootDatabase) -> Vec<Vec<String>> {
+    use cordial::testing::functions_of_file_for_tests;
+    (0..HARVESTED.len())
+        .map(|index| {
+            let file = FileId::from_raw(u32::try_from(index).unwrap());
+            let text = ra_ap_ide_db::base_db::SourceDatabase::file_text(db, file).text(db).to_string();
+            functions_of_file_for_tests(db, file, std::path::Path::new(HARVESTED[index].0))
+                .iter()
+                .map(|function| {
+                    let written = &text[*function.start() as usize..*function.end() as usize];
+                    written.split("fn ").nth(1).and_then(|rest| rest.split(['(', '<']).next()).unwrap_or(written).to_owned()
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn kani_only() -> CfgOptions {
+    let mut cfg = CfgOptions::default();
+    cfg.insert_atom(Symbol::intern("kani"));
+    cfg
+}
+
+/// A database of `files` set up as a pass of flips sets one up.
+fn ready_to_flip(files: &[(&str, &str)]) -> (RootDatabase, Crate) {
+    let (mut db, krate) = crate_of(files, CfgOptions::default());
+    ra_ap_hir_def::nameres::keep_cells_over_layers(&mut db);
+    ra_ap_hir_def::nameres::key_kinds::describe(&mut db);
+    ra_ap_hir_ty::method_resolution::keep_impl_cells_over_layers(&mut db);
+    ra_ap_hir_ty::method_resolution::describe_impl_keys(&mut db);
+    (db, krate)
+}
+
+/// One flip to `kani` and back, as a pass does it: what the query says in it.
+fn harvested_in_a_flip(db: &mut RootDatabase, krate: Crate) -> Vec<Vec<String>> {
+    <dyn salsa::Database>::record_memo_layer(db);
+    krate.set_cfg_options(db).to(kani_only());
+    let said = harvested(db);
+    ra_ap_hir::attach_db(db, || <dyn salsa::Database>::keep_variants(db));
+    krate.set_cfg_options(db).to(CfgOptions::default());
+    let _layer = <dyn salsa::Database>::end_memo_layer(db);
+    said
+}
+
+#[test]
+fn the_functions_a_file_has_are_those_its_cfg_has() {
+    let _serial = SERIAL.lock().unwrap();
+    let (mut db, krate) = ready_to_flip(&HARVESTED);
+    // What a macro makes is not written in the file, and a file no module declares has nothing.
+    let ordinary = vec![vec!["plain".to_owned()], vec!["method".to_owned()], vec![]];
+    assert_eq!(harvested(&db), ordinary);
+    let flipped = harvested_in_a_flip(&mut db, krate);
+    assert_eq!(flipped, vec![vec!["plain".to_owned(), "gated".to_owned()], vec!["method".to_owned()], vec!["harness".to_owned()]]);
+    assert_eq!(harvested(&db), ordinary, "the flip out gives the ordinary state back");
+}
+
+#[test]
+fn the_functions_a_flip_found_are_given_to_the_next_and_found_again_where_they_moved() {
+    let _serial = SERIAL.lock().unwrap();
+    let executed = Runs::default();
+    let subscriber = tracing_subscriber::registry().with(executed.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        let (mut db, krate) = ready_to_flip(&HARVESTED);
+        let _ = harvested(&db);
+        let ran = |before: &std::collections::BTreeMap<String, usize>| executed.since(before).get("functions_of_file").copied().unwrap_or(0);
+        let before = executed.now();
+        let first = harvested_in_a_flip(&mut db, krate);
+        assert!(ran(&before) > 0, "not vacuous: the flip finds functions: {:?}", executed.since(&before));
+        let _ = harvested(&db);
+        let before = executed.now();
+        assert_eq!(harvested_in_a_flip(&mut db, krate), first);
+        assert_eq!(ran(&before), 0, "the next flip of the same cfg finds them again");
+        // A function moves in its file, and the next flip says where it is now.
+        let mut change = FileChange::default();
+        // An item before it, and not a comment, which belongs to the function it is before.
+        let moved = "pub struct Before;\npub fn harness() {}\n";
+        change.change_file(FileId::from_raw(2), Some(moved.to_owned()));
+        let _ = change.apply(&mut db);
+        let _ = harvested(&db);
+        <dyn salsa::Database>::record_memo_layer(&mut db);
+        krate.set_cfg_options(&mut db).to(kani_only());
+        let starts: Vec<u32> = cordial::testing::functions_of_file_for_tests(&db, FileId::from_raw(2), std::path::Path::new("proofs.rs")).iter().map(|function| *function.start()).collect();
+        assert_eq!(starts, vec![u32::try_from(moved.find("pub fn harness").unwrap()).unwrap()], "where the function that moved starts now");
+    });
+}
+
+/// What a file has depends on what declares it, and not on its text alone.
+#[test]
+fn a_file_its_parent_no_longer_declares_has_no_functions_though_it_did_not_change() {
+    let _serial = SERIAL.lock().unwrap();
+    let (mut db, krate) = ready_to_flip(&HARVESTED);
+    let first = harvested_in_a_flip(&mut db, krate);
+    assert_eq!(first[1], vec!["method".to_owned()], "not vacuous: the module is declared");
+    let mut change = FileChange::default();
+    change.change_file(FileId::from_raw(0), Some("#[cfg(kani)]\nmod proofs;\npub fn plain() {}\n".to_owned()));
+    let _ = change.apply(&mut db);
+    assert_eq!(harvested(&db)[1], Vec::<String>::new(), "ordinary");
+    assert_eq!(harvested_in_a_flip(&mut db, krate)[1], Vec::<String>::new(), "a flip's kept result is given for a module that is gone");
+}
