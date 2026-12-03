@@ -690,7 +690,7 @@ pub fn simplified_type_module(db: &dyn HirDatabase, ty: &SimplifiedType<'_>) -> 
 pub mod stable;
 mod saved;
 
-#[derive(Debug, PartialEq, Eq, SalsaValue)]
+#[derive(Debug, Clone, PartialEq, Eq, SalsaValue)]
 pub struct InherentImpls<'db> {
     // SAFETY: necessary due to `SimplifiedType<'db>`.
     // It's safe to retain, as it only contains `SolverDefId<'db>` (which is `SalsaValue`),
@@ -875,12 +875,13 @@ struct TraitImplsCellLt<'db> {
     impls: Arc<TraitImpls<'db>>,
 }
 
-/// Have the layers that flips are recorded in put back the fields of the cells of the trait impls as they put back memos.
+/// Have the layers that flips are recorded in put back the fields of the cells of the impls as they put back memos.
 #[tracing::instrument(level = "debug", skip(db))]
 pub fn keep_impl_cells_over_layers(db: &mut dyn salsa::Database) {
-    let kept = <dyn salsa::Database>::keep_fields_over_layers::<TraitImplsCellLt<'static>, (Crate, Arc<TraitImpls<'static>>)>(db);
+    let kept = <dyn salsa::Database>::keep_fields_over_layers::<TraitImplsCellLt<'static>, (Crate, Arc<TraitImpls<'static>>)>(db)
+        && <dyn salsa::Database>::keep_fields_over_layers::<InherentImplsCellLt<'static>, (Crate, InherentImpls<'static>)>(db);
     if !kept {
-        tracing::error!(target: "cordial::keyed", "the fields of a cell of trait impls are not the ones said: a flip writes them back by running the query that made them");
+        tracing::error!(target: "cordial::keyed", "the fields of a cell of impls are not the ones said: a flip writes them back by running the query that made them");
     }
 }
 

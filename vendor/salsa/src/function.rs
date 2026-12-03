@@ -746,6 +746,31 @@ where
                 let before = made(kept.0.as_ref());
                 let mut now = FunctionIngredient::made_structs(self, zalsa, id);
                 now.sort_unstable_by_key(|(index, id)| (index.as_u32(), id.as_bits()));
+                // Said, so that why a maker is not put back, and runs again at every swap, is read: by what it made that it did not make before, or by the kind of struct.
+                if now != before {
+                    let of = |made: &[(IngredientIndex, Id)], other: &[(IngredientIndex, Id)]| -> Vec<&'static str> {
+                        made.iter().filter(|entry| !other.contains(entry)).map(|(index, _)| zalsa.lookup_ingredient(*index).debug_name()).collect()
+                    };
+                    ::tracing::info!(
+                        target: "salsa::layers",
+                        query = C::DEBUG_NAME,
+                        only_before = ?of(&before, &now),
+                        only_now = ?of(&now, &before),
+                        key = id.as_bits(),
+                        "a memo is not put back: the flip's run did not make the same structs"
+                    );
+                }
+                if now == before
+                    && let Some((index, _)) = before.iter().find(|(index, _)| !restorable(*index))
+                {
+                    ::tracing::info!(
+                        target: "salsa::layers",
+                        query = C::DEBUG_NAME,
+                        made = zalsa.lookup_ingredient(*index).debug_name(),
+                        key = id.as_bits(),
+                        "a memo that made the same structs is not put back: the layer does not put back the fields of one of them"
+                    );
+                }
                 now == before && before.iter().all(|(index, _)| restorable(*index))
             };
             if same {

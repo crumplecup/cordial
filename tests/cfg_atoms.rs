@@ -2411,3 +2411,37 @@ fn a_flip_that_gates_one_item_infers_again_only_what_asks_for_it() {
     }
     assert!(failures.is_empty(), "a flip that gates an item runs again what does not ask for it: {failures:#?}");
 }
+
+/// The root is always resolved when the map is made again, and what it calls may be a macro that a module under it defines: the module is taken as it is when nothing differs,
+/// and its macros must reach the root all the same.
+fn declared_in_the_root_after_a_comment_edit(lib: &str, definitions: &str) -> (Vec<String>, Vec<String>) {
+    let (mut db, krate) = crate_of(&[("lib.rs", lib), ("defs.rs", definitions)], CfgOptions::default());
+    let declared = |db: &RootDatabase| {
+        let map = crate_def_map(db, krate);
+        let root = map.modules(db).next().expect("the root").1;
+        let mut names: Vec<String> = root.scope.entries().filter(|(_, found)| found.values.is_some()).map(|(name, _)| name.as_str().to_owned()).collect();
+        names.sort();
+        names
+    };
+    let before = declared(&db);
+    let mut change = FileChange::default();
+    change.change_file(FileId::from_raw(1), Some(format!("// said again\n{definitions}")));
+    let _ = change.apply(&mut db);
+    (before, declared(&db))
+}
+
+#[test]
+fn a_macro_a_taken_module_brings_by_macro_use_still_expands_in_the_root() {
+    let _serial = SERIAL.lock().unwrap();
+    let (before, after) = declared_in_the_root_after_a_comment_edit("#[macro_use]\nmod defs;\nmade_by_it!();\n", "macro_rules! made_by_it { () => { pub fn made() {} } }\n");
+    assert_eq!(before, ["made"], "not vacuous: the call declares the function");
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_macro_a_taken_module_exports_still_expands_in_the_root() {
+    let _serial = SERIAL.lock().unwrap();
+    let (before, after) = declared_in_the_root_after_a_comment_edit("mod defs;\ncrate::made_by_it!();\n", "#[macro_export]\nmacro_rules! made_by_it { () => { pub fn made() {} } }\n");
+    assert_eq!(before, ["made"], "not vacuous: the call declares the function");
+    assert_eq!(after, before);
+}

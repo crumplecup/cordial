@@ -257,7 +257,9 @@ pub(crate) fn macro_stamp(db: &dyn SourceDatabase, file: crate::EditionedFileId,
     use std::hash::{Hash, Hasher};
     use syntax::SyntaxKind;
     let mut hasher = std::hash::DefaultHasher::new();
-    let mut cfgs: Vec<String> = krate.cfg_options(db).into_iter().map(ToString::to_string).collect();
+    // Read without depending on it. The map that asks depends on each atom it asks about, which is what says it is made again; the whole set, read here, made every map with
+    // a macro in it out of date at each write of a cfg, the write back to the ordinary one included.
+    let mut cfgs: Vec<String> = salsa::keyed::unrecorded(db, || krate.cfg_options(db).into_iter().map(ToString::to_string).collect()).0;
     cfgs.sort();
     cfgs.hash(&mut hasher);
     let tree = file.parse(db).syntax_node();

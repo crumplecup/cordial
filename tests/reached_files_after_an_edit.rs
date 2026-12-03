@@ -297,6 +297,16 @@ fn putting_the_ordinary_cfg_back_lowers_no_item_tree_again() -> Result<()> {
     Ok(())
 }
 
+/// Coming out of a flip puts back the ordinary map, and does not make it again: whatever the crate declares, macros included.
+#[test]
+fn putting_the_ordinary_cfg_back_makes_no_definition_map_again() -> Result<()> {
+    let by_region = executed_by_region(4, Shape { calls: 12, ..Shape::default() }, &["crate_local_def_map", "file_item_tree_query"])?;
+    let when = |region: &str| -> u64 { by_region.iter().filter(|(name, _)| name.contains(region)).map(|(_, count)| *count).sum() };
+    assert!(when("projection_contexts_") >= 1, "not vacuous: the flip in makes the map: {by_region:?}");
+    assert_eq!(when("finish_flips"), 0, "the flip out makes again what the layer should have put back: {by_region:?}");
+    Ok(())
+}
+
 /// What the whole of a run executes, by query, for two runs on the same state with nothing edited between them: the second is the floor of a restored run.
 fn executed_by_two_whole_runs(files: usize, shape: Shape) -> Result<(std::collections::BTreeMap<String, u64>, std::collections::BTreeMap<String, u64>)> {
     cordial::init_tracing();

@@ -98,6 +98,8 @@ pub(super) fn close_over(
             // The definitions, and not the file: a file that changed beside them defines what it defined.
             macro_definition_changed |= matches!(why.get(&id), Some(Reason::File))
                 && data.definition_source_file_id().file_id().is_none_or(&macros_changed);
+            // Whatever else differs, nothing included: a module that is taken is not walked, and walking it is what puts its macros where the root, which is always walked,
+            // finds them.
             why.entry(id).or_insert(Reason::Macro);
         }
         if data.scope.all_macro_calls().next().is_some() {

@@ -1464,13 +1464,34 @@ pub(crate) fn crate_record(db: &dyn SourceDatabase, crate_id: Crate) -> Arc<prev
     Arc::new(previous::record_of_last_map(db, crate_id))
 }
 
-/// Have the layers that flips are recorded in put back the fields of the module cells as they put back memos: what a flip writes in a cell is the flip's, and the cell is left with
-/// the values, and the dates, it had before.
+/// Have the layers that flips are recorded in put back the fields of the cells of the maps as they put back memos: what a flip writes in a cell is the flip's, and the cell is left
+/// with the values, and the dates, it had before. A query that made a struct of a kind not said here is run again at every swap, and the map makes three kinds: all of them are
+/// said, with those the queries that read the map make.
 #[tracing::instrument(level = "debug", skip(db))]
 pub fn keep_cells_over_layers(db: &mut dyn salsa::Database) {
-    let kept = <dyn salsa::Database>::keep_fields_over_layers::<ModuleCellLt<'static>, (ModuleIdLt<'static>, ModuleOrigin, LazyModuleData)>(db);
-    if !kept {
-        tracing::error!(target: "cordial::def_map", "the fields of a module cell are not the ones said: a flip writes them back by running the query that made them");
+    type Facts = (
+        ModuleIdLt<'static>,
+        Option<(ModuleId, Option<UseId>)>,
+        Arc<FxHashMap<Name, (MacroId, Option<ExternCrateId>)>>,
+        bool,
+        bool,
+        bool,
+        Option<u32>,
+        Arc<UnstableFeatures>,
+        Arc<Vec<Symbol>>,
+        Arc<FxHashMap<MacroId, Box<[Name]>>>,
+        Arc<FxHashMap<FunctionId, ProcMacroId>>,
+        Arc<FxHashMap<ProcMacroId, FunctionId>>,
+    );
+    let kept = [
+        ("module", <dyn salsa::Database>::keep_fields_over_layers::<ModuleCellLt<'static>, (ModuleIdLt<'static>, ModuleOrigin, LazyModuleData)>(db)),
+        ("crate facts", <dyn salsa::Database>::keep_fields_over_layers::<CrateFactsLt<'static>, Facts>(db)),
+        ("diagnostics", <dyn salsa::Database>::keep_fields_over_layers::<DiagnosticsCellLt<'static>, (ModuleIdLt<'static>, Vec<DefDiagnostic>)>(db)),
+        ("crate modules", <dyn salsa::Database>::keep_fields_over_layers::<CrateModulesLt<'static>, (Crate, Arc<FxIndexMap<ModuleId, ModuleCell>>)>(db)),
+        ("file owners", <dyn salsa::Database>::keep_fields_over_layers::<crate::ModuleFileOwnersLt<'static>, (u32, Box<[(u32, Crate)]>)>(db)),
+    ];
+    for (cell, _) in kept.iter().filter(|(_, kept)| !kept) {
+        tracing::error!(target: "cordial::def_map", cell, "the fields of a cell are not the ones said: a flip writes them back by running the query that made them");
     }
 }
 
