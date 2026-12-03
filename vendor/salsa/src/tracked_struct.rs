@@ -956,6 +956,11 @@ where
             return None;
         }
         let data = Self::data_raw(zalsa.table(), id);
+        // A slot that has another struct since is not the one that was read, whatever it holds.
+        // SAFETY: The slot is one a dependency names; the generation is atomic.
+        if unsafe { (*data).generation.load(std::sync::atomic::Ordering::Acquire) } != id.generation() {
+            return None;
+        }
         // SAFETY: The slot holds the struct a dependency names; the fields are read while no revision writes them.
         let fields = unsafe { &(*data).fields };
         crate::variants::of_serialized(|serializer| C::serialize(fields, serializer))
