@@ -30,6 +30,9 @@ resolver = "2"
 [features]
 prevent-gc = []
 
+[dependencies.rmp-serde]
+version = "1"
+
 [dependencies.serde]
 version = "1"
 features = ["derive", "rc"]

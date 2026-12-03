@@ -1944,6 +1944,7 @@ dependencies = [
  "dashmap",
  "hashbrown 0.14.5",
  "rayon",
+ "rmp-serde",
  "rustc-hash 2.1.3",
  "serde",
  "triomphe",

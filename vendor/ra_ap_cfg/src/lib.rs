@@ -32,6 +32,7 @@ pub use dnf::DnfExpr;
 #[derive(Clone, PartialEq, Eq)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct CfgOptions {
+    #[serde(serialize_with = "intern::set_in_order")]
     enabled: FxHashSet<CfgAtom>,
 }
 

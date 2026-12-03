@@ -128,8 +128,11 @@ pub fn block_declaration(db: &dyn SourceDatabase, block: BlockId) -> Declaration
 /// read it is not run again.
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct DeclaredIn {
+    #[serde(serialize_with = "intern::set_in_order")]
     declarations: FxHashSet<ModuleDefId>,
+    #[serde(serialize_with = "intern::set_in_order")]
     impls: FxHashSet<ImplId>,
+    #[serde(serialize_with = "intern::set_in_order")]
     extern_blocks: FxHashSet<ExternBlockId>,
 }
 

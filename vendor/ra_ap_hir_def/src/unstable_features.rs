@@ -57,6 +57,7 @@ macro_rules! define_unstable_features {
     ( $( $feature:ident, )* ) => {
         #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
         pub struct UnstableFeatures {
+            #[serde(serialize_with = "intern::set_in_order")]
             all: FxHashSet<Symbol>,
 
             $( pub $feature: bool, )*

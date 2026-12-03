@@ -134,6 +134,7 @@ pub struct ItemScope {
     types: FxIndexMap<Name, TypesItem>,
     values: FxIndexMap<Name, ValuesItem>,
     macros: FxIndexMap<Name, MacrosItem>,
+    #[serde(serialize_with = "intern::set_in_order")]
     unresolved: FxHashSet<Name>,
 
     /// The defs declared in this scope. Each def has a single scope where it is
