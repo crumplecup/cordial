@@ -202,7 +202,7 @@ pub(crate) struct Built {
     /// again, or that changed, does not.
     pub(crate) trees: FxHashMap<FileId, Stamp>,
     /// What each file whose module defines a macro said of macros (see [`macro_stamp`]).
-    pub(crate) macros: FxHashMap<FileId, u64>,
+    pub(crate) macros: FxHashMap<FileId, MacroStamp>,
 }
 
 /// What the cells and the record of a restored state hold of one crate's map, taken once before any map is made in the process (see [`seed_from_cells`]).
@@ -246,14 +246,23 @@ pub(crate) struct Record {
     pub(crate) diagnostics: Vec<(ModuleId, Vec<super::diagnostics::DefDiagnostic>)>,
     /// What each file whose module defines a macro said of macros (see [`macro_stamp`]).
     #[serde(default)]
-    pub(crate) macros: Vec<(crate::HirFileId, u64)>,
+    pub(crate) macros: Vec<(crate::HirFileId, MacroStamp)>,
 }
 
-/// What `file`, as `krate` has it, says of macros: its definitions, the macro calls in item position (which may define some), and its module declarations in order (which
-/// say what is in the textual scope of which), without comments or spacing; and the crate's cfgs, which say which of them are in force. A file that changed and says the same
-/// of macros defines what it defined.
+/// What a file says of macros, in two parts that reach differently: what is written, which the modules that call a macro are made again for, and the crate's cfgs, which say
+/// which of what is written is in force.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct MacroStamp {
+    /// The definitions, the macro calls in item position (which may define some), and the module declarations in order (which say what is in the textual scope of which),
+    /// without comments or spacing.
+    pub(crate) written: u64,
+    /// The crate's cfgs.
+    pub(crate) cfgs: u64,
+}
+
+/// What `file`, as `krate` has it, says of macros. A file that changed and says the same of macros defines what it defined.
 #[tracing::instrument(level = "trace", skip(db))]
-pub(crate) fn macro_stamp(db: &dyn SourceDatabase, file: crate::EditionedFileId, krate: Crate) -> u64 {
+pub(crate) fn macro_stamp(db: &dyn SourceDatabase, file: crate::EditionedFileId, krate: Crate) -> MacroStamp {
     use std::hash::{Hash, Hasher};
     use syntax::SyntaxKind;
     let mut hasher = std::hash::DefaultHasher::new();
@@ -262,6 +271,7 @@ pub(crate) fn macro_stamp(db: &dyn SourceDatabase, file: crate::EditionedFileId,
     let mut cfgs: Vec<String> = salsa::keyed::unrecorded(db, || krate.cfg_options(db).into_iter().map(ToString::to_string).collect()).0;
     cfgs.sort();
     cfgs.hash(&mut hasher);
+    let cfgs = std::mem::replace(&mut hasher, std::hash::DefaultHasher::new()).finish();
     let tree = file.parse(db).syntax_node();
     for node in tree.descendants() {
         let in_item_position = node.parent().is_some_and(|parent| matches!(parent.kind(), SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST | SyntaxKind::MACRO_ITEMS));
@@ -280,7 +290,7 @@ pub(crate) fn macro_stamp(db: &dyn SourceDatabase, file: crate::EditionedFileId,
         }
         u16::MAX.hash(&mut hasher);
     }
-    hasher.finish()
+    MacroStamp { written: hasher.finish(), cfgs }
 }
 
 /// Take, once, the modules of every crate from the cells that exist, when a state has just been restored. A
@@ -443,10 +453,9 @@ pub(crate) fn remember(
         }
     }
     let mut macros = FxHashMap::default();
-    for data in modules.values() {
-        let inherited = data.parent.and_then(|parent| modules.get(&parent)).map(|parent| &**parent);
+    for (&id, data) in &modules {
         if let Some(file) = data.definition_source_file_id().file_id()
-            && super::shared::defines_macro(data, inherited)
+            && super::shared::defines_macro(db, id, data)
         {
             macros.insert(file.file_id(db), macro_stamp(db, file, krate));
         }
@@ -593,7 +602,7 @@ impl Built {
             unattributed,
             diagnostics,
             macros: {
-                let mut macros: Vec<(crate::HirFileId, u64)> = self
+                let mut macros: Vec<(crate::HirFileId, MacroStamp)> = self
                     .modules
                     .values()
                     .filter_map(|data| data.definition_source_file_id().file_id())

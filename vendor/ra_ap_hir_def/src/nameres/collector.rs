@@ -31,7 +31,7 @@ use triomphe::Arc;
 use crate::{
     AdtId, AssocItemId, AstId, AstIdWithPath, BuiltinDeriveImplId, BuiltinDeriveImplLoc, ConstLoc,
     EnumLoc, ExternBlockLoc, ExternCrateId, ExternCrateLoc, FunctionId, FunctionLoc, FxIndexMap,
-    ImplLoc, Intern, ItemContainerId, Lookup, Macro2Id, Macro2Loc, MacroExpander, MacroId,
+    HasModule, ImplLoc, Intern, ItemContainerId, Lookup, Macro2Id, Macro2Loc, MacroExpander, MacroId,
     MacroRulesId, MacroRulesLoc, MacroRulesLocFlags, ModuleDefId, ModuleId, ProcMacroId,
     ProcMacroLoc, StaticLoc, StructLoc, TraitLoc, TypeAliasLoc, UnionLoc, UnresolvedMacro, UseId,
     UseLoc, file_item_tree,
@@ -2118,7 +2118,15 @@ impl FromPrevious {
             &reads,
             &gone,
             // A file whose module made no macro before is taken to say something new of them.
-            |file| built.macros.get(&file.file_id(db)) != Some(&super::previous::macro_stamp(db, file, krate)),
+            |file| {
+                use super::shared::MacroChange;
+                let now = super::previous::macro_stamp(db, file, krate);
+                match built.macros.get(&file.file_id(db)) {
+                    Some(was) if *was == now => MacroChange::Same,
+                    Some(was) if was.written == now.written => MacroChange::Cfgs,
+                    _ => MacroChange::Written,
+                }
+            },
         );
         let unaffected: FxHashSet<ModuleId> =
             modules.keys().copied().filter(|id| !why.contains_key(id)).collect();
@@ -2173,6 +2181,31 @@ impl FromPrevious {
         let original_parent = self.original_at(db, parent)?;
         let child = *self.data(original_parent)?.children.get(name)?;
         self.unaffected(&child).then_some(child)
+    }
+
+    /// What walking the modules in `taken`, declared in `parent`, put outside of them, as the map before has it: the macros they export, declared in the root, and the
+    /// macros `macro_use` brought into the textual scope of `parent`.
+    fn brought_out(&self, db: &dyn SourceDatabase, parent: ModuleId, taken: &FxHashSet<ModuleId>) -> (Vec<(Name, MacroId)>, Vec<(Name, MacroId)>) {
+        let exported = self
+            .data(self.root())
+            .into_iter()
+            .flat_map(|root| {
+                let declared: FxHashSet<ModuleDefId> = root.scope.declarations().collect();
+                root.scope.entries().filter_map(move |(name, found)| {
+                    let found = found.macros.filter(|found| found.import.is_none())?;
+                    (declared.contains(&ModuleDefId::MacroId(found.def)) && taken.contains(&found.def.module(db))).then(|| (name.clone(), found.def))
+                })
+            })
+            .collect();
+        let used = self
+            .original_at(db, parent)
+            .and_then(|parent| self.data(parent))
+            .into_iter()
+            .flat_map(|parent| {
+                parent.scope.legacy_macros().filter_map(|(name, found)| Some((name.clone(), *found.iter().rev().find(|mac| taken.contains(&mac.module(db)))?)))
+            })
+            .collect();
+        (exported, used)
     }
 
     /// The module made before and every module under it, with their data.
@@ -2770,6 +2803,29 @@ impl ModCollector<'_, '_> {
         // What is taken was made by this query the last time it ran: its modules are tracked structs that this run must make
         // again, or they are deleted when it ends.
         let own = self.def_collector.shared.is_some();
+        let taken: FxHashSet<ModuleId> = subtree.iter().map(|(id, _)| *id).collect();
+        let (exported, used) = self
+            .def_collector
+            .shared
+            .as_ref()
+            .map(|shared| shared.brought_out(self.def_collector.db, self.module_id, &taken))
+            .unwrap_or_default();
+        // The definitions of the modules taken that are mapped to their macros, as walking them maps them.
+        for (_, data) in &subtree {
+            let own_macros = data.scope.legacy_macros().flat_map(|(_, found)| found.iter().copied()).chain(data.scope.declarations().filter_map(|def| match def {
+                ModuleDefId::MacroId(found) => Some(found),
+                _ => None,
+            }));
+            for mac in own_macros.filter(|mac| taken.contains(&mac.module(self.def_collector.db))) {
+                let db = self.def_collector.db;
+                let definition = match mac {
+                    MacroId::MacroRulesId(found) => found.lookup(db).id.erase(),
+                    MacroId::Macro2Id(found) => found.lookup(db).id.erase(),
+                    MacroId::ProcMacroId(found) => found.lookup(db).id.erase(),
+                };
+                self.def_collector.def_map.macro_def_to_macro_id.insert(definition, mac);
+            }
+        }
         for (id, mut data) in subtree {
             if own {
                 // This query made the module the last time it ran, and deletes what it does not make again: it is
@@ -2803,6 +2859,14 @@ impl ModCollector<'_, '_> {
             self.def_collector.def_map.modules.insert(id, data);
         }
         self.def_collector.shared_modules_taken += 1;
+        for (name, mac) in used {
+            self.def_collector.define_legacy_macro(self.module_id, name, mac);
+        }
+        let root = self.def_collector.def_map.root;
+        for (name, mac) in exported {
+            self.def_collector.def_map.modules[root].scope.declare(mac.into());
+            self.def_collector.update(root, &[(Some(name), PerNs::macros(mac, Visibility::Public, None))], Visibility::Public, None);
+        }
         let def_map = &mut self.def_collector.def_map;
         def_map.modules[self.module_id].children.insert(name.clone(), original);
         let def = ModuleDefId::from(original);

@@ -21,7 +21,7 @@
 use base_db::SourceDatabase;
 use rustc_hash::FxHashSet;
 
-use crate::{ModuleDefId, ModuleId, nameres::ModuleData, per_ns::PerNs};
+use crate::{HasModule as _, ModuleDefId, ModuleId, nameres::ModuleData, per_ns::PerNs};
 
 /// Why a module is affected, as the first rule that reached it found it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,13 +48,23 @@ pub(super) enum Reason {
     External,
 }
 
-/// Whether the module of `data` defines a macro, `inherited` being its parent's: a `macro_rules!` is in the textual macro scope and not among the declarations, and a module's
-/// scope holds the macros its parent had when it was declared and the ones it defines, so the ones the parent does not have are its own.
-pub(super) fn defines_macro(data: &ModuleData, inherited: Option<&ModuleData>) -> bool {
-    data.scope
-        .legacy_macros()
-        .any(|(_, macros)| macros.iter().any(|mac| inherited.is_none_or(|parent| !parent.scope.legacy_macros().any(|(_, held)| held.contains(mac)))))
+/// Whether the module `id` defines a macro, `data` being its. A `macro_rules!` is in the textual macro scope and not among the declarations, and a module's scope holds what
+/// its parent had when it was declared with what it defines: its own are the ones whose module it is. Not the ones the parent does not have: what `macro_use` brings out of a
+/// module is in the parent's scope too, and the module that defines it was not said to.
+pub(super) fn defines_macro(db: &dyn SourceDatabase, id: ModuleId, data: &ModuleData) -> bool {
+    data.scope.legacy_macros().any(|(_, macros)| macros.iter().any(|mac| mac.module(db) == id))
         || data.scope.declarations().any(|def| matches!(def, ModuleDefId::MacroId(_)))
+}
+
+/// What of what a file says of macros is not what it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MacroChange {
+    /// Nothing.
+    Same,
+    /// The cfgs, and so perhaps which definitions are in force.
+    Cfgs,
+    /// What is written, or there is nothing it said before.
+    Written,
 }
 
 /// Close what is affected over what `map` is made of: from the modules in the files in `directly`, through the
@@ -66,7 +76,7 @@ pub(super) fn close_over(
     is_proc_macro: bool,
     reads: &super::previous::Reads,
     gone: &FxHashSet<ModuleId>,
-    macros_changed: impl Fn(crate::EditionedFileId) -> bool,
+    macros_changed: impl Fn(crate::EditionedFileId) -> MacroChange,
 ) -> rustc_hash::FxHashMap<ModuleId, Reason> {
     let mut why: rustc_hash::FxHashMap<ModuleId, Reason> = rustc_hash::FxHashMap::default();
     for id in gone {
@@ -92,15 +102,18 @@ pub(super) fn close_over(
         // A macro defined here can be exported to the root, or reach modules declared after it. A `macro_rules!`
         // is in the textual macro scope and not among the declarations: a module's scope holds the macros its
         // parent had when it was declared and the ones it defines, so the ones the parent does not have are its own.
-        let inherited_data = data.parent.map(|parent| modules[&parent]);
-        let defines_macro = defines_macro(data, inherited_data);
-        if defines_macro {
-            // The definitions, and not the file: a file that changed beside them defines what it defined.
-            macro_definition_changed |= matches!(why.get(&id), Some(Reason::File))
-                && data.definition_source_file_id().file_id().is_none_or(&macros_changed);
-            // Whatever else differs, nothing included: a module that is taken is not walked, and walking it is what puts its macros where the root, which is always walked,
-            // finds them.
-            why.entry(id).or_insert(Reason::Macro);
+        if defines_macro(db, id, data) {
+            let change = data.definition_source_file_id().file_id().map_or(MacroChange::Written, &macros_changed);
+            // The definitions, and not the file: a file that changed beside them defines what it defined. A body that changed reaches the callers whether or not the file's
+            // items changed, which a body is not among; a cfg reaches them when it changed which items the file has.
+            macro_definition_changed |= change == MacroChange::Written || (change == MacroChange::Cfgs && matches!(why.get(&id), Some(Reason::File)));
+            // What walking it would put outside of it is brought from the map before when it is taken (see `FromPrevious::brought_out`), when it says of macros what it said.
+            // Not the table of derive helpers, which the map before does not keep by module: a module with attribute or derive calls is walked.
+            let has_calls_with_helpers =
+                data.scope.attr_macro_invocs().next().is_some() || data.scope.derive_macro_invocs().next().is_some() || data.scope.builtin_derive_impls().next().is_some();
+            if has_calls_with_helpers || change != MacroChange::Same {
+                why.entry(id).or_insert(Reason::Macro);
+            }
         }
         if data.scope.all_macro_calls().next().is_some() {
             calls_macros.push(id);

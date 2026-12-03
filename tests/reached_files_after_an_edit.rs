@@ -249,6 +249,19 @@ fn what_is_read_before_the_cfg_is_written_is_saved_as_the_ordinary_states() -> R
     Ok(())
 }
 
+/// Going into a flip whose map an earlier run saved, with nothing changed since, takes every module of it but the root, which the collection starts from: so it lowers the
+/// root's item tree and no other, however many modules have its macro in scope.
+#[test]
+fn a_flip_in_whose_saved_map_nothing_differs_from_lowers_only_the_roots_item_tree() -> Result<()> {
+    let of = |ran: &std::collections::BTreeMap<String, u64>| ran.get("segment_executed.projection_contexts_file_item_tree_query.executions").copied().unwrap_or(0);
+    for files in [1, 6] {
+        let (first, second) = contexts_executed_by_two_runs(files, Shape { calls: 12, ..Shape::default() })?;
+        assert!(of(&first) > u64::try_from(files).unwrap_or(0), "not vacuous: the first run's contexts lower the trees: {first:?}");
+        assert_eq!(of(&second), 1, "the run after lowers more than the root's tree with {files} files: {second:?}");
+    }
+    Ok(())
+}
+
 /// What each region of the warm run executed of the queries named, as the run's metrics say it: the values after the run less the values after the cold one.
 fn executed_by_region(files: usize, shape: Shape, queries: &[&str]) -> Result<std::collections::BTreeMap<String, u64>> {
     cordial::init_tracing();

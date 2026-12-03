@@ -2445,3 +2445,130 @@ fn a_macro_a_taken_module_exports_still_expands_in_the_root() {
     assert_eq!(before, ["made"], "not vacuous: the call declares the function");
     assert_eq!(after, before);
 }
+
+/// How many modules the last map made again took from the one before.
+#[derive(Clone, Default)]
+struct Taken(Arc<AtomicUsize>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Taken {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        struct Shared<'a>(&'a AtomicUsize);
+        impl tracing::field::Visit for Shared<'_> {
+            fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+                if field.name() == "shared_modules" {
+                    self.0.store(usize::try_from(value).unwrap_or(usize::MAX), Ordering::SeqCst);
+                }
+            }
+            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+        }
+        if event.metadata().target() == "cordial::def_map" {
+            event.record(&mut Shared(&self.0));
+        }
+    }
+}
+
+/// What a map says of the macros and of what they declare: per module its names in the value and macro namespaces and its textual macro scope, and the number of
+/// definitions it maps to macros.
+fn what_the_macros_make(db: &RootDatabase, krate: Crate) -> Vec<String> {
+    let map = crate_def_map(db, krate);
+    let mut said: Vec<String> = map
+        .modules(db)
+        .map(|(_, module)| {
+            let mut names: Vec<String> = module
+                .scope
+                .entries()
+                .filter(|(_, found)| found.values.is_some() || found.macros.is_some())
+                .map(|(name, found)| format!("{}{}{}", name.as_str(), if found.values.is_some() { " value" } else { "" }, if found.macros.is_some() { " macro" } else { "" }))
+                .collect();
+            names.sort();
+            let mut textual: Vec<String> = module.scope.legacy_macros().map(|(name, found)| format!("{} x{}", name.as_str(), found.len())).collect();
+            textual.sort();
+            format!("{:?}: names {names:?} textual {textual:?}", module.origin.file_id().map(|file| file.file_id(db).index()))
+        })
+        .collect();
+    said.sort();
+    said.push(format!("definitions mapped to macros: {}", map.macro_def_to_macro_id.len()));
+    said
+}
+
+/// The map of a crate made again after a comment is added to its second file, beside the one made from scratch of the same text, and how many modules the one made again took.
+fn made_again_after_a_comment_edit(files: &[(&str, &str)]) -> (Vec<String>, Vec<String>, usize) {
+    let taken = Taken::default();
+    let subscriber = tracing_subscriber::registry().with(taken.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        let (mut db, krate) = crate_of(files, CfgOptions::default());
+        let _ = what_the_macros_make(&db, krate);
+        let edited = format!("// said again\n{}", files[1].1);
+        let mut change = FileChange::default();
+        change.change_file(FileId::from_raw(1), Some(edited.clone()));
+        let _ = change.apply(&mut db);
+        let again = what_the_macros_make(&db, krate);
+        let reused = taken.0.load(Ordering::SeqCst);
+        let mut fresh_files = files.to_vec();
+        fresh_files[1].1 = &edited;
+        let (fresh_db, fresh) = crate_of(&fresh_files, CfgOptions::default());
+        (again, what_the_macros_make(&fresh_db, fresh), reused)
+    })
+}
+
+const DEFINES: &str = "macro_rules! made_by_it { () => { pub fn made() {} } }\n";
+const EXPORTS: &str = "#[macro_export]\nmacro_rules! made_by_it { () => { pub fn made() {} } }\n";
+
+#[test]
+fn a_taken_module_brings_its_macros_to_where_walking_it_would() {
+    let _serial = SERIAL.lock().unwrap();
+    let nested_use = format!("#[macro_use]\npub mod inner {{ {DEFINES} }}\n");
+    let nested_export = format!("pub mod inner {{ pub mod deeper {{ {EXPORTS} }} }}\n");
+    let inner_attribute = format!("#![macro_use]\n{DEFINES}");
+    let shapes: [(&str, Vec<(&str, &str)>); 6] = [
+        ("macro_use on the declaration", vec![("lib.rs", "#[macro_use]\nmod defs;\nmade_by_it!();\n"), ("defs.rs", DEFINES)]),
+        ("macro_use in the module's file", vec![("lib.rs", "mod defs;\nmade_by_it!();\n"), ("defs.rs", &inner_attribute)]),
+        ("exported", vec![("lib.rs", "mod defs;\ncrate::made_by_it!();\n"), ("defs.rs", EXPORTS)]),
+        ("exported from a module two under", vec![("lib.rs", "mod defs;\ncrate::made_by_it!();\n"), ("defs.rs", &nested_export)]),
+        ("macro_use through two modules", vec![("lib.rs", "#[macro_use]\nmod defs;\nmade_by_it!();\n"), ("defs.rs", &nested_use)]),
+        ("used by a module declared after", vec![("lib.rs", "#[macro_use]\nmod defs;\nmod user;\n"), ("defs.rs", DEFINES), ("user.rs", "made_by_it!();\n")]),
+    ];
+    let mut wrong = Vec::new();
+    for (shape, files) in &shapes {
+        let (again, fresh, reused) = made_again_after_a_comment_edit(files);
+        assert!(fresh.iter().any(|said| said.contains("made value")), "not vacuous: the macro declares a function in {shape}: {fresh:#?}");
+        if again != fresh {
+            wrong.push(format!("{shape}: made again {again:#?}\nfrom scratch {fresh:#?}"));
+        } else if reused == 0 {
+            wrong.push(format!("{shape}: no module was taken"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A macro whose body changes reaches every module that calls it, wherever it is defined and however the call finds it.
+#[test]
+fn a_changed_macro_body_reaches_the_modules_that_call_it() {
+    let _serial = SERIAL.lock().unwrap();
+    let used = format!("#![macro_use]\n{DEFINES}");
+    let shapes: [(&str, Vec<(&str, &str)>); 3] = [
+        ("macro_use on the declaration", vec![("lib.rs", "#[macro_use]\nmod defs;\nmod user;\n"), ("defs.rs", DEFINES), ("user.rs", "made_by_it!();\n")]),
+        ("macro_use in the module's file", vec![("lib.rs", "mod defs;\nmod user;\n"), ("defs.rs", &used), ("user.rs", "made_by_it!();\n")]),
+        ("exported", vec![("lib.rs", "mod defs;\nmod user;\n"), ("defs.rs", EXPORTS), ("user.rs", "crate::made_by_it!();\n")]),
+    ];
+    let mut wrong = Vec::new();
+    for (shape, files) in &shapes {
+        let (mut db, krate) = crate_of(files, CfgOptions::default());
+        let before = what_the_macros_make(&db, krate);
+        assert!(before.iter().any(|said| said.contains("made value")), "not vacuous: the call declares the function in {shape}: {before:#?}");
+        let edited = files[1].1.replace("fn made()", "fn remade()");
+        let mut change = FileChange::default();
+        change.change_file(FileId::from_raw(1), Some(edited.clone()));
+        let _ = change.apply(&mut db);
+        let again = what_the_macros_make(&db, krate);
+        let mut fresh_files = files.clone();
+        fresh_files[1].1 = &edited;
+        let (fresh_db, fresh) = crate_of(&fresh_files, CfgOptions::default());
+        let fresh = what_the_macros_make(&fresh_db, fresh);
+        assert!(fresh.iter().any(|said| said.contains("remade value")), "not vacuous: the body is what changed in {shape}: {fresh:#?}");
+        if again != fresh {
+            wrong.push(format!("{shape}: made again {again:#?}\nfrom scratch {fresh:#?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
