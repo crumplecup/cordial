@@ -18,6 +18,26 @@ impl<C> IngredientImpl<C>
 where
     C: Configuration,
 {
+    /// Give the slot of `id` a kept result that matches, if it holds nothing: for one that compares what read it, which computes nothing. Nothing is done for a slot
+    /// that is being computed or looked at, which is what a result whose reads lead back to it comes to.
+    #[cfg(feature = "persistence")]
+    pub(super) fn give_back_into_empty_slot<'db>(&'db self, db: &'db C::DbView, zalsa: &'db crate::zalsa::Zalsa, id: crate::Id) {
+        if !self.has_variants.load(std::sync::atomic::Ordering::Acquire) || crate::function::maybe_changed_after::runs_nothing() {
+            return;
+        }
+        let memo_ingredient_index = self.memo_ingredient_index(zalsa, id);
+        if self.get_memo_from_table_for(zalsa, id, memo_ingredient_index).is_some() {
+            return;
+        }
+        let zalsa_local = crate::plumbing::ZalsaDatabase::zalsa_local(db);
+        let crate::function::sync::ClaimResult::Claimed(_claim) = self.sync_table.try_claim(zalsa, zalsa_local, id, crate::function::sync::Reentrancy::Deny) else {
+            return;
+        };
+        if self.get_memo_from_table_for(zalsa, id, memo_ingredient_index).is_none() {
+            self.matching_variant(db, zalsa, id, None);
+        }
+    }
+
     /// The kept result of `id` whose dependencies each hold what they held, put in the slot as current: its value is dated as the one before it when it is equal to it, as a
     /// result that was computed is.
     #[cfg(feature = "persistence")]

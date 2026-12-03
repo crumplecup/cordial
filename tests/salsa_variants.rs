@@ -442,3 +442,93 @@ fn a_describer_that_runs_a_query_is_counted() {
     assert_eq!(identity_of_the_held(&db), 2);
     assert!(salsa::describer_executions() > before, "the describer ran a query and nothing said so");
 }
+
+// A value is what it equals, and not the order a map happens to give its entries in.
+
+#[salsa::input(persist, singleton)]
+struct Size {
+    #[returns(copy)]
+    value: usize,
+}
+
+/// A map whose entries come out in an order of its own each time it is made, as a `HashMap`'s do.
+#[salsa::tracked(returns(ref), persist)]
+fn squares(db: &dyn Database) -> std::collections::HashMap<usize, usize> {
+    (0..Size::get(db).value(db)).map(|n| (n, n * n)).collect()
+}
+
+static TOTALS: AtomicUsize = AtomicUsize::new(0);
+
+#[salsa::tracked(returns(copy), persist)]
+fn total(db: &dyn Database) -> usize {
+    TOTALS.fetch_add(1, Ordering::Relaxed);
+    Setting::get(db).value(db) * squares(db).values().sum::<usize>()
+}
+
+#[test]
+fn a_result_is_given_back_when_what_it_read_was_made_again_equal_in_another_order() {
+    let _serial = serial();
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 1);
+    let size = Size::new(&db, 64);
+    let sum: usize = (0..64).map(|n| n * n).sum();
+    assert_eq!(total(&db), sum);
+    let flip = |db: &mut Db| {
+        <dyn Database>::record_memo_layer(db);
+        setting.set_value(db).to(2);
+        assert_eq!(total(db), 2 * sum);
+        <dyn Database>::keep_variants(db);
+        setting.set_value(db).to(1);
+        let _layer = <dyn Database>::end_memo_layer(db);
+    };
+    flip(&mut db);
+    // The map is made again, equal to what it was and in an order of its own.
+    size.set_value(&mut db).to(65);
+    assert_eq!(squares(&db).len(), 65);
+    size.set_value(&mut db).to(64);
+    assert_eq!(squares(&db).len(), 64);
+    let before = TOTALS.load(Ordering::Relaxed);
+    flip(&mut db);
+    assert_eq!(TOTALS.load(Ordering::Relaxed) - before, 0, "the result ran again, and what it read is what it was");
+}
+
+// Whether a result is given back does not depend on whether something else asked first for what it read.
+
+static INNER_RUNS: AtomicUsize = AtomicUsize::new(0);
+static OUTER_RUNS: AtomicUsize = AtomicUsize::new(0);
+
+#[salsa::tracked(returns(copy), persist)]
+fn only_in_the_flip(db: &dyn Database) -> usize {
+    INNER_RUNS.fetch_add(1, Ordering::Relaxed);
+    Setting::get(db).value(db) * 10
+}
+
+#[salsa::tracked(returns(copy), persist)]
+fn asks_in_the_flip(db: &dyn Database) -> usize {
+    OUTER_RUNS.fetch_add(1, Ordering::Relaxed);
+    if Setting::get(db).value(db) == 2 { only_in_the_flip(db) } else { 0 }
+}
+
+#[test]
+fn a_result_is_given_back_whose_dependency_nothing_has_asked_for_yet() {
+    let _serial = serial();
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 1);
+    assert_eq!(asks_in_the_flip(&db), 0);
+    let runs = || (OUTER_RUNS.load(Ordering::Relaxed), INNER_RUNS.load(Ordering::Relaxed));
+    // What runs while the flip is on: the outer query and the inner one.
+    let flip = |db: &mut Db| {
+        <dyn Database>::record_memo_layer(db);
+        setting.set_value(db).to(2);
+        let before = runs();
+        assert_eq!(asks_in_the_flip(db), 20);
+        let ran = (runs().0 - before.0, runs().1 - before.1);
+        <dyn Database>::keep_variants(db);
+        setting.set_value(db).to(1);
+        let _layer = <dyn Database>::end_memo_layer(db);
+        assert_eq!(asks_in_the_flip(db), 0);
+        ran
+    };
+    assert_eq!(flip(&mut db), (1, 1), "not vacuous: both run the first time");
+    assert_eq!(flip(&mut db), (0, 0), "a result of the flip ran again, which asking for what it read first would have saved");
+}

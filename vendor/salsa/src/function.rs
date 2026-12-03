@@ -870,8 +870,11 @@ where
         }
         // SAFETY: `db` is the database of this ingredient.
         let view = unsafe { self.view_caster().downcast_unchecked(db) };
+        // An empty slot (a flip's result that the swap took out) is filled from what was kept for it, if that matches: what a result read is the same whether or not
+        // something else has asked for it first.
+        self.give_back_into_empty_slot(view, zalsa, input);
         // Up to date first: verified, or run. Not fetched as a reader would fetch it: the one comparing holds its claim, and a fetch that runs a query which reads it
-        // back is a cycle. A slot with no memo (a flip's result that the swap took out) is therefore taken as changed.
+        // back is a cycle. A slot that is still empty has nothing to run from and is taken as changed.
         self.maybe_changed_after(view, input, zalsa.current_revision());
         let memo = self.get_memo_from_table_for(zalsa, input, self.memo_ingredient_index(zalsa, input))?;
         // What could not be brought up to date (a capture runs nothing) holds no value to tell of.

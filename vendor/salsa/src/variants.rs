@@ -19,12 +19,89 @@ pub(crate) fn of_serialized(serialize: impl FnOnce(&mut rmp_serde::Serializer<&m
 }
 
 /// The number for a value that is held as the bytes it is saved as, which is not decoded to have it.
+///
+/// Equal values have equal numbers: a map is written in the order it gives its entries in, which is not part of what it is (two maps that are `==` can differ in it, and a
+/// map made again can), so the entries of every map are numbered in the order of their own numbers.
 #[cfg(feature = "persistence")]
 pub(crate) fn of_bytes(bytes: &[u8]) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
+    let mut rest = bytes;
+    if let Some(number) = of_encoded(&mut rest).filter(|_| rest.is_empty()) {
+        return number;
+    }
+    // Not one whole encoded value: the bytes themselves.
     let mut hasher = rustc_hash::FxHasher::default();
     bytes.hash(&mut hasher);
     hasher.finish()
+}
+
+/// The number of the first MessagePack value of `rest`, which is moved past it. `None` if what is there is not one.
+#[cfg(feature = "persistence")]
+fn of_encoded(rest: &mut &[u8]) -> Option<u64> {
+    use std::hash::{Hash as _, Hasher as _};
+    fn take<'a>(rest: &mut &'a [u8], count: usize) -> Option<&'a [u8]> {
+        let (taken, left) = rest.split_at_checked(count)?;
+        *rest = left;
+        Some(taken)
+    }
+    /// A length of `width` bytes.
+    fn length(rest: &mut &[u8], width: usize) -> Option<usize> {
+        take(rest, width)?.iter().try_fold(0usize, |length, &byte| length.checked_mul(256)?.checked_add(usize::from(byte)))
+    }
+    enum Shape {
+        Leaf(usize),
+        Array(usize),
+        Map(usize),
+    }
+    let marker = take(rest, 1)?[0];
+    let shape = match marker {
+        0x00..=0x7f | 0xc0 | 0xc2 | 0xc3 | 0xe0..=0xff => Shape::Leaf(0),
+        0x80..=0x8f => Shape::Map(usize::from(marker & 0x0f)),
+        0x90..=0x9f => Shape::Array(usize::from(marker & 0x0f)),
+        0xa0..=0xbf => Shape::Leaf(usize::from(marker & 0x1f)),
+        0xc4 | 0xd9 => Shape::Leaf(length(rest, 1)?),
+        0xc5 | 0xda => Shape::Leaf(length(rest, 2)?),
+        0xc6 | 0xdb => Shape::Leaf(length(rest, 4)?),
+        0xc7 => Shape::Leaf(length(rest, 1)?.checked_add(1)?),
+        0xc8 => Shape::Leaf(length(rest, 2)?.checked_add(1)?),
+        0xc9 => Shape::Leaf(length(rest, 4)?.checked_add(1)?),
+        0xcc | 0xd0 => Shape::Leaf(1),
+        0xcd | 0xd1 | 0xd4 => Shape::Leaf(2),
+        0xd5 => Shape::Leaf(3),
+        0xca | 0xce | 0xd2 => Shape::Leaf(4),
+        0xd6 => Shape::Leaf(5),
+        0xcb | 0xcf | 0xd3 => Shape::Leaf(8),
+        0xd7 => Shape::Leaf(9),
+        0xd8 => Shape::Leaf(17),
+        0xdc => Shape::Array(length(rest, 2)?),
+        0xdd => Shape::Array(length(rest, 4)?),
+        0xde => Shape::Map(length(rest, 2)?),
+        0xdf => Shape::Map(length(rest, 4)?),
+        0xc1 => return None,
+    };
+    let mut hasher = rustc_hash::FxHasher::default();
+    match shape {
+        Shape::Leaf(count) => {
+            marker.hash(&mut hasher);
+            take(rest, count)?.hash(&mut hasher);
+        }
+        Shape::Array(count) => {
+            (0u8, count).hash(&mut hasher);
+            for _ in 0..count {
+                of_encoded(rest)?.hash(&mut hasher);
+            }
+        }
+        Shape::Map(count) => {
+            (1u8, count).hash(&mut hasher);
+            let mut entries = Vec::new();
+            for _ in 0..count {
+                entries.push((of_encoded(rest)?, of_encoded(rest)?));
+            }
+            entries.sort_unstable();
+            entries.hash(&mut hasher);
+        }
+    }
+    Some(hasher.finish())
 }
 
 #[cfg(feature = "persistence")]
