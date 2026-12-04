@@ -1,7 +1,7 @@
 //! After an edit to one crate of a workspace, the flips run nothing for the size of a crate the edit did not touch.
 //!
 //! The crate that is not touched has the shapes amenable has: a macro that expands to impls inside a `const _` block, as derives do, functions whose attribute a cfg
-//! takes off, a module only a context declares, and integration tests, which the leaf pass reads. The measure is the growth: the same edit with more modules in the
+//! takes off, a module only a context declares, and integration tests with a helper for each module, which the leaf pass reads. The measure is the growth: the same edit with more modules in the
 //! crate that is not touched.
 
 // Whole cordial runs over a sysroot: `just test-slow`, or the features without `quick`.
@@ -38,7 +38,17 @@ fn workspace(modules: usize) -> Result<(tempfile::TempDir, Vec<PathBuf>, Vec<Pat
     }
     base.push(write("base/src/lib.rs", &library)?);
     base.push(write("base/src/proofs.rs", "pub fn harness() -> u32 { crate::m0::f0(&crate::m0::T0(1)) }\n")?);
-    base.push(write("base/tests/reads.rs", "#[test]\nfn reads() { let value = base::m0::T0(1); assert_eq!(base::m0::f0(&value), 1); }\n")?);
+    // The integration test and a helper for each module, in files of its own that are no test targets: what the leaf pass reads grows with the crate.
+    base.push(write("base/tests/reads.rs", "mod support;\n#[test]\nfn reads() { assert_eq!(support::s0::helper0(), 1); }\n")?);
+    let mut support = String::new();
+    for module in 0..modules {
+        support.push_str(&format!("pub mod s{module};\n"));
+        base.push(write(
+            &format!("base/tests/support/s{module}.rs"),
+            &format!("pub fn helper{module}() -> u32 {{ base::m{module}::f{module}(&base::m{module}::T{module}({module})) }}\n"),
+        )?);
+    }
+    base.push(write("base/tests/support/mod.rs", &support)?);
     let app = vec![
         write("app/src/lib.rs", "pub mod uses;\n")?,
         write("app/src/uses.rs", "#[cfg_attr(not(kani), tracing::instrument)]\npub fn first() -> u32 { base::m0::f0(&base::m0::T0(1)) }\n")?,

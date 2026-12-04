@@ -117,7 +117,8 @@ fn run_with_options(
             found = now
                 .iter()
                 .filter_map(|(key, count)| {
-                    let added = count - before.get(key).copied().unwrap_or(0);
+                    // Some of the metrics are levels, a least or a most, which can fall: what one adds is what it rose by.
+                    let added = count.saturating_sub(before.get(key).copied().unwrap_or(0));
                     (added > 0).then(|| (key.clone(), added))
                 })
                 .collect();

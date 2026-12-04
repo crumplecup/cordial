@@ -186,21 +186,6 @@ impl SourceDatabase {
         had_work
     }
 
-    #[cfg(feature = "tracing")]
-    /// Evaluate the evidence of `functions` on worker threads. The results are
-    /// those of the database's cfg as it is now: after the cfg changes they are
-    /// computed again, so a pass that enters a context primes inside it.
-    ///
-    /// Says, as a run event, how many of the functions were evaluated now and how
-    /// many were already known, so a pass that recomputes everything shows it.
-    #[instrument(level = "debug", skip(self, functions))]
-    #[hotpath::measure(impl_type = "SourceDatabase")]
-    pub(in crate::loader::database) fn prime_functions(&self, label: &str, functions: &[Function]) {
-        self.prime(label, functions, |db, function| {
-            let _ = queries::evidence_of(db, *function);
-        });
-    }
-
     /// What this process holds now that the workspace is loaded and its functions are listed is its
     /// floor. If that leaves no room to work in before the process would end, no process of the run
     /// can do more than load, and the run is not one that processes finish within this budget: it

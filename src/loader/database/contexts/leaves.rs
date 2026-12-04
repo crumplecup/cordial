@@ -8,12 +8,11 @@
 use super::plan::{Covered, asked};
 use crate::loader::database::{
     SourceDatabase,
-    populate::expanded_definition,
-    queries::evidence_of,
+    file_functions::functions_of_file,
+    queries::{FileKey, SemanticDatabase, evidence_of_written},
 };
 use crate::{CordialResult, CrateIr, FunctionLocation, LeafFunction, SemanticContextKey};
-use ra_ap_hir::{Semantics, attach_db};
-use ra_ap_syntax::{AstNode, ast, ast::HasName};
+use ra_ap_hir::attach_db;
 use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
 
@@ -195,7 +194,6 @@ impl SourceDatabase {
         leaves: &mut Vec<LeafFunction>,
     ) -> CordialResult<()> {
         attach_db(&self.db, || {
-            let sema = Semantics::new(&self.db);
             let roots = self
                 .projection_context()?
                 .packages()
@@ -203,71 +201,39 @@ impl SourceDatabase {
                 .map(|package| package.root().clone())
                 .collect();
             let locator = super::super::external::Locator::new(&self.db, roots);
-            // Each context is a new cfg, so none of the results are computed yet:
-            // evaluate the leaf functions together, then read them below.
+            // The functions each leaf file has in this context, from the saved query: a file nothing changed is not walked. Then their evidence is asked for together,
+            // and read.
             let finding = std::time::Instant::now();
-            let mut definitions = Vec::new();
+            let semantic: &dyn SemanticDatabase = &self.db;
+            let mut written = Vec::new();
             for path in files {
                 let Some(file) = context.file_for(self.file_id(path)?) else {
                     continue;
                 };
-                let tree = sema.parse(sema.attach_first_edition(file));
-                definitions.extend(
-                    tree.syntax()
-                        .descendants()
-                        .filter_map(ast::Fn::cast)
-                        .filter_map(|function| {
-                            sema.to_def(&function)
-                                .or_else(|| expanded_definition(&sema, &function))
-                        }),
-                );
+                written.extend(functions_of_file(semantic, FileKey::new(semantic, file, path.clone())).iter().map(|function| (path, *function)));
             }
             let finding = finding.elapsed();
             let priming = std::time::Instant::now();
-            self.prime_functions("leaf files", &definitions);
+            let definitions: Vec<_> = written.iter().map(|(_, function)| (*function.id(), *function.function())).collect();
+            self.prime("leaf files", &definitions, |db, (id, function)| {
+                let _ = evidence_of_written(db, *id, *function);
+            });
             let priming = priming.elapsed();
             let reading = std::time::Instant::now();
-            for path in files {
-                let Some(file) = context.file_for(self.file_id(path)?) else {
+            for (path, function) in written {
+                let Some(facts) = evidence_of_written(&self.db, *function.id(), *function.function()).as_ref() else {
                     continue;
                 };
-                let tree = sema.parse(sema.attach_first_edition(file));
-                for function in tree.syntax().descendants().filter_map(ast::Fn::cast) {
-                    let Some(definition) = sema
-                        .to_def(&function)
-                        .or_else(|| expanded_definition(&sema, &function))
-                    else {
-                        tracing::debug!(
-                            target: "cordial::semantic::leaves",
-                            file = %path.display(),
-                            function = function.name().map(|name| name.to_string()).unwrap_or_default(),
-                            "leaf function with no definition under the test cfg"
-                        );
-                        continue;
-                    };
-                    let Some(facts) = evidence_of(&self.db, definition).as_ref() else {
-                        continue;
-                    };
-                    let callees = facts
-                        .calls()
-                        .iter()
-                        .filter_map(|call| call.callee().clone())
-                        .collect();
-                    let called = facts
-                        .calls()
-                        .iter()
-                        .filter_map(|call| match call.target() {
-                            crate::SemanticCallTarget::Function(id) => locator.locate(*id),
-                            _ => None,
-                        })
-                        .collect();
-                    let start = u32::from(function.syntax().text_range().start());
-                    leaves.push(LeafFunction::new(
-                        FunctionLocation::new(path.clone(), start),
-                        callees,
-                        called,
-                    ));
-                }
+                let callees = facts.calls().iter().filter_map(|call| call.callee().clone()).collect();
+                let called = facts
+                    .calls()
+                    .iter()
+                    .filter_map(|call| match call.target() {
+                        crate::SemanticCallTarget::Function(id) => locator.locate(*id),
+                        _ => None,
+                    })
+                    .collect();
+                leaves.push(LeafFunction::new(FunctionLocation::new(path.clone(), *function.start()), callees, called));
             }
             let micros = |time: std::time::Duration| u64::try_from(time.as_micros()).unwrap_or(u64::MAX);
             tracing::info!(

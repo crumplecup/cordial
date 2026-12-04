@@ -1,6 +1,6 @@
 # What a file says in a context is a saved query
 
-**Status:** phases 1 and 2 done (2026-12-03); `tests/untouched_crate_after_an_edit.rs` passes. Phase 3 (the leaf pass) is next.
+**Status:** phases 1 to 3 done (2026-12-03). Phase 4 (measure what else walks every file) is next.
 
 Follows from [flip-held-structs.md](flip-held-structs.md), whose reproduction still grows with the untouched crate because of this. Open
 list for the area: [flip-reuse-open-items.md](flip-reuse-open-items.md).
@@ -93,6 +93,14 @@ Done when `tests/untouched_crate_after_an_edit.rs` passes and is committed.
   layer had asked for (a panic), and the first fix for that stopped capturing every query keyed on an input (`Crate`), which the impl tables
   are. A key is now asked `key_is_there` (interned and tracked struct keys can be gone; an input cannot).
 - Still not tested: a file shared by two crates; a function found only through an attribute macro's expansion in the query itself.
+
+## What phase 3 found
+
+- The leaf read walked twice and primed with `evidence_of`, which builds each function's description (`places_in`). It is one list from
+  the saved query now, primed by `evidence_of_written`. The fixture has a helper file for each module under `base/tests/support/`, so
+  that what the leaf pass reads grows with `base`.
+- `tests/context_parses.rs` states the property for restored runs and was failing in its own bookkeeping (a metric that is a level can
+  fall; its subtraction overflowed). It passes: a restored run parses nothing for the passes over contexts.
 
 ## Not in this plan
 
