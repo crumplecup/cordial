@@ -66,7 +66,7 @@ fn executed_in_the_flips(store: &cordial::StoreLayout) -> Result<BTreeMap<String
         .filter(|(name, _)| name.ends_with(".executions"))
         .filter_map(|(name, count)| {
             let name = name.strip_prefix("segment_executed.")?.strip_suffix(".executions")?;
-            ["projection_contexts_", "projection_leaves_", "projection_finish_flips_"]
+            ["projection_contexts_", "projection_leaves_", "projection_finish_flips_", "projection_editionedfileid_"]
                 .iter()
                 .any(|region| name.starts_with(region))
                 .then(|| (name.to_owned(), *count))
@@ -74,7 +74,7 @@ fn executed_in_the_flips(store: &cordial::StoreLayout) -> Result<BTreeMap<String
         .collect())
 }
 
-/// What the flips of the run after an edit to `app` execute, with `modules` modules in `base`.
+/// What the flips, and the parses of the whole projection, of the run after an edit to `app` execute, with `modules` modules in `base`.
 fn run_after_an_edit_to_the_app(modules: usize) -> Result<BTreeMap<String, u64>> {
     cordial::init_tracing();
     let (root, base, app) = workspace(modules)?;
@@ -116,8 +116,17 @@ fn an_edit_to_one_crate_runs_nothing_for_the_size_of_another_it_did_not_touch() 
     let few = run_after_an_edit_to_the_app(3)?;
     let many = run_after_an_edit_to_the_app(9)?;
     assert!(!few.is_empty(), "not vacuous: the flips of the run after the edit execute something");
+    // And the run as a whole parses nothing more. What the worker threads run is counted for the whole projection and not for a step of it.
+    let parses: Vec<String> = many
+        .iter()
+        .filter(|(name, _)| name.starts_with("projection_editionedfileid_"))
+        .filter(|(name, with_many)| **with_many > few.get(*name).copied().unwrap_or(0))
+        .map(|(name, with_many)| format!("{name}: {} -> {with_many}", few.get(name).copied().unwrap_or(0)))
+        .collect();
+    assert!(parses.is_empty(), "the run after parses more for the crate it did not touch:\n{}", parses.join("\n"));
     let mut grew: Vec<(u64, String)> = many
         .iter()
+        .filter(|(name, _)| !name.starts_with("projection_editionedfileid_"))
         .filter_map(|(name, &with_many)| {
             let with_few = few.get(name).copied().unwrap_or(0);
             (with_many > with_few).then(|| (with_many - with_few, format!("{name}: {with_few} -> {with_many}")))

@@ -587,6 +587,16 @@ pub(super) fn policy_file<'db>(
     extracted(db, key).as_ref()?.policy.clone()
 }
 
+/// Whether the parse of a file has errors, which the steps check for each file they read. Saved: for a file nothing changed it is answered without parsing it, and the
+/// errors themselves are asked for only of a file that has them.
+#[salsa::tracked(persist, returns(copy))]
+#[instrument(level = "debug", skip(db, key))]
+#[hotpath::measure]
+pub(super) fn file_has_syntax_errors<'db>(db: &'db dyn SemanticDatabase, key: super::queries::FileKey<'db>) -> bool {
+    let root = db.root_database();
+    super::edition::edition_of(root, key.file(db)).parse_errors(root).is_some_and(|errors| !errors.is_empty())
+}
+
 #[cfg(any(
     feature = "error_sites",
     feature = "error_chain",
@@ -612,9 +622,8 @@ pub(super) fn prime_extraction(
     path: &std::path::Path,
     root: &std::path::Path,
 ) {
-    // The errors of the parse, which the steps check for each file, so that they need not hold the
-    // tree for it.
-    let _ = super::edition::edition_of(db, file).parse_errors(db);
+    // Whether the parse has errors, which the steps check for each file, so that they need not hold the tree for it.
+    let _ = file_has_syntax_errors(db, super::queries::FileKey::new(db, file, path.to_path_buf()));
     // Through what each collector saves, and not the extraction, which is not saved: what a
     // restored run has is valid, and nothing is computed; where it is not, the first to ask computes
     // the extraction and the others read it.

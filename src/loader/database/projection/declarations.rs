@@ -78,6 +78,20 @@ impl SourceDatabase {
         Ok((file, source_of(&self.db, sema, file, path)?))
     }
 
+    /// Refuse a file that did not parse: recovery cannot authorize a complete declaration or edit inventory. Whether it did is saved, so that a file nothing changed is
+    /// not parsed to be asked; the error itself is asked for only of one that has errors.
+    #[tracing::instrument(level = "debug", skip(self), err(level = "warn"))]
+    #[hotpath::measure]
+    pub(in crate::loader::database) fn refuse_syntax_errors(&self, file: ra_ap_vfs::FileId, path: &Path) -> CordialResult<()> {
+        let semantic: &dyn super::super::SemanticDatabase = &self.db;
+        if super::super::scan_queries::file_has_syntax_errors(semantic, super::super::queries::FileKey::new(semantic, file, path.to_path_buf()))
+            && let Some(error) = super::super::edition::edition_of(&self.db, file).parse_errors(&self.db).and_then(|errors| errors.first())
+        {
+            return Err(anyhow::Error::new(error.clone()).into());
+        }
+        Ok(())
+    }
+
     #[tracing::instrument(level = "debug", skip_all, err(level = "warn"))]
     #[hotpath::measure(impl_type = "SourceDatabase")]
     pub(super) fn project_declarations(
@@ -91,9 +105,9 @@ impl SourceDatabase {
         #[cfg(feature = "tracing")]
         let mut modules = Vec::new();
         let mut projection = Projection::default();
-        let sema = Semantics::new(&self.db);
         for path in paths {
-            let (file, _source) = self.declaration_source(&sema, path)?;
+            let file = self.file_id(path)?;
+            self.refuse_syntax_errors(file, path)?;
             snapshots.push(FileSnapshot::new(
                 path.canonicalize()?,
                 Sha256::digest(self.db.file_text(file).text(&self.db).as_bytes()).into(),

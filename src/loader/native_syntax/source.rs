@@ -30,7 +30,8 @@ pub(crate) struct DatabaseSource<'db> {
 }
 
 impl<'db> DatabaseSource<'db> {
-    #[tracing::instrument(level = "trace", skip_all)]
+    // A tree and the line index of a file taken for a step of the pass, which is a parse in every run it is taken in: said, with who takes it.
+    #[track_caller]
     pub(in crate::loader) fn new(
         #[cfg(any(
             feature = "tracing",
@@ -45,6 +46,7 @@ impl<'db> DatabaseSource<'db> {
         tree: ast::SourceFile,
         line_index: &'db ra_ap_ide_db::line_index::LineIndex,
     ) -> Self {
+        tracing::debug!(target: "cordial::semantic::sources", path = %path.display(), caller = %std::panic::Location::caller(), "a file's tree is taken for a step");
         Self {
             #[cfg(any(
                 feature = "tracing",

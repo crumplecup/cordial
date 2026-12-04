@@ -1,6 +1,6 @@
 # What a file says in a context is a saved query
 
-**Status:** phases 1 to 3 done (2026-12-03). Phase 4 (measure what else walks every file) is next.
+**Status:** phases 1 to 4 done (2026-12-04). Phase 5 (`extern_prelude_lookup`) is next.
 
 Follows from [flip-held-structs.md](flip-held-structs.md), whose reproduction still grows with the untouched crate because of this. Open
 list for the area: [flip-reuse-open-items.md](flip-reuse-open-items.md).
@@ -101,6 +101,21 @@ Done when `tests/untouched_crate_after_an_edit.rs` passes and is committed.
   that what the leaf pass reads grows with `base`.
 - `tests/context_parses.rs` states the property for restored runs and was failing in its own bookkeeping (a metric that is a level can
   fall; its subtraction overflowed). It passes: a restored run parses nothing for the passes over contexts.
+
+## What phase 4 found
+
+Measured on the fixture with every region counted: no flip region grew (the observability merge and attribute recording among them). The
+ordinary pass parsed every file in every run, to check for syntax errors, in two places and for nothing else:
+
+- `prime_extraction` and `project_panics` asked `parse_errors`.
+- `project_declarations` took each file's parsed tree and line index and threw them away; it already builds the graph from the saved
+  `file_items`.
+
+Both ask the saved `file_has_syntax_errors` (`scan_queries.rs`) now, and the error itself only of a file that has errors. The fixture
+asserts that the whole projection parses nothing more for a bigger untouched crate. Each file's line index is still made, from its text.
+
+Other collectors still take a tree and line index per file through `declaration_source` (error sites, chains, compliance, types, verus):
+they run only with their features and were not on the fixture's path.
 
 ## Not in this plan
 

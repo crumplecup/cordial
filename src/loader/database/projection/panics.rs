@@ -21,14 +21,7 @@ impl SourceDatabase {
     ) -> CordialResult<SourcePanics> {
         let paths = self.panic_inputs(root)?;
         for (_, path) in &paths {
-            // The errors alone, which rust-analyzer keeps when it lets the tree go.
-            let edition = super::super::edition::edition_of(&self.db, self.file_id(path)?);
-            if let Some(error) = edition
-                .parse_errors(&self.db)
-                .and_then(|errors| errors.first())
-            {
-                return Err(anyhow::Error::new(error.clone()).into());
-            }
+            self.refuse_syntax_errors(self.file_id(path)?, path)?;
         }
         let keys: Vec<_> = paths
             .iter()
