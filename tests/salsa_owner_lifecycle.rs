@@ -286,7 +286,12 @@ fn cycle(db: &dyn Database, arguments: Arguments<'_>) -> u8 {
     cycle(db, arguments).max(arguments.source(db).value(db))
 }
 
-fn cycle_initial(_db: &dyn Database, _id: Id, _arguments: Arguments<'_>) -> u8 {
+fn cycle_initial(
+    _db: &dyn Database,
+    _id: Id,
+    _previous: Option<&u8>,
+    _arguments: Arguments<'_>,
+) -> u8 {
     0
 }
 

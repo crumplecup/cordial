@@ -44,7 +44,12 @@ fn ping<'db>(db: &'db dyn Database, key: Key<'db>) -> usize {
     pong(db, key).max(Source::get(db).value(db))
 }
 
-fn ping_initial<'db>(_db: &'db dyn Database, _id: salsa::Id, _key: Key<'db>) -> usize {
+fn ping_initial<'db>(
+    _db: &'db dyn Database,
+    _id: salsa::Id,
+    _previous: Option<&usize>,
+    _key: Key<'db>,
+) -> usize {
     0
 }
 
@@ -53,7 +58,12 @@ fn pong<'db>(db: &'db dyn Database, key: Key<'db>) -> usize {
     ping(db, key).min(Source::get(db).value(db))
 }
 
-fn pong_initial<'db>(_db: &'db dyn Database, _id: salsa::Id, _key: Key<'db>) -> usize {
+fn pong_initial<'db>(
+    _db: &'db dyn Database,
+    _id: salsa::Id,
+    _previous: Option<&usize>,
+    _key: Key<'db>,
+) -> usize {
     0
 }
 
@@ -72,7 +82,12 @@ fn cluster<'db>(db: &'db dyn Database, key: Key<'db>) -> usize {
     others.min(Source::get(db).value(db))
 }
 
-fn cluster_initial<'db>(_db: &'db dyn Database, _id: salsa::Id, _key: Key<'db>) -> usize {
+fn cluster_initial<'db>(
+    _db: &'db dyn Database,
+    _id: salsa::Id,
+    _previous: Option<&usize>,
+    _key: Key<'db>,
+) -> usize {
     0
 }
 
@@ -1502,8 +1517,8 @@ fn a_restored_memo_that_depends_on_a_query_nothing_has_called_is_verified_once_i
     );
     assert_eq!(
         sized_after_a_restore_with(Setup::Nothing),
-        None,
-        "a tracked function that nothing has called cannot be verified through, which is what \
-         setting them up is for"
+        Some(0),
+        "a tracked function that nothing has called is verified through too: the view casters are \
+         taken from the registered views when it is first reached, so setting them up is not needed"
     );
 }

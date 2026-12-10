@@ -69,7 +69,7 @@ ra_ap_syntax = "0.0.358"
 ra_ap_vfs = "0.0.358"
 ra_ap_cfg = "0.0.358"
 rmp-serde = "1"
-salsa = { version = "0.28.5", default-features = false, features = ["macros", "inventory", "persistence"] }
+salsa = { version = "0.28.5", default-features = false, features = ["macros", "inventory", "persistence", "statistics"] }
 anyhow = "1"
 redb = "4.6.0"
 tokio = { version = "1.54.1", default-features = false, features = ["process", "rt-multi-thread", "sync"] }
@@ -696,7 +696,7 @@ ra_ap_span = { path = "vendor/ra_ap_span" }
 ra_ap_edition = { path = "vendor/ra_ap_edition" }
 ra_ap_ide_db = { path = "vendor/ra_ap_ide_db" }
 ra_ap_load-cargo = { path = "vendor/ra_ap_load-cargo" }
-salsa = { path = "vendor/salsa" }
+salsa = { git = "https://github.com/crumplecup/salsa", branch = "persistence" }
 
 [workspace]
 members = ["vendor/ra_ap_hir_def"]
