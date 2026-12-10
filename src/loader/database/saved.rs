@@ -68,17 +68,15 @@ pub(super) struct Restored {
     /// Whether this is the base state a project starts from when it has none of its own, and not the
     /// state the project's last run left.
     pub(super) from_base: bool,
-    /// The ingredients the state held, as its manifest says them, and whether it was written with
-    /// canonical stamps: what a save can take unchanged ingredients from without encoding them.
+    /// The ingredients the state held, as its manifest says them: what a save can take unchanged
+    /// ingredients from without encoding them.
     segments: Vec<SegmentEntry>,
-    canonical: bool,
 }
 
 /// What a save may take from the state the database was restored from.
 #[derive(Debug, Default)]
 struct Previous {
     segments: std::collections::HashMap<u32, SegmentEntry>,
-    canonical: bool,
 }
 
 /// Where a database is saved between runs.
@@ -119,7 +117,6 @@ impl SavedState {
                     .into_iter()
                     .map(|entry| (entry.index, entry))
                     .collect(),
-                canonical: restored.canonical,
             });
         }
     }
@@ -249,7 +246,6 @@ impl SavedState {
         let salsa_dir = writing.join(SALSA);
         std::fs::create_dir_all(&salsa_dir)?;
         let mut manifest = Vec::new();
-        let mut all_canonical = true;
         let mut header_len = 0_usize;
         // The chunks of the state being replaced are linked into this one when they are the same.
         let mut chunks = super::state_chunks::ChunkDir::new(
@@ -264,7 +260,7 @@ impl SavedState {
         // How the state restored from cut each ingredient, for the ones that can be left to it where
         // nothing in a chunk changed: those it has every chunk of, and that say how they were cut.
         if self.reuses_unchanged
-            && let Some(previous) = previous.as_ref().filter(|previous| previous.canonical)
+            && let Some(previous) = previous.as_ref()
         {
             let plan: Vec<(u32, Vec<salsa::PlannedChunk>)> = previous
                 .segments
@@ -307,8 +303,6 @@ impl SavedState {
                 // linked, and the ingredient is not encoded or hashed again.
                 let reused = if self.reuses_unchanged
                     && segment.unchanged
-                    && segment.canonical
-                    && previous.as_ref().is_some_and(|previous| previous.canonical)
                 {
                     previous
                         .as_ref()
@@ -354,14 +348,12 @@ impl SavedState {
                     chunks = entry.chunks.len() as u64,
                     reused = was_reused,
                     unchanged = segment.unchanged,
-                    canonical = segment.canonical,
                     micros,
                     resident_kib = after.map_or(0, |sample| sample.resident_kib()),
                     peak_kib = after.map_or(0, |sample| sample.peak_kib()),
                     "an ingredient's share of the saved state"
                 );
                 taken += u64::from(was_reused);
-                all_canonical &= segment.canonical;
                 manifest.push(entry);
                 Ok(())
             },
@@ -431,7 +423,6 @@ impl SavedState {
         if let Ok(mut previous) = self.previous.lock() {
             *previous = Some(Previous {
                 segments: manifest.into_iter().map(|entry| (entry.index, entry)).collect(),
-                canonical: all_canonical,
             });
         }
         // And what the ingredients hold is what that save holds: the next one finds unchanged what nothing is done in after this, and does not encode it again.
@@ -507,7 +498,7 @@ impl SavedState {
         // goes on without it.
         catch_unwind(AssertUnwindSafe(|| {
             let mut database = RootDatabase::empty();
-            let (segments, canonical) = self.decode_salsa(&mut database)?;
+            let segments = self.decode_salsa(&mut database)?;
             database.files().restore(
                 rmp_serde::from_slice(&files)
                     .map_err(|error| format!("files unreadable ({error})"))?,
@@ -537,7 +528,6 @@ impl SavedState {
                 paths,
                 from_base: false,
                 segments,
-                canonical,
             })
         }))
         .unwrap_or_else(|_| Err("restoring it panicked".to_owned()))
@@ -615,7 +605,7 @@ impl SavedState {
     fn decode_salsa(
         &self,
         database: &mut RootDatabase,
-    ) -> Result<(Vec<SegmentEntry>, bool), String> {
+    ) -> Result<Vec<SegmentEntry>, String> {
         let started = std::time::Instant::now();
         let dir = self.dir.join(SALSA);
         let read = |name: &str| {
@@ -671,7 +661,6 @@ impl SavedState {
             prefetch_micros = prefetched.micros,
             "the files of the state were read ahead of the decoder"
         );
-        let canonical = header.is_canonical();
         target.finish_segments(header);
         tracing::debug!(
             target: "cordial::cache",
@@ -681,7 +670,7 @@ impl SavedState {
             micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
             "decoded the saved Salsa memos"
         );
-        Ok((manifest, canonical))
+        Ok(manifest)
     }
 
     /// Remove what a save that never finished left beside the slot: a directory written
