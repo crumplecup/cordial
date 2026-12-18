@@ -582,7 +582,17 @@ impl SerializeMap for MapChunks<'_> {
         rmp_serde::encode::write(&mut self.chunk, value)
             .map_err(|source| ChunkError::Encoding { source })?;
         self.done.entries += 1;
-        if self.key_hash.is_multiple_of(KEY_MODULUS) || self.chunk.len() >= MAX_CHUNK_BYTES {
+        // Salsa can reuse a dependency table and append another universe/sets pair before
+        // writing memos. Keep each pair together and end its chunk before any memo, so a
+        // reused table cannot put old memos ahead of the appended table entries.
+        let key = self.keys.last().map(String::as_str).unwrap_or_default();
+        let universe = key == "universe" || key.starts_with("universe+");
+        let sets = key == "sets" || key.starts_with("sets+");
+        if sets
+            || (!universe
+                && (self.key_hash.is_multiple_of(KEY_MODULUS)
+                    || self.chunk.len() >= MAX_CHUNK_BYTES))
+        {
             self.flush()?;
         }
         Ok(())

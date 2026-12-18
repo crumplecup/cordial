@@ -8,6 +8,47 @@ use serde::Deserialize;
 
 type Table = BTreeMap<u64, String>;
 
+/// Dependency tables precede memos in Salsa's serialization order.
+struct MemoEntries(Vec<(&'static str, String)>);
+
+impl serde::Serialize for MemoEntries {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (key, value) in &self.0 {
+            map.serialize_entry(key, value)?;
+        }
+        map.end()
+    }
+}
+
+#[test]
+fn dependency_tables_can_be_reused_without_putting_memos_before_appended_tables() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let entries = MemoEntries(vec![
+        ("universe", "x".repeat(2 << 20)),
+        ("sets", "first sets".into()),
+        ("universe+1", "more edges".into()),
+        ("sets+1", "more sets".into()),
+        ("memo", "a result".into()),
+    ]);
+    let mut chunks = ChunkDir::new(dir.path().join("none"), dir.path().join(CHUNKS))
+        .expect("a directory");
+    let saved = write_chunked(&entries, &mut chunks, &[]).expect("a map is chunked");
+    let layout: Vec<_> = saved.chunks.iter()
+        .map(|chunk| (chunk.first_key.as_str(), chunk.entries))
+        .collect();
+    assert_eq!(layout, [("universe", 2), ("universe+1", 2), ("memo", 1)]);
+    let reader = chunked_reader(&dir.path().join(CHUNKS), saved.entries, &saved.chunks)
+        .expect("chunks");
+    let read = BTreeMap::<String, String>::deserialize(&mut rmp_serde::Deserializer::new(reader))
+        .expect("tables and memos read back");
+    assert_eq!(read.len(), entries.0.len());
+    for (key, value) in entries.0 {
+        assert_eq!(read[key], value);
+    }
+}
+
 fn table(entries: u64) -> Table {
     (0..entries)
         .map(|key| (key, format!("the value of {key}")))

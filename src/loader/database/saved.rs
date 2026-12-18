@@ -249,6 +249,17 @@ impl SavedState {
                 .filter(|entry| {
                     !entry.chunks.is_empty()
                         && entry.chunks.iter().all(|chunk| chunk.entries > 0)
+                        // Older states could put memos in the dependency table's chunk.
+                        // Re-encode those tables before Salsa appends new table entries;
+                        // copying their memos first would make the appended entries unreadable.
+                        && entry.chunks.iter().all(|chunk| {
+                            let key = chunk.first_key.as_str();
+                            if key == "universe" || key.starts_with("universe+") {
+                                chunk.entries == 2
+                            } else {
+                                key != "sets" && !key.starts_with("sets+")
+                            }
+                        })
                         && chunks.has_all(&entry.chunks)
                 })
                 .map(|entry| {
