@@ -277,19 +277,7 @@ fn load_database(
             }
             // A restored memo can depend on a persisted query that nothing has called yet in this
             // process (a definition map's fingerprint), and verifying it needs the query set up.
-            let mut database = restored.database;
-            // What the cells of the state hold of each crate's modules, before anything is written: the first map made of a
-            // crate says what changed against them, and not that every key of the crate has.
-            {
-                let _seed = crate::Segment::begin("seed_previous_maps");
-                // Before the maps are seeded, which begins a revision: the cells are read in the one the state was restored in.
-                {
-                    let types: &dyn ra_ap_hir_ty::db::HirDatabase = &database;
-                    let _ = ra_ap_hir_ty::db::HirDatabase::zalsa_register_downcaster(types);
-                    ra_ap_hir_ty::method_resolution::seed_previous_impls_from_cells(types);
-                }
-                ra_ap_hir_def::nameres::seed_previous_maps_from_cells(&mut database);
-            }
+            let database = restored.database;
             let semantic: &dyn super::super::queries::SemanticDatabase = &database;
             let _ = super::super::queries::SemanticDatabase::zalsa_register_downcaster(semantic);
             // The same for the queries rust-analyzer saves (what is in a crate's lang items and its impl indexes).
@@ -357,7 +345,7 @@ fn load_database(
 struct Loaded {
     db: RootDatabase,
     vfs: ra_ap_vfs::Vfs,
-    server: Option<ra_ap_proc_macro_api::ProcMacroClient>,
+    server: Option<ra_ap_proc_macro_api::client::ProcMacroClient>,
     /// Whether the database was restored from a saved state.
     restored: bool,
 }

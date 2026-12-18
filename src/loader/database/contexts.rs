@@ -71,7 +71,7 @@ impl super::SourceDatabase {
             keys.push(salsa::plumbing::AsId::as_id(krate));
             // Collect stored local declarations before dropping their map. Visible namespace
             // entries also contain imports and must not seed retirement of shared work.
-            keys.extend(ra_ap_hir_def::nameres::crate_declared_query_keys(
+            keys.extend(crate::loader::database::ra_queries::crate_declared_query_keys(
                 &mut self.db,
                 *krate,
             ));

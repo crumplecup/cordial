@@ -381,7 +381,7 @@ fn module_path_of(
     // The first crate that has the file gives its module: the others are not asked, which would make what is made of this (the items of a
     // file) depend on the modules of each crate the file is in, 359 for a file that every integration test includes.
     let first = sema.file_to_module_def(file);
-    if ra_ap_ide_db::base_db::file_shares_root(db, file) {
+    if crate::loader::database::ra_queries::file_shares_root(db, file) {
         tracing::debug!(
             target: "cordial::semantic::crates",
             file = file.index(),

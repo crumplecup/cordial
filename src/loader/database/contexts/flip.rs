@@ -1,10 +1,8 @@
 //! A cfg context as the ordinary crates under changed cfg, flipped in place.
 //!
-//! A context used to be copies of the crates under their own files (`context_crates`), so that what the ordinary
-//! build computed stayed valid beside it. Rust-analyzer now asks the cfg one atom at a time and a finished
-//! definition map is read by module (`docs/planning/contexts-as-flips.md`), so a crate's own cfg can change and
-//! only what read a flipped atom runs again. A context writes its change, is read from the same crates and files,
-//! and the ordinary cfg is written back.
+//! A context writes its cfg into the existing crates, reads the resulting maps and facts, and
+//! restores the ordinary cfg. The fork persists whole definition maps and manages tracked outputs
+//! through Salsa. Memo layers retain query results; map producers rebuild tracked fields when needed.
 
 use super::LocalCfgs;
 use crate::SemanticContextKey;
@@ -13,8 +11,7 @@ use crate::loader::database::context_crates::ContextCrates;
 use ra_ap_cfg::CfgOptions;
 use ra_ap_ide_db::base_db::Crate as InputCrate;
 use ra_ap_hir::attach_db;
-use ra_ap_hir_def::nameres::crate_declared_query_keys;
-use ra_ap_hir_def::nameres::stable::module_fingerprints;
+use crate::loader::database::ra_queries::crate_declared_query_keys;
 use salsa::Durability;
 use salsa::Setter as _;
 use std::collections::HashMap;
@@ -103,12 +100,6 @@ impl SourceDatabase {
         cfgs: &LocalCfgs,
         context: &SemanticContextKey,
     ) -> ContextCrates {
-        // The maps an earlier process made of this flip are what its crates make their maps from: the modules nothing has changed are taken as they were, and the macro calls
-        // that only the flip declares are not expanded again.
-        {
-            let (installed, offered) = ra_ap_hir_def::nameres::install_flipped_maps(&self.db, &context.to_string());
-            tracing::info!(target: "cordial::eviction", %context, installed = installed as u64, offered = offered as u64, "the maps an earlier process made of this flip");
-        }
         // What the flips replace is kept as it was, so that the ordinary state is put back and not made again: from the first write on. What is computed before it,
         // with the ordinary cfg, is the ordinary state's and stays.
         salsa::Database::record_memo_layer(&mut self.db);
@@ -151,7 +142,7 @@ impl SourceDatabase {
     #[hotpath::measure(impl_type = "SourceDatabase")]
     pub(super) fn settle_ordinary(&mut self, cfgs: &LocalCfgs) {
         use ra_ap_hir_def::BlockId;
-        use ra_ap_hir_def::declaration::settle_block_map;
+        use crate::loader::database::declaration::settle_block_map;
         use salsa::plumbing::FromId as _;
         let _settle = crate::Segment::begin("settle");
         let started = std::time::Instant::now();
@@ -266,16 +257,6 @@ impl SourceDatabase {
     pub(super) fn begin_flips(&mut self, cfgs: &LocalCfgs) -> Option<FlipRun> {
         let _begin = crate::Segment::begin("begin_flips");
         self.say_the_crates("ordinary", None);
-        // What the flips replace is kept as it was, so that the ordinary state is put back and not made again.
-        // And the fields of the cells the flips write: they are put back as they were, with when each was written, and not written back by running what made them.
-        ra_ap_hir_def::nameres::keep_cells_over_layers(&mut self.db);
-        // And what the keys of the maps hold is said, so that what a flip computed by reading them is kept by it.
-        ra_ap_hir_def::nameres::key_kinds::describe(&mut self.db);
-        ra_ap_hir_ty::method_resolution::keep_impl_cells_over_layers(&mut self.db);
-        ra_ap_hir_ty::method_resolution::describe_impl_keys(&mut self.db);
-        // And the modules each crate has now are the ordinary build's, which the maps the flips make are kept against.
-        let crates: Vec<InputCrate> = cfgs.cfgs().map(|(krate, _)| *krate).collect();
-        ra_ap_hir_def::nameres::begin_flip_pass(&self.db, &crates);
         Some(FlipRun {
             start: self.revision(),
             ordinary: self.ordinary_state(cfgs),
@@ -285,21 +266,15 @@ impl SourceDatabase {
     /// A context is finished. For a flip, what only it has is told before eviction takes the values its members
     /// are read from, and kept for the end of the pass: the cfg stays as it is, and the next context is written
     /// over it.
-    #[instrument(level = "debug", skip(self, cfgs, run))]
+    #[instrument(level = "debug", skip(self, _cfgs, run))]
     pub(super) fn end_context(
         &mut self,
         after: &str,
         context: &SemanticContextKey,
-        cfgs: &LocalCfgs,
+        _cfgs: &LocalCfgs,
         run: Option<&mut FlipRun>,
     ) {
         let flipped = run.is_some();
-        if flipped {
-            // The maps this flip made are kept, as the flip's, while they are the last the crates made.
-            let crates: Vec<InputCrate> = cfgs.cfgs().map(|(krate, _)| *krate).collect();
-            let kept = ra_ap_hir_def::nameres::capture_flipped_maps(&self.db, &context.to_string(), &crates);
-            tracing::info!(target: "cordial::eviction", %context, maps_kept = kept as u64, "the maps a flip made are kept for the next process");
-        }
         if let Some(run) = run {
             self.say_what_only_the_flip_declares(&run.ordinary, context);
         }
@@ -315,14 +290,13 @@ impl SourceDatabase {
         self.report_slots(after);
     }
 
-    /// Say how many module ids, block ids and cells exist, so that what grows with the contexts is named: module and
-    /// block ids are never deleted, and the cells are.
+    /// Report the tracked module, block and whole-map slots held across contexts.
     #[instrument(level = "debug", skip(self))]
     pub(super) fn report_slots(&self, when: &str) {
         let _slots = crate::Segment::begin("report_slots");
         let slots = <dyn salsa::Database>::struct_slots(
             &self.db,
-            &["ModuleIdLt", "BlockIdLt", "ModuleCellLt", "DiagnosticsCellLt"],
+            &["ModuleIdLt", "BlockIdLt", "DefMapPair"],
         );
         let count = |name: &str| {
             slots.iter().find(|(found, _)| *found == name).map_or(0, |(_, count)| *count)
@@ -332,9 +306,8 @@ impl SourceDatabase {
             when,
             module_ids = count("ModuleIdLt"),
             block_ids = count("BlockIdLt"),
-            module_cells = count("ModuleCellLt"),
-            diagnostics_cells = count("DiagnosticsCellLt"),
-            "what the module and block ids and the cells hold"
+            definition_maps = count("DefMapPair"),
+            "what the module, block and definition-map slots hold"
         );
     }
 
@@ -389,7 +362,6 @@ impl SourceDatabase {
         let _finish = crate::Segment::begin("finish_flips");
         self.restore_cfgs(cfgs);
         self.swap_back_the_ordinary_state(run.start);
-        ra_ap_hir_def::nameres::end_flip_pass(&self.db);
         self.settle_flipped_crates(cfgs);
         self.certify_unchanged("ordinary_back", "");
         self.say_the_crates("restored", None);
@@ -413,7 +385,7 @@ impl SourceDatabase {
     }
 
     /// Put back what the flips replaced, as it was: the ordinary state's memos go in their slots with their own headers, and what the flips had there (and what they made
-    /// that read what they changed) is kept as a layer. The atoms' queries run again and find the values they had, and what read them stays valid as it was.
+    /// that read what they changed) is kept as a layer. Map producers rebuild tracked fields that are not retained by the layer.
     #[instrument(level = "debug", skip(self))]
     pub(super) fn swap_back_the_ordinary_state(&mut self, revision: salsa::Revision) {
         let _swap = crate::Segment::begin("swap_back");
@@ -438,19 +410,12 @@ impl SourceDatabase {
     /// is in the saved state: asked after, a restored run asks it again for every one (13,000 queries on amenable).
     #[instrument(level = "debug", skip(self))]
     pub(in crate::loader::database) fn prime_declared_roots(&mut self) {
-        use ra_ap_hir_def::declaration::{
+        use crate::loader::database::declaration::{
             block_declaration, enum_declaration, impl_declaration, trait_declaration,
         };
         use ra_ap_hir_def::{BlockId, EnumId, ImplId, TraitId};
         use salsa::plumbing::FromId as _;
         let _prime = crate::Segment::begin("declared_roots");
-        // What each crate of the workspace's map was made from, so that the state that is saved holds it and a run that takes it up can take from the map what an edit did not change.
-        let crates = ra_ap_ide_db::base_db::all_crates(&self.db);
-        tracing::info!(target: "cordial::cache", crates = crates.len() as u64, "the records of the crates' maps are about to be made");
-        {
-            let _records = crate::Segment::begin("crate_records");
-            ra_ap_hir_def::nameres::prime_crate_records(&self.db, &crates);
-        }
         let held = |db: &mut ra_ap_ide_db::RootDatabase, name: &str| salsa::Database::memo_keys(db, &[name]);
         let impls = held(&mut self.db, "ImplItems::of_");
         let traits = held(&mut self.db, "TraitItems::query_with_diagnostics_");
@@ -497,7 +462,7 @@ impl SourceDatabase {
     /// each kind, how many are held and how many are not declared.
     #[instrument(level = "debug", skip(self))]
     pub(super) fn forget_undeclared_roots(&mut self) {
-        use ra_ap_hir_def::declaration::{
+        use crate::loader::database::declaration::{
             block_declaration, enum_declaration, enum_module_in_force, impl_declaration, impl_module_in_force,
             trait_declaration, trait_module_in_force,
         };
@@ -547,8 +512,8 @@ impl SourceDatabase {
             attach_db(db, || {
                 let mut counted: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
                 for key in &dead_blocks {
-                    if let ra_ap_hir_def::declaration::Declaration::Absent(absence) =
-                        ra_ap_hir_def::declaration::block_declaration(db, BlockId::from_id(*key))
+                    if let crate::loader::database::declaration::Declaration::Absent(absence) =
+                        crate::loader::database::declaration::block_declaration(db, BlockId::from_id(*key))
                     {
                         *counted.entry(format!("{absence:?}")).or_default() += 1;
                     }
@@ -579,10 +544,15 @@ impl SourceDatabase {
 
     fn module_hashes(&self, krate: InputCrate) -> HashMap<u64, u64> {
         attach_db(&self.db, || {
-            module_fingerprints(&self.db, krate)
-                .into_iter()
-                .map(|module| (module.key, module.data))
-                .collect()
+            use ra_ap_hir_expand::stable::{StableCx, StableHash};
+            ra_ap_hir_def::nameres::crate_def_map(&self.db, krate).modules()
+                .map(|(id, data)| {
+                    let mut key = StableCx::new(&self.db);
+                    id.stable_hash(&mut key);
+                    let mut value = StableCx::new(&self.db);
+                    data.stable_hash(&mut value);
+                    (key.finish().hash, value.finish().hash)
+                }).collect()
         })
     }
 

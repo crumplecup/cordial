@@ -11,6 +11,8 @@ const KEYS: usize = 100;
 const CHUNK: usize = 10;
 /// The key whose memo reads the source, so that the change below runs this memo again and no other.
 const CHANGING: usize = 7;
+// Keep tracing callsite registration from racing the diagnostic subscriber.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[salsa::input(persist, singleton)]
 struct Source {
@@ -138,6 +140,7 @@ fn markers_and_written(saved: &Saved) -> (usize, usize) {
 
 #[test]
 fn memos_that_were_read_after_a_restore_and_did_not_change_are_not_encoded_again() {
+    let _serial = SERIAL.lock().expect("the previous test completed");
     let mut db = Db::default();
     Source::new(&db, 1);
     read_all(&db);
@@ -170,6 +173,7 @@ fn memos_that_were_read_after_a_restore_and_did_not_change_are_not_encoded_again
 /// again and found to be the bytes the last state had. A memo that ran again holds its value in memory, and a memo only read does not.
 #[test]
 fn the_flatten_says_how_many_memos_were_not_as_the_state_had_them_and_why() {
+    let _serial = SERIAL.lock().expect("the previous test completed");
     use std::sync::{Arc, Mutex};
     use tracing_subscriber::layer::SubscriberExt as _;
 
@@ -177,7 +181,7 @@ fn the_flatten_says_how_many_memos_were_not_as_the_state_had_them_and_why() {
     struct Counts(Arc<Mutex<std::collections::HashMap<String, u64>>>);
     impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Counts {
         fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-            if event.metadata().target() != "salsa::persistence" {
+            if event.metadata().target() != "salsa::save_reuse" {
                 return;
             }
             struct Fields(Vec<(&'static str, u64)>, bool);
@@ -221,7 +225,7 @@ fn the_flatten_says_how_many_memos_were_not_as_the_state_had_them_and_why() {
     });
     let seen = counts.0.lock().expect("a lock").clone();
     assert_eq!(seen.get("memos").copied(), Some(KEYS as u64), "{seen:?}");
-    assert_eq!(seen.get("clean_memos").copied(), Some(KEYS as u64 - 1), "all but the one that ran again are as the state had them: {seen:?}");
-    assert_eq!(seen.get("not_clean_in_memory").copied(), Some(1), "the one that ran again holds its value: {seen:?}");
-    assert_eq!(seen.get("not_clean_other").copied(), Some(0), "{seen:?}");
+    assert_eq!(seen.get("kept").copied(), Some(KEYS as u64 - 1), "all but the one that ran again are as the state had them: {seen:?}");
+    assert_eq!(seen.get("not_kept_not_the_restored_bytes").copied(), Some(1), "the one that ran again replaced its restored bytes: {seen:?}");
+    assert_eq!(seen.get("not_kept_out_of_date").copied(), Some(0), "{seen:?}");
 }

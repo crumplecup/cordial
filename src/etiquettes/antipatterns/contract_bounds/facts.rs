@@ -112,7 +112,7 @@ impl ContractCall {
         if let Some(ty) = first
             .segment()
             .and_then(|segment| segment.type_anchor())
-            .and_then(|anchor| anchor.ty())
+            .and_then(|anchor| anchor.self_ty())
         {
             return Self::Typed {
                 predicate,

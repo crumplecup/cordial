@@ -1,11 +1,10 @@
-//! A library file's text is saved as where it is on the disk and what it was, not as its text; the
-//! state that restores it leaves it on the disk until something asks, and a load that finds the file
-//! as it was leaves it alone while one that finds it changed writes it.
+//! Saved file text holds a length and hash. The host supplies it again before querying the
+//! restored database; equal text preserves the revision and changed text invalidates readers.
 
 use std::path::Path;
 
 use ra_ap_ide_db::RootDatabase;
-use ra_ap_ide_db::base_db::{ColdTextError, FileContents, SourceDatabase};
+use ra_ap_ide_db::base_db::{FileContents, SourceDatabase};
 use ra_ap_vfs::FileId;
 
 const MARKER: &str = "pub fn a_marker_that_only_the_text_contains() {}\n";
@@ -82,109 +81,77 @@ fn database(path: &Path, on_disk: bool) -> RootDatabase {
 }
 
 #[test]
-fn a_text_with_a_source_is_saved_as_a_reference_and_comes_back_cold() {
+fn every_text_is_saved_as_length_and_hash_and_restored_unloaded() {
     let dir = tempfile::tempdir().expect("a directory");
-    let path = dir.path().join("lib.rs");
-    let mut db = database(&path, true);
-    assert!(contents(&db, FileId::from_raw(0)).attach_source(&path));
-    let saved = save(&mut db);
-    assert!(
-        !saved
-            .segments
-            .iter()
-            .any(|(_, bytes)| contains(bytes, MARKER)),
-        "no segment holds the text"
-    );
-
-    let restored = restore(&saved);
-    let contents = contents(&restored, FileId::from_raw(0));
-    assert!(!contents.is_resident(), "the text stayed on the disk");
-    assert_eq!(contents.len(), MARKER.len());
-    assert_eq!(&*contents.get(), MARKER, "and is read when it is asked for");
+    // In-memory text has the same persistence contract as text loaded from disk.
+    for on_disk in [false, true] {
+        let mut db = database(&dir.path().join("lib.rs"), on_disk);
+        let hash = contents(&db, FileId::from_raw(0)).hash();
+        let saved = save(&mut db);
+        assert!(
+            !saved
+                .segments
+                .iter()
+                .any(|(_, bytes)| contains(bytes, MARKER))
+        );
+        let restored = restore(&saved);
+        let text = contents(&restored, FileId::from_raw(0));
+        assert!(!text.is_resident());
+        assert_eq!(text.len(), MARKER.len());
+        assert_eq!(text.hash(), hash);
+        assert!(text.matches(MARKER));
+    }
 }
 
 #[test]
-fn a_text_without_a_source_is_saved_with_its_text() {
+fn a_load_of_unchanged_text_adopts_it_without_advancing_the_revision() {
     let dir = tempfile::tempdir().expect("a directory");
-    let mut db = database(&dir.path().join("none.rs"), false);
-    assert!(
-        !contents(&db, FileId::from_raw(0)).attach_source(&dir.path().join("none.rs")),
-        "a file that is not on the disk has no source"
+    let mut db = database(&dir.path().join("lib.rs"), true);
+    let mut restored = restore(&save(&mut db));
+    let before = revision(&restored);
+    restored.set_file_text(FileId::from_raw(0), MARKER);
+    assert_eq!(
+        revision(&restored),
+        before,
+        "nothing that read it is invalidated"
     );
-    let saved = save(&mut db);
-    assert!(
-        saved
-            .segments
-            .iter()
-            .any(|(_, bytes)| contains(bytes, MARKER))
-    );
-    assert!(contents(&restore(&saved), FileId::from_raw(0)).is_resident());
+    let text = contents(&restored, FileId::from_raw(0));
+    assert!(text.is_resident(), "the host supplied the restored text");
+    assert_eq!(&*text.get(), MARKER);
 }
 
 #[test]
-fn a_text_on_the_disk_with_another_length_has_no_source() {
+fn a_load_of_changed_text_invalidates_readers_even_at_the_same_length() {
+    let dir = tempfile::tempdir().expect("a directory");
+    for changed in [
+        MARKER.replace("marker", "markes"),
+        format!("{MARKER}// longer\n"),
+    ] {
+        let mut db = database(&dir.path().join("lib.rs"), true);
+        let mut restored = restore(&save(&mut db));
+        let before = revision(&restored);
+        restored.set_file_text(FileId::from_raw(0), &changed);
+        assert!(revision(&restored) > before);
+        assert_eq!(&*contents(&restored, FileId::from_raw(0)).get(), changed);
+    }
+}
+
+#[test]
+#[should_panic(expected = "no source to read it from")]
+fn restored_text_must_be_supplied_by_the_host_before_it_is_read() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut db = database(&dir.path().join("lib.rs"), true);
+    let restored = restore(&save(&mut db));
+    contents(&restored, FileId::from_raw(0)).get();
+}
+
+#[test]
+fn library_text_can_still_be_dropped_and_reloaded_during_a_session() {
     let dir = tempfile::tempdir().expect("a directory");
     let path = dir.path().join("lib.rs");
     let db = database(&path, true);
-    std::fs::write(&path, format!("{MARKER}// longer\n")).expect("a file");
-    assert!(!contents(&db, FileId::from_raw(0)).attach_source(&path));
-}
-
-#[test]
-fn a_load_that_finds_the_file_as_it_was_leaves_the_restored_text_alone() {
-    let dir = tempfile::tempdir().expect("a directory");
-    let path = dir.path().join("lib.rs");
-    let mut db = database(&path, true);
-    contents(&db, FileId::from_raw(0)).attach_source(&path);
-    let mut restored = restore(&save(&mut db));
-    let before = revision(&restored);
-
-    restored.set_file_text(FileId::from_raw(0), MARKER);
-    assert_eq!(revision(&restored), before, "nothing was written");
-    assert!(
-        !contents(&restored, FileId::from_raw(0)).is_resident(),
-        "and nothing was read into memory"
-    );
-}
-
-#[test]
-fn a_load_that_finds_the_file_changed_writes_it_even_at_the_same_length() {
-    let dir = tempfile::tempdir().expect("a directory");
-    let path = dir.path().join("lib.rs");
-    let mut db = database(&path, true);
-    contents(&db, FileId::from_raw(0)).attach_source(&path);
-    let mut restored = restore(&save(&mut db));
-    let before = revision(&restored);
-
-    let changed = MARKER.replace("marker", "markes");
-    assert_eq!(changed.len(), MARKER.len());
-    restored.set_file_text(FileId::from_raw(0), &changed);
-    assert!(revision(&restored) > before, "what read it is invalidated");
-    assert_eq!(&*contents(&restored, FileId::from_raw(0)).get(), changed);
-}
-
-#[test]
-fn a_cold_text_says_why_it_cannot_be_given_when_the_file_changed() {
-    let dir = tempfile::tempdir().expect("a directory");
-    let path = dir.path().join("lib.rs");
-    let mut db = database(&path, true);
-    contents(&db, FileId::from_raw(0)).attach_source(&path);
-    let restored = restore(&save(&mut db));
-    let cold = contents(&restored, FileId::from_raw(0));
-
-    std::fs::write(&path, MARKER.replace("marker", "markes")).expect("a file");
-    assert!(matches!(
-        cold.try_get(),
-        Err(ColdTextError::ContentChanged { .. })
-    ));
-    std::fs::write(&path, "short").expect("a file");
-    assert!(matches!(
-        cold.try_get(),
-        Err(ColdTextError::LengthChanged { was, is: 5, .. }) if was == MARKER.len()
-    ));
-    std::fs::remove_file(&path).expect("removed");
-    assert!(matches!(
-        cold.try_get(),
-        Err(ColdTextError::Unreadable { .. })
-    ));
+    let text = contents(&db, FileId::from_raw(0));
+    assert_eq!(text.make_cold(path), MARKER.len());
+    assert!(!text.is_resident());
+    assert_eq!(&*text.get(), MARKER);
 }

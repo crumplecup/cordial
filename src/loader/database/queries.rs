@@ -222,7 +222,7 @@ fn collect_direct(db: &RootDatabase, function: Function) -> Option<DirectFacts> 
     // A saved memo can hold a function that an edit removed or renamed, and verifying what read it
     // asks again: it has no facts, as one that was never there has none.
     // Nor does one that only a cfg declared, when that cfg is not set: its id still holds its module.
-    if !function.is_written(db) || !function.declaration(db).is_declared() {
+    if !function.is_written(db) || !super::declaration::function_is_declared(db, function) {
         return None;
     }
     let sema = Semantics::new(db);
@@ -389,10 +389,10 @@ fn semantic_callable<'db>(
 }
 
 #[instrument(level = "trace", skip(sema, krate, callable, targets))]
-fn call_contract(
-    sema: &Semantics<'_, RootDatabase>,
+fn call_contract<'db>(
+    sema: &Semantics<'db, RootDatabase>,
     krate: ra_ap_hir::Crate,
-    callable: Option<Callable<'_>>,
+    callable: Option<Callable<'db>>,
     targets: &mut Vec<Function>,
 ) -> (
     SemanticCallTarget,
@@ -406,7 +406,7 @@ fn call_contract(
             None,
         );
     };
-    let output = types::return_contract(sema, krate, &callable.return_type());
+    let output = types::return_contract(sema, krate, &callable.return_type(sema.db));
     let (target, callee) = if let Some(function) = callable.as_function() {
         if function.module(sema.db).krate(sema.db) == krate {
             targets.push(function);
@@ -511,9 +511,6 @@ pub(super) enum Absent {
     /// Its description finds no function, or finds another one: a function a macro generated, or one an edit removed or renamed.
     #[display("the description does not find this function again")]
     Unfound,
-    /// The function is not in its file any more (an edit removed it).
-    #[display("the function is not written in its file any more")]
-    Removed,
     /// The cfg in force does not declare it: a context's function, asked for in the state that is not the context's.
     #[display("the cfg in force does not declare the function")]
     Undeclared,
@@ -536,9 +533,7 @@ impl<'db> Present<'db> {
     #[instrument(level = "trace", skip(db, key))]
     pub(super) fn of_key(db: &'db dyn SemanticDatabase, key: super::item_key::ItemKey<'db>) -> Result<Self, Absent> {
         let function = super::item_key::function_of(db, key).ok_or(Absent::Unfound)?;
-        // The description found this function in the files as they are now (what finds it runs again when they change), so it
-        // is written: asking the file would parse the expansion of every macro that made a function, in every process.
-        Self::declared(db, key, function, false)
+        Self::declared(db, key, function)
     }
 
     /// `function`, which was just found written in its file and is `key`'s, when its key finds it again and the state in force declares it.
@@ -547,7 +542,7 @@ impl<'db> Present<'db> {
         if !super::item_key::finds(db, key, ra_ap_hir::ModuleDef::Function(function)) {
             return Err(Absent::Unfound);
         }
-        Self::declared(db, key, function, false)
+        Self::declared(db, key, function)
     }
 
     /// `function`, when its description finds it again and the state in force declares it.
@@ -559,22 +554,21 @@ impl<'db> Present<'db> {
         if !super::item_key::finds(db, key, definition) {
             return Err(Absent::Unfound);
         }
-        Self::declared(db, key, function, true)
+        Self::declared(db, key, function)
     }
 
-    /// `function`, when the state in force declares it, and when it is written in its file if `look` is set: a function that
-    /// was held by its id may be one an edit removed, and one that a description just found is not.
+    /// Complete the presence proof after resolving the description against current source.
+    ///
+    /// All constructors resolve first, so the function is written. Checking that again would
+    /// parse the expansion of every macro that made a function. Declaration membership still
+    /// needs checking because the current cfg can exclude a function that is written.
     fn declared(
         db: &'db dyn SemanticDatabase,
         key: super::item_key::ItemKey<'db>,
         function: Function,
-        look: bool,
     ) -> Result<Self, Absent> {
         let root = db.root_database();
-        if look && !function.is_written(root) {
-            return Err(Absent::Removed);
-        }
-        if !function.declaration(root).is_declared() {
+        if !super::declaration::function_is_declared(root, function) {
             return Err(Absent::Undeclared);
         }
         Ok(Self { key, function })

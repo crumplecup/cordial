@@ -22,7 +22,7 @@ pub(super) fn crate_label(db: &RootDatabase, krate: ra_ap_ide_db::base_db::Crate
 /// A crate's name, or what stands for it when it has none.
 pub(super) fn crate_name(db: &RootDatabase, krate: ra_ap_ide_db::base_db::Crate) -> String {
     krate
-        .display_name(db)
+        .extra_data(db).display_name
         .as_ref()
         .map_or_else(|| "(unnamed)".to_owned(), ToString::to_string)
 }
@@ -34,10 +34,10 @@ pub(super) fn crate_name(db: &RootDatabase, krate: ra_ap_ide_db::base_db::Crate)
 pub(super) fn edition_of(db: &RootDatabase, file: FileId) -> EditionedFileId {
     // The first crate that has the file, as a query of its own: what asks for the edition depends on that crate and not on the list of every
     // crate of the file's source root, which is longer by one for each test target that is added.
-    let first = ra_ap_hir_def::first_crate_of_file(db, file)
+    let first = crate::loader::database::ra_queries::first_crate_of_file(db, file)
         // A file no crate has is the edition of the first crate of its source root, as it was.
         .or_else(|| relevant_crates(db, file).first().copied());
-    if ra_ap_ide_db::base_db::file_shares_root(db, file) {
+    if crate::loader::database::ra_queries::file_shares_root(db, file) {
         // A file of several crates (a cfg context names the files it does not change as the
         // original's): which crate is first decides the edition, so which it is is said.
         tracing::debug!(
@@ -48,7 +48,7 @@ pub(super) fn edition_of(db: &RootDatabase, file: FileId) -> EditionedFileId {
         );
     }
     match first {
-        Some(krate) => EditionedFileId::new(db, file, krate.edition(db)),
+        Some(krate) => EditionedFileId::new(db, file, krate.data(db).edition),
         None => EditionedFileId::current_edition(db, file),
     }
 }

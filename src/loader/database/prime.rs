@@ -672,11 +672,11 @@ pub(super) fn crate_functions<'db>(
             index.unfound = 1;
             return index;
         };
-        let mut files = ra_ap_hir_def::nameres::module_files_of(root, krate.base());
+        let mut files = crate::loader::database::ra_queries::module_files_of(root, krate.base());
         files.sort();
         files.dedup();
         for file in &files {
-            let of_file = crate_functions_in_file(db, ra_ap_ide_db::base_db::FileCrateKey::new(db, *file, krate.base()));
+            let of_file = crate_functions_in_file(db, crate::loader::database::ra_queries::FileCrateKey::new(db, *file, krate.base()));
             index.found.extend(of_file.found.iter().cloned());
             index.unfound += of_file.unfound;
         }
@@ -708,7 +708,7 @@ pub(super) fn crate_functions<'db>(
 #[salsa::tracked(persist, returns(ref))]
 #[instrument(level = "debug", skip(db, key))]
 #[hotpath::measure]
-fn crate_functions_in_file(db: &dyn SemanticDatabase, key: ra_ap_ide_db::base_db::FileCrateKey) -> CrateFunctions {
+fn crate_functions_in_file<'db>(db: &'db dyn SemanticDatabase, key: crate::loader::database::ra_queries::FileCrateKey<'db>) -> CrateFunctions {
     let root = db.root_database();
     let (file, krate) = (*key.file(db), *key.krate(db));
     attach_db(root, || {

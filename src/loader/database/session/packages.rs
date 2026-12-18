@@ -1,7 +1,8 @@
 //! Workspace package selection comes from the same Cargo load as the crate graph.
 
 use crate::SemanticPackageContext;
-use ra_ap_project_model::{ProjectWorkspace, ProjectWorkspaceKind, TargetKind};
+use ra_ap_project_model::{ProjectWorkspace, ProjectWorkspaceKind};
+use ra_ap_ide_db::base_db::TargetKind;
 use std::path::Path;
 
 /// Workspace members, which define the context identity.

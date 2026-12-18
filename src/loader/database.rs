@@ -21,6 +21,8 @@ mod crate_files;
 mod crate_narrative;
 mod def_map_cutoff;
 mod edition;
+mod ra_queries;
+mod declaration;
 mod eviction;
 mod external;
 mod file_functions;
@@ -148,7 +150,7 @@ pub struct SourceDatabase {
     external_packages: Vec<crate::SemanticPackageContext>,
     cargo_options: Option<crate::SemanticCargoOptions>,
     // Keep the expansion service alive for this entire analysis session.
-    proc_macro_server: Option<ra_ap_proc_macro_api::ProcMacroClient>,
+    proc_macro_server: Option<ra_ap_proc_macro_api::client::ProcMacroClient>,
     // Progress messages for long loads and projections.
     reporter: Reporter,
     // Where this session's database is saved for the next run, and whether it has been.

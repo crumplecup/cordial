@@ -1,7 +1,8 @@
 //! Effectful configuration inputs are captured once by the workspace driver.
 
 use crate::{CordialResult, SemanticCargoOptions, SemanticConfigurationInput};
-use ra_ap_project_model::{ProjectWorkspace, ProjectWorkspaceKind, TargetKind};
+use ra_ap_project_model::{ProjectWorkspace, ProjectWorkspaceKind};
+use ra_ap_ide_db::base_db::TargetKind;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;

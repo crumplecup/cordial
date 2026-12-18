@@ -299,7 +299,6 @@ impl SourceDatabase {
             self.project_observability_calls(outline, graph)?;
             drop(observability);
             crate::process_memory::log("observability calls done");
-            self.save_expansions();
         }
         Ok(())
     }

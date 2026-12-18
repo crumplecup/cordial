@@ -96,7 +96,7 @@ fn crate_files<'db>(db: &'db dyn SemanticDatabase, scope: ItemKey<'db>) -> Optio
         let included: std::collections::BTreeSet<FileId> =
             ra_ap_hir_def::include_macro_invoc(root, krate.base())
                 .iter()
-                .map(|(_, file)| file.file_id(root))
+                .flat_map(|(_, calls)| calls.iter().map(|(_, file)| file.file_id(root)))
                 .collect();
         Some(CrateFiles {
             modules: named(modules),
@@ -368,7 +368,7 @@ fn resolved<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Option<Sav
 /// A crate's name, for the log.
 fn crate_name_of(db: &RootDatabase, krate: ra_ap_ide_db::base_db::Crate) -> String {
     krate
-        .display_name(db)
+        .extra_data(db).display_name
         .as_ref()
         .map_or_else(|| "(unnamed)".to_owned(), ToString::to_string)
 }
@@ -449,8 +449,8 @@ fn find_definition<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Opt
             [true, false]
                 .into_iter()
                 .find_map(|real| file_at(root, &PathText { real, text: site.krate.clone() }))
-                .and_then(|root_file| ra_ap_ide_db::base_db::crate_rooted_at(root, root_file))
-                .filter(|krate| ra_ap_ide_db::base_db::root_has_crate(root, file, *krate))
+                .and_then(|root_file| crate::loader::database::ra_queries::crate_rooted_at(root, root_file))
+                .filter(|krate| crate::loader::database::ra_queries::root_has_crate(root, file, *krate))
                 .into_iter()
                 .collect()
         };
@@ -463,7 +463,7 @@ fn find_definition<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Opt
                     tracing::debug!(
                         target: "cordial::semantic::resolve",
                         krate = %crate_name_of(root, *krate),
-                        local = krate.origin(root).is_local(),
+                        local = krate.data(root).origin.is_local(),
                         description = %description_of_text(descriptor),
                         "a description is looked up in the index of what a crate generated"
                     );
@@ -490,7 +490,7 @@ fn generated_definition<'db>(db: &'db dyn SemanticDatabase, key: GeneratedKey<'d
     let description = key.description(db).descriptor(db).as_str();
     // What the file generated, which depends on the modules of that file and on no other file of the crate: an edit to another file does not
     // make this lookup run again, and a definition that is found there is the one the description names, a description being one definition's.
-    if let Some(found) = generated_in_file(db, ra_ap_ide_db::base_db::FileCrateKey::new(db, file, krate)).get(description) {
+    if let Some(found) = generated_in_file(db, crate::loader::database::ra_queries::FileCrateKey::new(db, file, krate)).get(description) {
         return Some(*found);
     }
     // What is not found there is looked for in what the whole crate generated, which is every definition it declares.
@@ -504,9 +504,9 @@ fn generated_definition<'db>(db: &'db dyn SemanticDatabase, key: GeneratedKey<'d
 #[salsa::tracked(returns(ref), persist)]
 #[instrument(level = "debug", skip(db, key))]
 #[hotpath::measure]
-pub(super) fn generated_in_file(
-    db: &dyn SemanticDatabase,
-    key: ra_ap_ide_db::base_db::FileCrateKey,
+pub(super) fn generated_in_file<'db>(
+    db: &'db dyn SemanticDatabase,
+    key: crate::loader::database::ra_queries::FileCrateKey<'db>,
 ) -> std::collections::HashMap<String, SavedDefinition> {
     let root = db.root_database();
     let (file, krate) = (*key.file(db), *key.krate(db));
@@ -796,7 +796,7 @@ pub(super) fn site_of(db: &RootDatabase, definition: ModuleDef) -> Option<DefSit
 /// The root file of the crate `definition` is in, when `file` is in several crates.
 #[instrument(level = "trace", skip(db, definition))]
 fn shared_file_crate(db: &RootDatabase, definition: ModuleDef, file: FileId) -> Option<String> {
-    if !ra_ap_ide_db::base_db::file_shares_root(db, file) {
+    if !crate::loader::database::ra_queries::file_shares_root(db, file) {
         return None;
     }
     let krate = definition.module(db)?.krate(db);
@@ -831,7 +831,7 @@ fn derived_site(db: &RootDatabase, function: ra_ap_hir::Function) -> Option<DefS
         .file_id
         .original_file_respecting_includes(db)
         .file_id(db);
-    if ra_ap_ide_db::base_db::root_has_crate(db, file, own) {
+    if crate::loader::database::ra_queries::root_has_crate(db, file, own) {
         return None;
     }
     let ra_ap_hir::AssocItemContainer::Impl(implementation) =
@@ -1104,8 +1104,8 @@ fn node_at(
 fn path_of(db: &RootDatabase, file: FileId) -> Option<PathText> {
     // Asked of the root for this file alone: what reads the path of a file does not depend on the files the root has.
     let root: SourceRootId = db.file_source_root(file).source_root_id(db);
-    let key = ra_ap_ide_db::base_db::RootFileKey::new(db, root.0, file);
-    PathText::of(ra_ap_ide_db::base_db::path_in_root(db, key).as_ref()?)
+    let key = crate::loader::database::ra_queries::RootFileKey::new(db, root.0, file);
+    PathText::of(crate::loader::database::ra_queries::path_in_root(db, key).as_ref()?)
 }
 
 /// The path the database holds `file` at, as the virtual file system names it.
@@ -1154,8 +1154,8 @@ fn file_in_roots(db: &RootDatabase, path: &PathText) -> Option<FileId> {
     let local = ra_ap_ide_db::base_db::LocalRoots::get(db).roots(db).clone();
     roots.sort_by_key(|id| (!local.contains(id), id.0));
     roots.into_iter().find_map(|id| {
-        let key = ra_ap_ide_db::base_db::RootPathKey::new(db, id.0, wanted.clone());
-        ra_ap_ide_db::base_db::file_in_root(db, key)
+        let key = crate::loader::database::ra_queries::RootPathKey::new(db, id.0, wanted.clone());
+        crate::loader::database::ra_queries::file_in_root(db, key)
     })
 }
 

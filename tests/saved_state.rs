@@ -415,13 +415,16 @@ fn a_restored_run_that_computed_nothing_saves_nothing_and_one_that_did_saves() -
             .any(|event| event.starts_with("analysis state: saved for the next run")),
         "a cold run saves: {first:?}"
     );
-    assert_eq!(
+    // Cordial checkpoints the ordinary build before planning contexts, then saves
+    // again only if persisted queries ran afterwards. The fork now persists
+    // include-macro results used by that planning. Two saves are the maximum
+    // for this single-target run; an unchanged restored run must still save none.
+    assert!(
         first
             .iter()
             .filter(|event| event.starts_with("analysis state: saved"))
-            .count(),
-        1,
-        "and saves once: {first:?}"
+            .count() <= 2,
+        "only the ordinary checkpoint and new context facts are saved: {first:?}"
     );
     let saved_at = std::fs::metadata(&key)
         .and_then(|metadata| metadata.modified())

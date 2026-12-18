@@ -30,9 +30,6 @@ const SALSA_MANIFEST: &str = "manifest";
 const FILES: &str = "files";
 const CRATES: &str = "crates";
 const PATHS: &str = "paths";
-const EXPANSIONS: &str = "expansions";
-/// The maps the flips of each context made, which a process that takes up the state makes the same flips from (see `ra_ap_hir_def::nameres::FlippedMap`).
-const FLIPPED_MAPS: &str = "flipped-maps";
 
 /// How much of the encoded state is held before it is written to the file.
 const WRITE_BUFFER_BYTES: usize = 1 << 20;
@@ -220,22 +217,6 @@ impl SavedState {
             rmp_serde::to_vec(&database.files().dump()).map_err(|error| self.encoding(&error))?;
         let crates = rmp_serde::to_vec(&database.crates_map().dump())
             .map_err(|error| self.encoding(&error))?;
-        // What the proc macro calls of this run expanded to, for the next run to take instead of asking the server again.
-        let expansions = rmp_serde::to_vec(&ra_ap_hir_expand::export_proc_macro_expansions(database))
-            .map_err(|error| self.encoding(&error))?;
-        // What the flips of each context made of the maps, for the next process to make them from.
-        let maps = ra_ap_hir_def::nameres::export_flipped_maps(&*database);
-        let flipped = rmp_serde::to_vec(&maps).map_err(|error| self.encoding(&error))?;
-        tracing::info!(
-            target: "cordial::cache",
-            contexts = maps.len() as u64,
-            maps = maps.values().map(Vec::len).sum::<usize>() as u64,
-            modules_that_differ = maps.values().flatten().map(|map| map.sizes().0).sum::<usize>() as u64,
-            modules = maps.values().flatten().map(|map| map.sizes().1).sum::<usize>() as u64,
-            bytes = flipped.len() as u64,
-            "the maps the flips of each context made, kept in the state"
-        );
-        super::cold_texts::attach_library_sources(database, vfs);
         let database: &mut dyn salsa::Database = database;
         crate::host::event("analysis state: encoding the memos".to_owned());
         crate::process_memory::log("save: encoding begun");
@@ -406,8 +387,6 @@ impl SavedState {
         std::fs::write(writing.join(FILES), &files)?;
         std::fs::write(writing.join(CRATES), &crates)?;
         std::fs::write(writing.join(PATHS), &paths)?;
-        std::fs::write(writing.join(EXPANSIONS), &expansions)?;
-        std::fs::write(writing.join(FLIPPED_MAPS), &flipped)?;
         std::fs::write(
             writing.join(KEY),
             self.engine
@@ -427,7 +406,7 @@ impl SavedState {
         }
         // And what the ingredients hold is what that save holds: the next one finds unchanged what nothing is done in after this, and does not encode it again.
         salsa::Database::mark_saved(database);
-        Ok(salsa_len + files.len() + crates.len() + paths.len() + expansions.len() + flipped.len())
+        Ok(salsa_len + files.len() + crates.len() + paths.len())
     }
 
     /// The saved database, or why there is none to use.
@@ -486,19 +465,21 @@ impl SavedState {
                 "saved by another build of cordial".to_owned()
             });
         }
-        let (files, crates, paths, expansions) = (
+        let (files, crates, paths) = (
             self.read_part(FILES)?,
             self.read_part(CRATES)?,
             self.read_part(PATHS)?,
-            self.read_part(EXPANSIONS)?,
         );
-        // A state of an earlier build has none; one that cannot be read is no reason not to use the state.
-        let flipped = self.read_part(FLIPPED_MAPS).ok();
         // Salsa asserts on state it does not expect; whatever happens in there, the run
         // goes on without it.
         catch_unwind(AssertUnwindSafe(|| {
             let mut database = RootDatabase::empty();
-            let segments = self.decode_salsa(&mut database)?;
+            // Restored types use the attached interner. Keep it separate from the
+            // database being filled, as RA's own persistence loader does.
+            let scratch = RootDatabase::empty();
+            let segments = ra_ap_hir_ty::attach_db(&scratch, || {
+                self.decode_salsa(&mut database)
+            })?;
             database.files().restore(
                 rmp_serde::from_slice(&files)
                     .map_err(|error| format!("files unreadable ({error})"))?,
@@ -509,18 +490,6 @@ impl SavedState {
             );
             let paths = rmp_serde::from_slice(&paths)
                 .map_err(|error| format!("paths unreadable ({error})"))?;
-            let expansions: ra_ap_hir_expand::SavedExpansions = rmp_serde::from_slice(&expansions)
-                .map_err(|error| format!("expansions unreadable ({error})"))?;
-            tracing::debug!(
-                target: "cordial::cache",
-                expansions = expansions.len(),
-                "the proc macro expansions of the last run are taken up"
-            );
-            ra_ap_hir_expand::import_proc_macro_expansions(&database, expansions);
-            if let Some(maps) = flipped.as_deref().and_then(|bytes| rmp_serde::from_slice(bytes).ok()) {
-                ra_ap_hir_def::nameres::import_flipped_maps(&database, maps);
-            }
-            ra_ap_hir_ty::query_ownership::register(&mut database);
             super::scan_queries::register_query_ownership(&mut database);
             salsa::activate_owner_roots(&mut database, &[]);
             Ok(Restored {
@@ -728,45 +697,6 @@ impl SavedState {
 const VERIFY_STACK_BYTES: usize = 64 * 1024 * 1024;
 
 impl super::SourceDatabase {
-    /// Save this session's database as the next run's starting point: once per session, at the
-    /// end of the first projection, with the contexts' crates and file copies, which the next
-    /// run takes up again. A session restored from a state that has computed no persisted query
-    /// since saves nothing: what it would write is what is there. Failing to save is said and
-    /// never fails the run.
-    #[instrument(level = "debug", skip(self))]
-    #[hotpath::measure(impl_type = "SourceDatabase")]
-    /// Keep, in the state this run saved, what its proc macro calls expanded to up to now: the save is made before the
-    /// flips, and the flips expand calls that the ordinary build does not. The part is replaced whole, by a rename.
-    #[instrument(level = "debug", skip(self))]
-    pub(super) fn save_expansions(&self) {
-        let Some(saved) = self.saved.as_ref() else {
-            return;
-        };
-        if !self.saved_once || crate::result_store::active() || !saved.dir.is_dir() {
-            return;
-        }
-        let kept = ra_ap_hir_expand::export_proc_macro_expansions(&self.db);
-        let count = kept.len();
-        let writing = saved.dir.join(format!("{EXPANSIONS}.writing-{}", std::process::id()));
-        match saved
-            .write_encoded(&writing, &kept)
-            .and_then(|bytes| {
-                std::fs::rename(&writing, saved.dir.join(EXPANSIONS))?;
-                Ok(bytes)
-            }) {
-            Ok(bytes) => tracing::info!(
-                target: "cordial::cache",
-                expansions = count as u64,
-                bytes = bytes as u64,
-                "the proc macro expansions of this run are kept in the saved state"
-            ),
-            Err(error) => {
-                let _ = std::fs::remove_file(&writing);
-                tracing::warn!(target: "cordial::cache", %error, "the proc macro expansions could not be kept");
-            }
-        }
-    }
-
     /// Save the state again when the flips are done, if they computed anything that is saved: the first save is made before them, so that a run that fails in the contexts
     /// leaves what it had, and holds the ordinary build and nothing a flip made. What only a flip declares (the expansions of a macro call that only it makes, and what is made
     /// of them) is kept at the flip out, and with the ordinary cfg back and the maps settled it is in this save, so that the next run's flip in verifies it and does not make it.
@@ -786,13 +716,10 @@ impl super::SourceDatabase {
             return;
         }
         let _save = crate::Segment::begin("save_after_flips");
-        // What each crate of the workspace's map was made from is the settled ordinary map's now.
-        ra_ap_hir_def::nameres::prime_crate_records(&self.db, &ra_ap_ide_db::base_db::all_crates(&self.db));
         self.saved_once = false;
         self.saving_after_the_flips = true;
         self.save_state();
         self.saving_after_the_flips = false;
-        self.save_expansions();
     }
 
     pub(super) fn save_state(&mut self) {
@@ -907,7 +834,7 @@ impl super::SourceDatabase {
                 key = krate.as_id().as_bits(),
                 hex = format_args!("{:#x}", krate.as_id().as_bits()),
                 name = %crate_name(&self.db, *krate),
-                root = %self.vfs.file_path(krate.root_file(&self.db)),
+                root = %self.vfs.file_path(krate.data(&self.db).root_file_id),
                 "an input"
             );
         }

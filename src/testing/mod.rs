@@ -12,7 +12,7 @@ mod wrapper_oracle;
 #[cfg(feature = "rustdoc")]
 mod load_view;
 
-pub use run_key::{module_data_decoded, run_cache_digest, run_cache_digest_of_crate};
+pub use run_key::{run_cache_digest, run_cache_digest_of_crate};
 pub use state::state_with_base;
 
 pub use crate::loader::{WrittenFunction, functions_of_file_for_tests};

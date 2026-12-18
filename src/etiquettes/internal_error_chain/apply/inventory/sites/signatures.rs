@@ -247,7 +247,7 @@ pub(super) fn is_type_path(node: &SyntaxNode) -> bool {
         return false;
     }
     if let Some(anchor) = ast::TypeAnchor::cast(parent) {
-        return anchor.ty().is_some_and(|ty| ty.syntax() == node);
+        return anchor.self_ty().is_some_and(|ty| ty.syntax() == node);
     }
     true
 }

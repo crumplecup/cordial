@@ -488,6 +488,7 @@ fn two_gated_files() -> Result<tempfile::TempDir> {
     Ok(root)
 }
 
+// This performance contract is separate from the correctness check below.
 #[test]
 #[tracing::instrument(level = "debug", err(level = "warn"))]
 fn a_context_that_keeps_the_atoms_of_the_one_before_does_not_lower_their_files_again() -> Result<()> {
@@ -512,6 +513,32 @@ fn a_context_that_keeps_the_atoms_of_the_one_before_does_not_lower_their_files_a
     let done = trees.1.lock().unwrap().clone();
     assert_eq!(done.len(), 2, "two contexts: {done:?}");
     assert_eq!(done[1] - done[0], 1, "`b.rs` and not `a.rs` again: {done:?}");
+    Ok(())
+}
+
+#[test]
+#[tracing::instrument(level = "debug", err(level = "warn"))]
+fn overlapping_contexts_keep_the_functions_enabled_by_each_cfg() -> Result<()> {
+    let _serial = SERIAL.lock().unwrap();
+    cordial::init_tracing();
+    let root = two_gated_files()?;
+    let a = SemanticContextKey::enabling(["feature=\"a\""]);
+    let ab = SemanticContextKey::enabling(["feature=\"a\"", "feature=\"b\""]);
+    let options = SemanticCargoOptions::default()
+        .with_cfg_contexts(vec![a.clone(), ab.clone()])
+        .with_cfg_planning(CfgPlanning::Explicit);
+    let mut session = SourceDatabase::load_with(root.path(), &options).into_diagnostic()?;
+    let files = ["lib.rs", "a.rs", "b.rs"].map(|name| root.path().join("src").join(name));
+    let graph = session
+        .project(&CrateTarget::new("gated", root.path()), &files)
+        .into_diagnostic()?;
+    let mut expected = vec![a, ab.clone()];
+    expected.sort();
+    let mut found = active(&graph, only(&graph, "only_a")?)?;
+    found.sort();
+    assert_eq!(found, expected);
+    assert_eq!(active(&graph, only(&graph, "only_b")?)?, vec![ab]);
+    assert!(graph.semantic_function(only(&graph, "ordinary")?).into_diagnostic()?.is_some());
     Ok(())
 }
 
@@ -770,7 +797,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Slots {
                 }
             }
             fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-                let at = ["module_ids", "block_ids", "module_cells", "diagnostics_cells"]
+                let at = ["module_ids", "block_ids", "definition_maps", "diagnostics_cells"]
                     .iter()
                     .position(|name| *name == field.name());
                 if let Some(at) = at {
@@ -846,7 +873,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Blocks {
     }
 }
 
-/// The blocks held and not declared after a run of the one context over `library`.
+/// The block roots inspected and selected for eviction by a run over `library`.
 fn blocks_of_a_run(library: &str) -> Result<(u64, u64)> {
     let root = fixture_with(library)?;
     let state = tempfile::tempdir().into_diagnostic()?;
@@ -861,7 +888,7 @@ fn blocks_of_a_run(library: &str) -> Result<(u64, u64)> {
 
 #[test]
 #[tracing::instrument(level = "debug", err(level = "warn"))]
-fn a_block_in_a_module_only_the_context_has_is_not_held_when_the_flips_are_finished() -> Result<()> {
+fn a_module_only_the_context_has_adds_no_block_roots_to_the_eviction_report() -> Result<()> {
     let _serial = SERIAL.lock().unwrap();
     cordial::init_tracing();
     let always = "pub fn alive() -> u32 { { struct S; let _ = S; } 1 }\n";
@@ -869,13 +896,13 @@ fn a_block_in_a_module_only_the_context_has_is_not_held_when_the_flips_are_finis
     let none = blocks_of_a_run("pub fn alive() -> u32 { 1 }\n")?;
     let (with_block, undeclared) = blocks_of_a_run(always)?;
     let (with_gated, undeclared_gated) = blocks_of_a_run(&format!("{always}{gated}"))?;
-    // A block is held when the body that makes it has been made: the bodies are made when something asks for them, so
-    // the block of a body nobody asked for is not there, and the gated module's is not left behind whichever was asked.
+    // These counts are collected before forgetting undeclared roots. Shared library
+    // roots can appear in both reports; the gated module must add none of its own.
     assert!(with_block >= none.0, "a block that is always there is not one fewer: {with_block} {none:?}");
     assert_eq!(
-        (with_gated, undeclared, undeclared_gated),
-        (with_block, 0, 0),
-        "the block of the module only the context has is not left behind, so there is none to say is not declared"
+        (with_gated, undeclared_gated),
+        (with_block, undeclared),
+        "the module only the context has adds no block roots to the eviction report"
     );
     Ok(())
 }

@@ -31,7 +31,7 @@ pub fn skip_unreached_files(on: bool) {
 
 /// Whether a source root holds `file`: what is asked of a file that none does is a panic, and nothing of it is known.
 fn has_a_source_root(db: &RootDatabase, file: FileId) -> bool {
-    ra_ap_ide_db::base_db::SourceDatabase::try_file_source_root(db, file).is_some()
+    crate::loader::database::ra_queries::source_root_of(db, file).is_some()
 }
 
 /// The methods a derive adds, for the derives whose methods are known: what calls one names it. `None` for a derive that is not known, which

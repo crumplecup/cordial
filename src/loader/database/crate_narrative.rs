@@ -44,7 +44,7 @@ impl SourceDatabase {
         }
         attach_db(&self.db, || {
             for krate in all_crates(&self.db).iter() {
-                if !matches!(krate.origin(&self.db), CrateOrigin::Local { .. }) {
+                if !matches!(krate.data(&self.db).origin, CrateOrigin::Local { .. }) {
                     continue;
                 }
                 let name = ra_ap_hir::Crate::from(*krate)
@@ -53,7 +53,7 @@ impl SourceDatabase {
                 let map = ra_ap_hir_def::nameres::crate_def_map(&self.db, *krate);
                 let mut modules = 0u64;
                 let mut calls: Vec<u64> = Vec::new();
-                for (_, module) in map.modules(&self.db) {
+                for (_, module) in map.modules() {
                     modules += 1;
                     calls.extend(module.scope.attr_macro_invocs().map(|(_, call)| call.as_id().as_bits()));
                 }

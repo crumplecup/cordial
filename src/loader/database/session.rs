@@ -80,7 +80,9 @@ impl SourceDatabase {
             .file_id(&vfs_path)
             .ok_or_else(|| CordialError::not_found(path))?;
         // At the durability of the file's root, as every write of a text is: what was made from it assumed no less.
-        let durability = ra_ap_ide_db::base_db::file_text_durability_of(&self.db, file);
+        let durability = super::ra_queries::source_root_of(&self.db, file)
+            .filter(|root| self.db.source_root(*root).source_root(&self.db).is_library)
+            .map_or(salsa::Durability::LOW, |_| salsa::Durability::HIGH);
         self.db.set_file_text_with_durability(file, text, durability);
         Ok(self.db.file_text(file).text(&self.db).to_string())
     }

@@ -24,7 +24,7 @@ pub(super) fn collect(
     let mut pending: Vec<_> = Crate::all(db)
         .into_iter()
         .filter(|krate| {
-            krate.base().is_proc_macro(db)
+            krate.base().data(db).target_kind.is_proc_macro()
                 || vfs
                     .file_path(krate.root_file(db))
                     .as_path()
@@ -77,7 +77,7 @@ pub(super) fn collect(
             });
             let includes = ra_ap_hir_def::include_macro_invoc(db, krate.base())
                 .iter()
-                .map(|(_, file)| file.file_id(db));
+                .flat_map(|(_, calls)| calls.iter().map(|(_, file)| file.file_id(db)));
             modules.chain(includes).collect()
         });
         for file in files {

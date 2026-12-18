@@ -56,18 +56,19 @@ derive-getters = "0.5.0"
 derive_builder = "0.20"
 derive_setters = "0.1"
 
-# Shared source database. Keep the rust-analyzer release cohort in lockstep.
-ra_ap_hir = "0.0.358"
-ra_ap_hir_expand = "0.0.358"
-ra_ap_hir_def = "0.0.358"
-ra_ap_hir_ty = "0.0.358"
-ra_ap_ide_db = "0.0.358"
-ra_ap_load-cargo = "0.0.358"
-ra_ap_proc_macro_api = "0.0.358"
-ra_ap_project_model = "0.0.358"
-ra_ap_syntax = "0.0.358"
-ra_ap_vfs = "0.0.358"
-ra_ap_cfg = "0.0.358"
+# Shared source database. Keep every rust-analyzer crate on the same fork branch.
+# Cargo.lock pins the branch to one revision, including its workspace dependencies.
+ra_ap_hir = { package = "hir", git = "https://github.com/crumplecup/rust-analyzer", branch = "persistence" }
+ra_ap_hir_expand = { package = "hir-expand", git = "https://github.com/crumplecup/rust-analyzer", branch = "persistence" }
+ra_ap_hir_def = { package = "hir-def", git = "https://github.com/crumplecup/rust-analyzer", branch = "persistence" }
+ra_ap_hir_ty = { package = "hir-ty", git = "https://github.com/crumplecup/rust-analyzer", branch = "persistence" }
+ra_ap_ide_db = { package = "ide-db", git = "https://github.com/crumplecup/rust-analyzer", branch = "persistence" }
+ra_ap_load-cargo = { package = "load-cargo", git = "https://github.com/crumplecup/rust-analyzer", branch = "persistence" }
+ra_ap_proc_macro_api = { package = "proc-macro-api", git = "https://github.com/crumplecup/rust-analyzer", branch = "persistence" }
+ra_ap_project_model = { package = "project-model", git = "https://github.com/crumplecup/rust-analyzer", branch = "persistence" }
+ra_ap_syntax = { package = "syntax", git = "https://github.com/crumplecup/rust-analyzer", branch = "persistence" }
+ra_ap_vfs = { package = "vfs", git = "https://github.com/crumplecup/rust-analyzer", branch = "persistence" }
+ra_ap_cfg = { package = "cfg", git = "https://github.com/crumplecup/rust-analyzer", branch = "persistence" }
 rmp-serde = "1"
 salsa = { version = "0.28.5", default-features = false, features = ["macros", "inventory", "persistence", "statistics"] }
 anyhow = "1"
@@ -616,9 +617,9 @@ name = "syn_doc_link"
 required-features = ["rustdoc"]
 
 [dev-dependencies]
-ra_ap_span = "0.0.358"
+ra_ap_span = { package = "span", git = "https://github.com/crumplecup/rust-analyzer", branch = "persistence" }
 # Use the same IR traits as the patched RA queries in focused ownership fixtures.
-rustc_type_ir = { package = "ra-ap-rustc_type_ir", version = "=0.166.0" }
+rustc_type_ir = { package = "ra-ap-rustc_type_ir", version = "=0.167.1" }
 rustdoc-types = "0.61"
 miette = { version = "7", features = ["fancy"] }
 
@@ -677,26 +678,8 @@ unexpected_cfgs = { level = "warn", check-cfg = [
 # clippy fix has landed, then remove this override.
 redundant_field_names = "allow"
 
-# rust-analyzer with its database inputs made persistable (see docs/planning/ra-persistence.md):
-# nine `#[salsa::input]` structs marked `persist`, serde on the data they hold, an empty
-# `RootDatabase` constructor, and compare-before-set in the file setters.
+# All RA crates use this Salsa fork, including transitive registry dependencies.
 [patch.crates-io]
-ra_ap_base_db = { path = "vendor/ra_ap_base_db" }
-ra_ap_hir_def = { path = "vendor/ra_ap_hir_def" }
-ra_ap_hir_expand = { path = "vendor/ra_ap_hir_expand" }
-ra_ap_hir_ty = { path = "vendor/ra_ap_hir_ty" }
-ra_ap_hir = { path = "vendor/ra_ap_hir" }
-ra_ap_tt = { path = "vendor/ra_ap_tt" }
-ra_ap_mbe = { path = "vendor/ra_ap_mbe" }
-ra_ap_cfg = { path = "vendor/ra_ap_cfg" }
-ra_ap_vfs = { path = "vendor/ra_ap_vfs" }
-ra_ap_paths = { path = "vendor/ra_ap_paths" }
-ra_ap_intern = { path = "vendor/ra_ap_intern" }
-ra_ap_span = { path = "vendor/ra_ap_span" }
-ra_ap_edition = { path = "vendor/ra_ap_edition" }
-ra_ap_ide_db = { path = "vendor/ra_ap_ide_db" }
-ra_ap_load-cargo = { path = "vendor/ra_ap_load-cargo" }
-salsa = { git = "https://github.com/crumplecup/salsa", branch = "persistence" }
-
-[workspace]
-members = ["vendor/ra_ap_hir_def"]
+salsa = { git = "https://github.com/crumplecup/salsa", branch = "detached-handle" }
+# Cargo only applies patches from this root manifest. RA's arena adds serde support.
+la-arena = { git = "https://github.com/crumplecup/rust-analyzer", branch = "persistence" }

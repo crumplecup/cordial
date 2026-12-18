@@ -77,7 +77,7 @@ fn crate_of(module: &str) -> (RootDatabase, Crate) {
         Env::default(),
         CrateOrigin::Local { repo: None, name: None },
         Vec::new(),
-        false,
+        ra_ap_ide_db::base_db::TargetKind::Lib { is_proc_macro: false },
         triomphe::Arc::new(AbsPathBuf::assert("/".into())),
         triomphe::Arc::new(CrateWorkspaceData { target: Err("fixture has no target".into()), toolchain: None }),
     );
@@ -90,12 +90,12 @@ fn crate_of(module: &str) -> (RootDatabase, Crate) {
 
 /// How many items the map says the module `m` declares.
 fn declared_in_m(db: &RootDatabase, krate: Crate) -> usize {
-    crate_def_map(db, krate).modules(db).map(|(_, module)| module.scope.declarations().count()).last().expect("the module")
+    crate_def_map(db, krate).modules().map(|(_, module)| module.scope.declarations().count()).last().expect("the module")
 }
 
 /// Where the item tree of `m.rs` is, made if it is not.
 fn tree_of_m(db: &RootDatabase, krate: Crate) -> usize {
-    let file = crate_def_map(db, krate).modules(db).filter_map(|(_, module)| module.origin.file_id()).last().expect("the file of the module");
+    let file = crate_def_map(db, krate).modules().filter_map(|(_, module)| module.origin.file_id()).last().expect("the file of the module");
     std::ptr::from_ref(file_item_tree(db, file.into(), krate)) as usize
 }
 
@@ -112,7 +112,7 @@ fn enabling(atoms: &[&str]) -> CfgOptions {
 fn a_module_whose_tree_is_made_again_where_the_one_the_map_read_was_is_made_again_too() {
     let (mut db, krate) = crate_of("pub fn f() {}\n#[cfg(kani)]\npub fn harness() {}\n#[cfg(other)]\npub fn another() {}\n");
     assert_eq!(declared_in_m(&db, krate), 1);
-    let file = crate_def_map(&db, krate).modules(&db).filter_map(|(_, module)| module.origin.file_id()).last().expect("the file of the module");
+    let file = crate_def_map(&db, krate).modules().filter_map(|(_, module)| module.origin.file_id()).last().expect("the file of the module");
     krate.set_cfg_options(&mut db).to(enabling(&["kani"]));
     assert_eq!(declared_in_m(&db, krate), 2, "not vacuous: the map reads what the atom adds");
     let read_by_the_map = tree_of_m(&db, krate);

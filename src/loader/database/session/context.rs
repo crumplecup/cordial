@@ -9,8 +9,9 @@ use crate::{
 use ra_ap_hir::{Crate, attach_db};
 use ra_ap_hir_expand::proc_macro::ProcMacros;
 use ra_ap_ide_db::{RootDatabase, base_db::SourceDatabase as RaSourceDatabase};
-use ra_ap_proc_macro_api::ProcMacroClient;
-use ra_ap_project_model::{ProjectWorkspace, ProjectWorkspaceKind, TargetKind};
+use ra_ap_proc_macro_api::client::ProcMacroClient;
+use ra_ap_project_model::{ProjectWorkspace, ProjectWorkspaceKind};
+use ra_ap_ide_db::base_db::TargetKind;
 use ra_ap_vfs::Vfs;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -90,7 +91,7 @@ impl WorkspaceInputs {
                 continue;
             };
             let root = AsRef::<std::path::Path>::as_ref(root).to_path_buf();
-            let proc_macro = krate.base().is_proc_macro(db);
+            let proc_macro = krate.base().data(db).target_kind.is_proc_macro();
             if proc_macro
                 && ProcMacros::get_for_crate(db, krate.base())
                     .is_none_or(|macros| macros.get_error().is_some())
