@@ -114,7 +114,7 @@ impl DatabaseSource<'_> {
                     let source = DatabaseSource::new(
                         self.database(),
                         self.path(),
-                        &text,
+                        triomphe::Arc::<str>::from(text.as_str()),
                         parsed.tree(),
                         &lines,
                     );
