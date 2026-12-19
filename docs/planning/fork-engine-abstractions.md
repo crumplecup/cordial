@@ -557,14 +557,68 @@ Validation:
 - `cargo check --locked --all-targets`, formatting checks on the new module and
   resolution/callee tests, and `git diff --check` passed.
 
+## Implementation checkpoint: branded context reads
+
+`SourceDatabase::read_context` now lends a `ContextRead` for the immutable
+database state currently in force. It establishes both RA's thread attachment
+and Salsa's native session. `ContextFunction` retains that session and exposes
+source locations, projection identities, and owned semantic evidence, without
+exposing the native HIR handle. The higher-ranked callback keeps the session's
+brand out of its result, and the database borrow prevents edits or cfg flips
+until the read ends.
+
+File keys are constructed through the native session. A present-item capability
+retains its checked declaration and branded item key, and reads evidence through
+the retained session rather than accepting a separate database argument.
+Descriptor resolution and declaration membership remain entry checks: neither
+an allocated native slot nor a function written behind a disabled cfg proves
+current membership. These checks still protect restored and context-specific
+identities.
+
+Context harvesting and the differential reuse audit use this API. Leaf
+harvesting keeps its discovered functions inside the read, finishes priming
+workers there, and returns an owned `Vec<LeafFunction>`. The caller merges it
+only after success. The old copied-file lookup and its redundant optional branch
+are removed; cfg contexts read the original files in place. Function evidence
+is translated to source coordinates at the capability boundary, preserving the
+special handling of attribute-generated bodies.
+
+Native cancellation becomes a `CordialError` whose source remains the original
+`salsa::Cancelled`. Other panics propagate. Cancellation does not roll back
+captured mutations, so the callback documents that limitation; main IR harvesting
+still follows the existing error/restore path rather than claiming transactional
+publication. Query bodies and priming workers retain their native cancellation
+unwind behavior. Coverage folding and portable result storage keep their existing
+boundary, independent of scalar persisted queries.
+
+This does not replace the flip session with full typestate or move restoration
+into `Drop`. Planning, variant capture, eviction, and restoration retain their
+explicit order after reads finish. Broader phase types and scoped native worker
+movements remain possible follow-ups. No performance gain is claimed.
+
+Validation:
+
+- The context-read integration tests passed: owned evidence survives an edit,
+  the next read uses current facts and coverage, cancellation retains its source,
+  and ordinary panics propagate. Three rustdoc examples passed, including
+  compile failures for an escaping function and an edit during a read.
+- Focused cfg-flip and saved-state restoration tests passed. The leaf,
+  instrumented-call, and macro-call suites passed (10 tests).
+- All five semantic-coverage tests passed together on repeat. The saved cfg
+  coverage test initially failed without a diagnostic in a grouped run, then
+  passed alone and in the repeated suite; the intermittent failure is unresolved.
+- `cargo check --locked --all-targets` and the minimal library configuration
+  passed. The latter exposed existing gated import and observability errors,
+  reproduced at the previous commit and corrected here. Cargo hack remains for
+  the end of the plan.
+- Formatting checks on the new module and integration test, plus
+  `git diff --check`, passed.
+
 ### Following slices
 
-1. Introduce a branded context-read API around current harvesting, returning
-   owned batches before transitions. Resolve lifecycle details before removing
-   existing checks.
-2. Pilot query-read evidence in a measured hot loop, and richer borrowed type
+1. Pilot query-read evidence in a measured hot loop, and richer borrowed type
    reasoning for one consumer that currently loses useful facts.
-3. Add a measured quiescent collection policy only after database residency and
+2. Add a measured quiescent collection policy only after database residency and
    `Sole` availability are understood.
 
 Stable fingerprinting and cutoff registration also deserve typed boundaries.

@@ -2,17 +2,13 @@
 //!
 //! A test binary consumes the library and nothing consumes it. Its `#[test]`
 //! functions are active only under the `test` cfg, so the pass reads each leaf
-//! function's calls from the context's copied crates. The ordinary build's
-//! inputs stay unchanged. Nothing here adds a node to the library's graph.
+//! function's calls while the context's cfg is applied. The read returns owned
+//! leaf evidence before another context can be applied. Nothing here adds a
+//! node to the library's graph.
 
 use super::plan::{Covered, asked};
-use crate::loader::database::{
-    SourceDatabase,
-    file_functions::functions_of_file,
-    queries::{FileKey, SemanticDatabase, evidence_of_written},
-};
+use crate::loader::database::SourceDatabase;
 use crate::{CordialResult, CrateIr, FunctionLocation, LeafFunction, SemanticContextKey};
-use ra_ap_hir::attach_db;
 use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
 
@@ -129,18 +125,17 @@ impl SourceDatabase {
             drop(enter);
             let stage = std::time::Instant::now();
             let read = crate::Segment::begin("read");
-            let mut found = Vec::new();
-            outcome = self.read_leaves(files, &added, &mut found);
+            let found = self.read_leaves(files);
             drop(read);
             tracing::info!(
                 target: "cordial::semantic::leaves",
                 %context,
-                found = found.len(),
+                found = found.as_ref().map_or(0, Vec::len),
                 entered_ms = entered.as_millis() as u64,
                 read_ms = stage.elapsed().as_millis() as u64,
                 "leaf context read"
             );
-            merge(leaves, found);
+            outcome = found.map(|found| merge(leaves, found));
             if outcome.is_err() {
                 self.end_context("failed leaf context", &context, cfgs, run.as_mut());
                 break;
@@ -185,15 +180,10 @@ impl SourceDatabase {
         outcome
     }
 
-    #[instrument(level = "debug", skip(self, files, leaves), err(level = "warn"))]
+    #[instrument(level = "debug", skip(self, files), err(level = "warn"))]
     #[hotpath::measure]
-    fn read_leaves(
-        &self,
-        files: &[PathBuf],
-        context: &crate::ContextCrates,
-        leaves: &mut Vec<LeafFunction>,
-    ) -> CordialResult<()> {
-        attach_db(&self.db, || {
+    fn read_leaves(&self, files: &[PathBuf]) -> CordialResult<Vec<LeafFunction>> {
+        self.read_context(|read| {
             let roots = self
                 .projection_context()?
                 .packages()
@@ -204,24 +194,18 @@ impl SourceDatabase {
             // The functions each leaf file has in this context, from the saved query: a file nothing changed is not walked. Then their evidence is asked for together,
             // and read.
             let finding = std::time::Instant::now();
-            let semantic: &dyn SemanticDatabase = &self.db;
             let mut written = Vec::new();
             for path in files {
-                let Some(file) = context.file_for(self.file_id(path)?) else {
-                    continue;
-                };
-                written.extend(functions_of_file(semantic, FileKey::new(semantic, file, path.clone())).iter().map(|function| (path, *function)));
+                written.extend(read.functions(path)?.map(|function| (path, function)));
             }
             let finding = finding.elapsed();
             let priming = std::time::Instant::now();
-            let definitions: Vec<_> = written.iter().map(|(_, function)| (*function.id(), *function.function())).collect();
-            self.prime("leaf files", &definitions, |db, (id, function)| {
-                let _ = evidence_of_written(db, *id, *function);
-            });
+            read.prime("leaf files", written.iter().map(|(_, function)| *function));
             let priming = priming.elapsed();
             let reading = std::time::Instant::now();
+            let mut leaves = Vec::new();
             for (path, function) in written {
-                let Some(facts) = evidence_of_written(&self.db, *function.id(), *function.function())? else {
+                let Some(facts) = function.evidence()? else {
                     continue;
                 };
                 let callees = facts.calls().iter().filter_map(|call| call.callee().cloned()).collect();
@@ -233,7 +217,7 @@ impl SourceDatabase {
                         _ => None,
                     })
                     .collect();
-                leaves.push(LeafFunction::new(FunctionLocation::new(path.clone(), *function.start()), callees, called));
+                leaves.push(LeafFunction::new(FunctionLocation::new(path.clone(), u32::from(function.range().start())), callees, called));
             }
             let micros = |time: std::time::Duration| u64::try_from(time.as_micros()).unwrap_or(u64::MAX);
             tracing::info!(
@@ -243,7 +227,7 @@ impl SourceDatabase {
                 facts_micros = micros(reading.elapsed()),
                 "what reading the functions of a leaf context took: finding the definitions, asking for their evidence together, and reading it"
             );
-            Ok(())
+            Ok(leaves)
         })
     }
 }

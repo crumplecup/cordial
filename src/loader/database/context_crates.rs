@@ -43,11 +43,6 @@ impl ContextCrates {
         self.crates.clone()
     }
 
-    /// The file this context reads for `original`: the original itself, for the crates are flipped in place.
-    pub(super) fn file_for(&self, original: FileId) -> Option<FileId> {
-        Some(original)
-    }
-
     /// The original of each copy: there are none.
     pub(super) fn originals(&self) -> HashMap<FileId, FileId> {
         HashMap::new()

@@ -7,7 +7,7 @@ mod database;
 mod native_syntax;
 pub use database::{
     CHUNKS, CfgPlanning, ChunkDir, ChunkEntry, ChunkError, ChunkReadError, Chunked, ChunkedReader,
-    ContextCrates, Reporter, SavedState, SemanticCargoOptions, SourceDatabase, SyncOutcome,
+    ContextCrates, ContextFunction, ContextRead, Reporter, SavedState, SemanticCargoOptions, SourceDatabase, SyncOutcome,
     WrittenFunction, certify_flips, functions_of_file_for_tests, reuse_file_readings, skip_unreached_files, chunked_reader, write_chunked, Prefetch, PrefetchReport, take_file_wait_micros,
 };
 #[cfg(any(

@@ -13,6 +13,7 @@ use crate::{CordialResult, SemanticGapReason};
 use super::{identity, recording, types};
 
 mod coverage;
+pub(super) mod read;
 use coverage::gap;
 mod origin;
 use origin::BodyOrigin;
@@ -514,25 +515,25 @@ pub(super) enum Absent {
 ///
 /// Asking for the saved evidence of a function that is not there verifies what was saved of it, which runs queries on ids
 /// that name something only another cfg state has, in rust-analyzer's code, which assumes every id it is given is in the
-/// state it is asked in. A `Present` is made only by looking first (`of_key`, `of_function`), and `persisted_evidence` is
+/// state it is asked in. Presence is checked before a branded read capability is made, and `persisted_evidence` is
 /// private to this module, so the unchecked question cannot be asked.
 #[derive(Clone, Copy)]
-pub(super) struct Present<'db> {
+struct Presence<'db> {
     key: super::item_key::ItemKey<'db>,
     function: Function,
 }
 
-impl<'db> Present<'db> {
+impl<'db> Presence<'db> {
     /// The function `key` describes, when the state in force declares it.
     #[instrument(level = "trace", skip(db, key))]
-    pub(super) fn of_key(db: &'db dyn SemanticDatabase, key: super::item_key::ItemKey<'db>) -> Result<Self, Absent> {
+    fn of_key(db: &'db dyn SemanticDatabase, key: super::item_key::ItemKey<'db>) -> Result<Self, Absent> {
         let function = super::item_key::function_of(db, key).ok_or(Absent::Unfound)?;
         Self::declared(db, key, function)
     }
 
     /// `function`, which was just found written in its file and is `key`'s, when its key finds it again and the state in force declares it.
     #[instrument(level = "trace", skip(db, key, function))]
-    pub(super) fn of_written(db: &'db dyn SemanticDatabase, key: super::item_key::ItemKey<'db>, function: Function) -> Result<Self, Absent> {
+    fn of_written(db: &'db dyn SemanticDatabase, key: super::item_key::ItemKey<'db>, function: Function) -> Result<Self, Absent> {
         if !super::item_key::finds(db, key, ra_ap_hir::ModuleDef::Function(function)) {
             return Err(Absent::Unfound);
         }
@@ -541,7 +542,7 @@ impl<'db> Present<'db> {
 
     /// `function`, when its description finds it again and the state in force declares it.
     #[instrument(level = "trace", skip(db, function))]
-    pub(super) fn of_function(db: &'db dyn SemanticDatabase, function: Function) -> Result<Self, Absent> {
+    fn of_function(db: &'db dyn SemanticDatabase, function: Function) -> Result<Self, Absent> {
         let root = db.root_database();
         let definition = ra_ap_hir::ModuleDef::Function(function);
         let key = super::item_key::key_of(root, definition);
@@ -567,32 +568,6 @@ impl<'db> Present<'db> {
         }
         Ok(Self { key, function })
     }
-
-    /// The function.
-    pub(super) fn function(self) -> Function {
-        self.function
-    }
-
-    /// Its saved evidence: from the persisted query, so that a restored database can answer without computing it.
-    pub(super) fn evidence(self, db: &'db dyn SemanticDatabase) -> CordialResult<Option<SemanticFunction>> {
-        let facts = persisted_evidence(db, self.key);
-        let Some(facts) = facts else { return Ok(None) };
-        let coverage = coverage::persisted(db, self.key)?;
-        // Gather and write the auxiliary lane outside the scalar query. Reading
-        // accumulators must not make persisted_evidence itself untracked.
-        if let Some(store) = crate::result_store::current() {
-            let description = super::item_key::key_text(db.root_database(), self.key);
-            match super::item_key::evidence_to_stored(db.root_database(), &Some(facts.clone()), coverage.gaps()) {
-                Some(bytes) => {
-                    if store.get(crate::result_store::EVIDENCE, &description).as_deref() != Some(bytes.as_slice()) {
-                        store.put(crate::result_store::EVIDENCE, &description, &bytes);
-                    }
-                }
-                None => tracing::warn!(target: "cordial::results", %description, "the evidence could not be kept in the store"),
-            }
-        }
-        Ok(Some(facts.clone().with_coverage(Some(coverage))))
-    }
 }
 
 #[instrument(level = "trace", skip(db, function), err(level = "warn"))]
@@ -607,7 +582,7 @@ pub(super) fn local_evidence(db: &dyn SemanticDatabase, function: Function) -> C
 /// Presence is checked before asking a persisted query to verify its memo.
 #[instrument(level = "trace", skip(db, function))]
 pub(super) fn scalar_evidence_of(db: &dyn SemanticDatabase, function: Function) -> Option<SemanticFunction> {
-    match Present::of_function(db, function) {
+    match Presence::of_function(db, function) {
         Ok(present) => persisted_evidence(db, present.key).clone(),
         Err(Absent::Unfound) => function_evidence(db, FunctionKey::new(db, function)).clone(),
         Err(Absent::Undeclared) => None,
@@ -618,8 +593,8 @@ pub(super) fn scalar_evidence_of(db: &dyn SemanticDatabase, function: Function) 
 /// not asked again, which for a file nothing changed parses it.
 #[instrument(level = "trace", skip(db, function))]
 pub(super) fn evidence_of_written(db: &dyn SemanticDatabase, id: crate::SemanticItemId, function: Function) -> CordialResult<Option<SemanticFunction>> {
-    match Present::of_written(db, super::item_key::key_for(id), function) {
-        Ok(present) => present.evidence(db),
+    match Presence::of_written(db, super::item_key::key_for(id), function) {
+        Ok(present) => finish_evidence(db, present.key, persisted_evidence(db, present.key).as_ref()),
         Err(Absent::Unfound) => local_evidence(db, function),
         Err(absent) => {
             tracing::trace!(target: "cordial::semantic::identity", %absent, "a function the state in force does not have has no evidence");
@@ -637,8 +612,8 @@ pub(super) fn evidence_of(
     function: Function,
 ) -> CordialResult<Option<SemanticFunction>> {
     let root = db.root_database();
-    match Present::of_function(db, function) {
-        Ok(present) => present.evidence(db),
+    match Presence::of_function(db, function) {
+        Ok(present) => finish_evidence(db, present.key, persisted_evidence(db, present.key).as_ref()),
         Err(Absent::Unfound) => {
             tracing::debug!(
                 target: "cordial::semantic::identity",
@@ -652,6 +627,45 @@ pub(super) fn evidence_of(
             Ok(None)
         }
     }
+}
+
+/// Priming stays inside the worker's native unwind boundary. Cancellation must
+/// propagate there rather than becoming an ignored operational error.
+#[instrument(level = "trace", skip(db, description), err(level = "warn"))]
+pub(super) fn evidence_by_description(
+    db: &dyn SemanticDatabase,
+    description: String,
+) -> CordialResult<Option<SemanticFunction>> {
+    match Presence::of_key(db, super::item_key::key_from_text(db.root_database(), description)) {
+        Ok(present) => finish_evidence(db, present.key, persisted_evidence(db, present.key).as_ref()),
+        Err(absent) => {
+            tracing::debug!(target: "cordial::prime", %absent, "no evidence is asked of a function the state in force does not have");
+            Ok(None)
+        }
+    }
+}
+
+/// Attach the independent coverage lane and preserve the portable result bundle.
+#[instrument(level = "trace", skip(db, key, facts), err(level = "warn"))]
+fn finish_evidence(
+    db: &dyn SemanticDatabase,
+    key: super::item_key::ItemKey<'_>,
+    facts: Option<&SemanticFunction>,
+) -> CordialResult<Option<SemanticFunction>> {
+    let Some(facts) = facts else { return Ok(None) };
+    let coverage = coverage::persisted(db, key)?;
+    if let Some(store) = crate::result_store::current() {
+        let description = super::item_key::key_text(db.root_database(), key);
+        match super::item_key::evidence_to_stored(db.root_database(), &Some(facts.clone()), coverage.gaps()) {
+            Some(bytes) => {
+                if store.get(crate::result_store::EVIDENCE, &description).as_deref() != Some(bytes.as_slice()) {
+                    store.put(crate::result_store::EVIDENCE, &description, &bytes);
+                }
+            }
+            None => tracing::warn!(target: "cordial::results", %description, "the evidence could not be kept in the store"),
+        }
+    }
+    Ok(Some(facts.clone().with_coverage(Some(coverage))))
 }
 
 /// Ask the persisted evidence a harmless question, for what it gives the persisted queries that read it: a saved state

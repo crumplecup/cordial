@@ -58,6 +58,15 @@ pub(super) fn functions_of_file<'db>(db: &'db dyn SemanticDatabase, key: FileKey
     })
 }
 
+/// Read the native memo inside the session that constructed its file key.
+#[instrument(level = "trace", skip(session, key))]
+pub(super) fn functions_in_session<'db, 'brand>(
+    session: &salsa::Session<'db, 'brand, dyn SemanticDatabase>,
+    key: salsa::Branded<'db, 'brand, FileKey<'db>>,
+) -> &'db [WrittenFunction] {
+    functions_of_file::in_session(session, key)
+}
+
 /// [`functions_of_file`] of the file `path` names, for the tests of what it says and when it runs.
 #[instrument(level = "debug", skip(db))]
 pub fn functions_of_file_for_tests(db: &RootDatabase, file: ra_ap_vfs::FileId, path: &std::path::Path) -> Vec<WrittenFunction> {

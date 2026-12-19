@@ -74,6 +74,8 @@ pub enum CordialErrorKind {
     SemanticLoad(semantic::SemanticLoadSource),
     /// A Cargo context input cannot be changed as an ordinary source revision.
     SemanticContextInput(semantic::SemanticContextInputSource),
+    /// A semantic read session was cancelled before it completed.
+    SemanticCancelled(salsa::Cancelled),
     /// Persisted native coverage contributions could not be read.
     SemanticCoverage(std::sync::Arc<salsa::AccumulatorReadError>),
     /// A requested clean was refused or incomplete.
@@ -191,6 +193,7 @@ impl std::error::Error for CordialError {
         match self.kind.as_ref() {
             CordialErrorKind::SemanticLoad(source) => Some(source),
             CordialErrorKind::SemanticContextInput(source) => Some(source),
+            CordialErrorKind::SemanticCancelled(source) => Some(source),
             CordialErrorKind::SemanticCoverage(source) => Some(source.as_ref()),
             CordialErrorKind::Clean(source) => Some(source),
             CordialErrorKind::Perf(source) => Some(source),
@@ -244,6 +247,7 @@ impl Display for CordialErrorKind {
         match self {
             Self::SemanticLoad(source) => source.fmt(formatter),
             Self::SemanticContextInput(source) => source.fmt(formatter),
+            Self::SemanticCancelled(source) => source.fmt(formatter),
             Self::SemanticCoverage(source) => source.fmt(formatter),
             Self::Clean(source) => source.fmt(formatter),
             Self::Perf(source) => source.fmt(formatter),

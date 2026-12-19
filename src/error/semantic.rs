@@ -1,4 +1,4 @@
-//! Preserve the Cargo loader's opaque upstream error without stringifying it.
+//! Preserve native semantic failures and their upstream sources.
 
 use std::panic::Location;
 use tracing::instrument;
@@ -121,3 +121,11 @@ impl std::fmt::Display for SemanticContextInputSource {
 }
 
 impl std::error::Error for SemanticContextInputSource {}
+
+impl From<salsa::Cancelled> for super::CordialError {
+    #[track_caller]
+    #[instrument(level = "trace", skip(source))]
+    fn from(source: salsa::Cancelled) -> Self {
+        Self::from_kind(super::CordialErrorKind::SemanticCancelled(source))
+    }
+}

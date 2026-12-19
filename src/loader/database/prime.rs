@@ -8,7 +8,7 @@
 //! evaluated when the projection asks for it, as before: priming changes when a
 //! result is computed, never what it is.
 
-use super::item_key::{self, ItemKey, key_from_text};
+use super::item_key::{self, ItemKey};
 use super::queries::SemanticDatabase;
 use super::{SourceDatabase, queries};
 use ra_ap_hir::{AssocItem, Crate, Function, ModuleDef, attach_db};
@@ -143,14 +143,7 @@ impl SourceDatabase {
             let kept = Arc::clone(&spent);
             self.prime_in_chunks("workspace", &pending, move |db, text| {
                 let started = std::time::Instant::now();
-                match queries::Present::of_key(db, key_from_text(db, text.clone())) {
-                    Ok(present) => {
-                        let _ = present.evidence(db);
-                    }
-                    Err(absent) => {
-                        tracing::debug!(target: "cordial::prime", description = %text, %absent, "no evidence is asked of a function the state in force does not have");
-                    }
-                }
+                let _ = queries::evidence_by_description(db, text.clone());
                 kept.add(item_key::generated_by_a_macro(text), started.elapsed());
             });
             spent.say("workspace_kinds");

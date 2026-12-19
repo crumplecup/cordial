@@ -84,15 +84,9 @@ mod types;
 pub(super) use super::native_syntax::DatabaseSource;
 pub use context_crates::ContextCrates;
 pub use options::{CfgPlanning, SemanticCargoOptions};
-#[cfg(any(
-    feature = "tracing",
-    feature = "internal_error_chain",
-    feature = "verus_ir",
-    feature = "panics",
-    feature = "antipatterns"
-))]
 pub use file_functions::{WrittenFunction, functions_of_file_for_tests};
 pub(super) use queries::SemanticDatabase;
+pub use queries::read::{ContextFunction, ContextRead};
 pub use contexts::{certify_flips, reuse_file_readings, skip_unreached_files};
 pub use saved::SavedState;
 pub use session::SyncOutcome;

@@ -44,23 +44,6 @@ use ra_ap_hir::Semantics;
     feature = "cli_layout"
 ))]
 use ra_ap_ide_db::RootDatabase;
-#[cfg(any(
-    feature = "error_sites",
-    feature = "error_chain",
-    feature = "internal_error_chain",
-    feature = "tracing",
-    feature = "verus_ir",
-    feature = "visibility",
-    feature = "allows",
-    feature = "cfg_hygiene",
-    feature = "cfg_scatter",
-    feature = "glob_imports",
-    feature = "inline_tests",
-    feature = "modularity",
-    feature = "pageantry",
-    feature = "derives",
-    feature = "cli_layout"
-))]
 use tracing::instrument;
 
 #[cfg(any(
@@ -81,23 +64,6 @@ use tracing::instrument;
     feature = "cli_layout"
 ))]
 use super::DatabaseSource;
-#[cfg(any(
-    feature = "error_sites",
-    feature = "error_chain",
-    feature = "internal_error_chain",
-    feature = "tracing",
-    feature = "verus_ir",
-    feature = "visibility",
-    feature = "allows",
-    feature = "cfg_hygiene",
-    feature = "cfg_scatter",
-    feature = "glob_imports",
-    feature = "inline_tests",
-    feature = "modularity",
-    feature = "pageantry",
-    feature = "derives",
-    feature = "cli_layout"
-))]
 use super::queries::SemanticDatabase;
 
 /// A file as one collector reads it: the database's id for it, the path the IR

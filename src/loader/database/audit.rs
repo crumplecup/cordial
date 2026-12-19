@@ -8,7 +8,6 @@
 //! each again from the sources, and compares. A function whose reused evidence is not what the
 //! sources give is a fingerprint that missed something, said as an error and counted.
 
-use ra_ap_hir::attach_db;
 use tracing::instrument;
 
 use super::SourceDatabase;
@@ -39,7 +38,7 @@ impl SourceDatabase {
             );
             return Ok(());
         }
-        attach_db(&self.db, || {
+        self.read_context(|read| {
             let mut reused: Vec<String> = Vec::new();
             for krate in self.ordinary_crates() {
                 let Some(scope) = item_key::crate_scope(&self.db, Crate::from(krate)) else {
@@ -55,14 +54,12 @@ impl SourceDatabase {
             let stride = (reused.len() / SAMPLE).max(1);
             let (mut audited, mut mismatched) = (0usize, Vec::new());
             for text in reused.iter().step_by(stride) {
-                let key = key_from_text(&self.db, text.clone());
-                let Ok(present) = queries::Present::of_key(&self.db, key) else {
+                let Ok(present) = read.described(text.clone()) else {
                     continue;
                 };
-                let function = present.function();
                 audited += 1;
-                let saved = present.evidence(&self.db)?;
-                let fresh = queries::local_evidence(&self.db, function)?;
+                let saved = present.evidence()?;
+                let fresh = present.recomputed_evidence()?;
                 if saved != fresh {
                     tracing::error!(
                         target: "cordial::audit",

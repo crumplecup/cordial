@@ -1,13 +1,9 @@
 //! Harvest each cfg context's facts into the IR.
 //!
-//! Each context is a copy of the workspace's crates under its cfg, added beside
-//! the ordinary ones (see `context_crates`). Nothing is toggled: the ordinary
-//! crates' inputs are never written, so what the database computed for them
-//! stays valid, and a context's facts are read from its own crates and copied
-//! into the IR.
+//! Context inputs are changed between reads. Each harvest borrows the database
+//! through a native Salsa session and copies owned evidence into the IR before
+//! that read ends and another context can be applied.
 
-use super::super::file_functions::{WrittenFunction, functions_of_file};
-use super::super::queries::evidence_of_written;
 use super::LocalCfgs;
 use super::activity::Activity;
 use super::file_results::{FileResults, FunctionReading};
@@ -18,7 +14,6 @@ use crate::{
     CfgPlanning, CordialResult, CrateIr, NodeId, SemanticContextFunction, SemanticContextKey,
     SemanticContextPlan, SemanticItemId,
 };
-use ra_ap_hir::attach_db;
 use ra_ap_syntax::TextRange;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -294,6 +289,7 @@ impl SourceDatabase {
         let mut activity = Activity::default();
         let mut results = FileResults::default();
         // The observability inventory the contexts are merged into, held for the pass and written once: it was read from the graph and written back for each.
+        #[cfg(feature = "tracing")]
         let mut inventory: Option<crate::ir::SourceObservability> = None;
         while let Some(pending) = wanted.next_after(Some(&current)) {
             current = pending.key().clone();
@@ -420,6 +416,7 @@ impl SourceDatabase {
             let state = self.contexts_state(analysed, &wanted, &covered);
             if crate::result_store::active() {
                 activity.write(graph)?;
+                #[cfg(feature = "tracing")]
                 if let Some(inventory) = inventory.as_ref() {
                     graph.set_attr(graph.root(), crate::ir::ATTR_SOURCE_OBSERVABILITY, serde_json::to_value(inventory)?)?;
                 }
@@ -482,6 +479,7 @@ impl SourceDatabase {
             crate::process_memory::log("cfg context analysed");
         }
         activity.write(graph)?;
+        #[cfg(feature = "tracing")]
         if let Some(inventory) = inventory.take() {
             graph.set_attr(graph.root(), crate::ir::ATTR_SOURCE_OBSERVABILITY, serde_json::to_value(inventory)?)?;
         }
@@ -535,13 +533,6 @@ impl SourceDatabase {
             first_flipped = crates.first().is_some_and(|krate| flipped.contains(krate)),
             "the crates a file is in, and how many of them the context flipped"
         );
-    }
-
-    /// The functions written in `file`, which `path` names, in the cfg in force (see [`super::super::file_functions`]).
-    #[instrument(level = "trace", skip(self))]
-    fn written_functions(&self, file: ra_ap_vfs::FileId, path: &Path) -> &[WrittenFunction] {
-        let semantic: &dyn super::super::SemanticDatabase = &self.db;
-        functions_of_file(semantic, super::super::queries::FileKey::new(semantic, file, path.to_path_buf()))
     }
 
     /// The files, of those given, whose attributes the ordinary build could not resolve for want of a scope.
@@ -627,7 +618,7 @@ impl SourceDatabase {
         results: &mut FileResults,
     ) -> CordialResult<()> {
         self.say_the_crates(&format!("flipped {context}"), Some(&files.context.crate_set()));
-        attach_db(&self.db, || {
+        self.read_context(|read| {
             let roots = self
                 .projection_context()?
                 .packages()
@@ -679,10 +670,10 @@ impl SourceDatabase {
                     // of it is read.
                     skipped_files += 1;
                     if !activity.knows(path) {
-                        let found = time.of(Reading::Parse, || self.written_functions(file, path));
+                        let found = time.of(Reading::Parse, || read.functions(path))?;
                         let mut ordinary = Vec::new();
                         for function in found {
-                            let Some(node) = files.nodes.get(path, written_range(function)) else {
+                            let Some(node) = files.nodes.get(path, function.range()) else {
                                 continue;
                             };
                             if let Some(facts) = crate::IrView::semantic_function(graph, node)? {
@@ -724,12 +715,12 @@ impl SourceDatabase {
                 }
                 results.read += 1;
                 let mut reading: Vec<FunctionReading> = Vec::new();
-                let found = time.of(Reading::Parse, || self.written_functions(file, path));
+                let found = time.of(Reading::Parse, || read.functions(path))?;
                 for written in found {
-                    let Some(node) = files.nodes.get(path, written_range(written)) else {
+                    let Some(node) = files.nodes.get(path, written.range()) else {
                         continue;
                     };
-                    let (definition, id) = (*written.function(), *written.id());
+                    let id = written.definition();
                     definitions.insert(id, node);
                     activity.push(node, index);
                     functions += 1;
@@ -739,11 +730,11 @@ impl SourceDatabase {
                         new_here += 1;
                         time.of(Reading::Graph, || locator.record_trait_implementation(graph, id, node))?;
                     }
-                    let facts = time.of(Reading::Evidence, || evidence_of_written(&self.db, id, definition))?;
+                    let facts = time.of(Reading::Evidence, || written.evidence())?;
                     // The crates are the ordinary ones, so what is asked of them is the ordinary build's
                     // own answer when the cfg changed nothing it read: the facts are kept when they are
                     // not the ordinary ones.
-                    let Some(facts) = facts else {
+                    let Some(here) = facts else {
                         if new {
                             return Err(crate::CordialError::workspace_source_facts_missing(
                                 "semantic function source",
@@ -753,8 +744,6 @@ impl SourceDatabase {
                         continue;
                     };
                     let compared = std::time::Instant::now();
-                    // Ranges from where the function is written, which what an attribute macro made of it is not.
-                    let here = if *written.expanded() { facts.clone() } else { facts.with_ranges_from(*written.start() as usize) };
                     let same = ordinary.as_ref() == Some(&here);
                     time.compare += compared.elapsed();
                     if same {
@@ -965,10 +954,4 @@ fn push_attributes(
         crate::ATTR_SOURCE_CONTEXT_ATTRIBUTES,
         serde_json::to_value(entries)?,
     )
-}
-
-/// Where a written function is, as the graph's nodes are found by.
-#[instrument(level = "trace", skip(function))]
-fn written_range(function: &WrittenFunction) -> TextRange {
-    TextRange::new((*function.start()).into(), (*function.end()).into())
 }
