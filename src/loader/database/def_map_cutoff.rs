@@ -73,17 +73,28 @@ pub(super) fn generated_in_fingerprint(db: &dyn SemanticDatabase, krate: InputCr
     let mut files = crate::loader::database::ra_queries::module_files_of(root, krate);
     files.sort();
     files.dedup();
-    let mut descriptions: Vec<&String> = files
+    let mut descriptions: Vec<String> = files
         .iter()
-        .flat_map(|file| super::item_key::generated_in_file(db, crate::loader::database::ra_queries::FileCrateKey::new(db, *file, krate)).keys())
+        .flat_map(|file| {
+            super::item_key::generated_in_file(
+                db,
+                crate::loader::database::ra_queries::FileCrateKey::new(db, *file, krate),
+            )
+            .keys()
+            .map(|description| description.text())
+        })
         .collect();
     descriptions.sort();
     if tracing::enabled!(target: "cordial::semantic::generated_check", tracing::Level::DEBUG) {
         // The index of the whole crate is what a description is looked up in when its file does not have it: a definition it has that no file's
         // index has is one the fingerprint does not say, and what read it would not run again when it changed.
         let whole = super::item_key::generated_in(db, krate);
-        let said: std::collections::HashSet<&String> = descriptions.iter().copied().collect();
-        let missing: Vec<&String> = whole.keys().filter(|description| !said.contains(description)).collect();
+        let said: std::collections::HashSet<&str> = descriptions.iter().map(String::as_str).collect();
+        let missing: Vec<String> = whole
+            .keys()
+            .map(|description| description.text())
+            .filter(|description| !said.contains(description.as_str()))
+            .collect();
         let unsaid = missing.len();
         tracing::debug!(
             target: "cordial::semantic::generated_check",
@@ -95,7 +106,9 @@ pub(super) fn generated_in_fingerprint(db: &dyn SemanticDatabase, krate: InputCr
             "the descriptions the files of a crate generated, beside those the whole crate did"
         );
     }
-    // A hasher with no key of its own, so that the same descriptions hash the same in every process.
+    // Hash the existing text encoding, rather than the internal enum's derived
+    // Hash, to preserve the fingerprint when only the representation changes.
+    // A hasher with no key of its own keeps the same result in every process.
     let mut hasher = std::hash::DefaultHasher::new();
     descriptions.len().hash(&mut hasher);
     for description in descriptions {

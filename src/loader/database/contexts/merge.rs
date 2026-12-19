@@ -133,7 +133,7 @@ pub(super) fn declares_a_name_twice(
 fn crate_declares_a_name_twice<'db>(db: &'db dyn SemanticDatabase, scope: ItemKey<'db>) -> bool {
     let root = db.root_database();
     attach_db(root, || {
-        item_key::crate_of(root, &item_key::key_text(root, scope))
+        item_key::crate_of(root, scope)
             .is_some_and(|krate| crate_declares_a_name_twice_directly(root, krate))
     })
 }

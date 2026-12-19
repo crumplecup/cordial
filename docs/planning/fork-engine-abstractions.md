@@ -1,7 +1,8 @@
 # Using the fork engines to strengthen Cordial's abstractions
 
-Architecture and adoption plan, 2026-12-18. The implementation checkpoint below
-records the first coverage pilot; the remaining sections describe proposed work.
+Architecture and adoption plan, 2026-12-18. The implementation checkpoints below
+record native coverage and structured item identities; the numbered sections
+describe the broader adoption plan.
 No performance improvement is claimed. The five
 [open fork issues](../issues/README.md) remain separate work.
 
@@ -419,10 +420,60 @@ run stayed below the cap with no limit or OOM events. The existing engine issue
 assertions remain enabled; this checkpoint does not claim the full suite is
 green or resolve the issues recorded under `docs/issues/`.
 
+## Implementation checkpoint: structured item identities
+
+`ItemKey` now interns a structured descriptor instead of an encoded string.
+Declaration lookup and the generated-definition indexes consume that descriptor
+directly. The representation retains distinctions that used to be recovered by
+parsing text on each read:
+
+- Item kinds are exhaustive, so source lookup cannot receive an arbitrary numeric
+  kind and silently fall through.
+- Written, expanded, and derived definitions have distinct origin payloads. An
+  expansion carries its first offset separately, excluding an empty expansion
+  chain. Derivation retains the ancestry of the type it was synthesized for.
+- Ordinary real and virtual sites differ from cfg-only sites. File and crate
+  scopes also have their own descriptor variants.
+
+These descriptors remain portable provenance, rather than proofs that a native
+definition exists now or that source may be edited. `Present` and the native
+availability checks still establish current presence. In particular, RA's
+`original_range` can fall back to a macro invocation range when precise mapping
+fails; an expansion's identity must not turn that display range into permission
+to edit. Call-site range provenance remains a separate following slice.
+
+The persisted field and generated-index keys keep their previous string encoding
+through the descriptor's Serde boundary. External identity dictionaries decode
+once when entering the interner. Unknown, malformed, or noncanonical strings
+remain unresolved and retain their exact bytes instead of aliasing a canonical
+key. Semantic fingerprints continue hashing the sorted encoded strings, so the
+internal enum's different `Hash` implementation does not change that contract.
+Salsa restores interned fields by hashing their decoded values, preserving the
+mapping between a restored ID and its structured descriptor.
+
+Validation for this checkpoint:
+
+- `item_descriptor`: 3 passed, including byte-for-byte compatibility with the old
+  string codec, unresolved-key preservation, and distinct origin payloads.
+- `item_identity`: 3 passed, covering written and generated lookup, duplicate
+  names, and stable descriptions in separate databases.
+- `context_item_identity`: 4 passed, covering cfg-only definitions and identity
+  stability across context numbering.
+- `saved_state`: the identity-preserving restore and zero per-file-collector
+  reexecution tests both passed.
+- `semantic_coverage`: fresh-process result-store replay passed, including
+  remapped owner identities and replacement of legacy evidence payloads.
+- `cargo check --locked --all-targets`, targeted formatting of the new files,
+  and `git diff --check` passed.
+
+The 13 selected tests ran serially under the same 16 GiB scope limit and
+disk-backed temporary directory described above. No existing issue assertions
+were disabled or changed.
+
 ### Following slices
 
-1. Structure item descriptors and source origins, preserving the existing
-   persistence/remapping and edit-safety contracts.
+1. Extend tagged provenance to call forms and ranges, preserving the distinction
+   between display locations and source that may be edited.
 2. Introduce a branded context-read API around current harvesting, returning
    owned batches before transitions. Resolve lifecycle details before removing
    existing checks.

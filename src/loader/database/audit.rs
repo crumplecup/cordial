@@ -12,7 +12,7 @@ use ra_ap_hir::attach_db;
 use tracing::instrument;
 
 use super::SourceDatabase;
-use super::item_key::{self, ItemKey};
+use super::item_key::{self, key_from_text};
 use super::prime::crate_functions;
 use super::queries;
 use ra_ap_hir::Crate;
@@ -46,7 +46,7 @@ impl SourceDatabase {
                     continue;
                 };
                 for text in &crate_functions(&self.db, scope).found {
-                    let key = ItemKey::new(&self.db, text.clone());
+                    let key = key_from_text(&self.db, text.clone());
                     if !queries::computed_this_run(item_key::key_bits(key)) {
                         reused.push(text.clone());
                     }
@@ -55,7 +55,7 @@ impl SourceDatabase {
             let stride = (reused.len() / SAMPLE).max(1);
             let (mut audited, mut mismatched) = (0usize, Vec::new());
             for text in reused.iter().step_by(stride) {
-                let key = ItemKey::new(&self.db, text.clone());
+                let key = key_from_text(&self.db, text.clone());
                 let Ok(present) = queries::Present::of_key(&self.db, key) else {
                     continue;
                 };

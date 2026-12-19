@@ -247,7 +247,7 @@ fn gates_in<'db>(db: &'db dyn SemanticDatabase, scope: ItemKey<'db>) -> FileGate
         "the gates of a file are read from its text"
     );
     attach_db(root, || {
-        item_key::file_of_scope(root, &item_key::key_text(root, scope))
+        item_key::file_of_scope(root, scope)
             .map_or_else(FileGates::default, |file| {
                 FileGates::of(&edition_of(root, file).parse(root).tree())
             })

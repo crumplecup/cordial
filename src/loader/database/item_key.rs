@@ -19,6 +19,9 @@
 //! declaration only a context has is identified by its original path and place, marked *gated*.
 //! The copy's own description is what that context's lookups use.
 
+pub(super) mod descriptor;
+
+use descriptor::{Descriptor, FileRoute, ItemKind, Origin, Site, SiteRoute};
 use std::sync::OnceLock;
 
 use ra_ap_hir::{Adt, HasSource, InFile, ModuleDef, Semantics, attach_db};
@@ -37,7 +40,13 @@ use crate::SemanticItemId;
 #[salsa::interned(persist, revisions = usize::MAX)]
 pub(super) struct ItemKey<'db> {
     #[returns(ref)]
-    descriptor: String,
+    descriptor: Descriptor,
+}
+
+/// Decode a stored or externally enumerated description at the interning boundary.
+#[instrument(level = "trace", skip(db, text))]
+pub(super) fn key_from_text(db: &RootDatabase, text: String) -> ItemKey<'_> {
+    ItemKey::new(db, Descriptor::from(text))
 }
 
 /// The identity of `definition` in this database.
@@ -54,7 +63,7 @@ pub(super) fn identity(db: &RootDatabase, definition: ModuleDef) -> SemanticItem
 #[hotpath::measure]
 pub(super) fn crate_scope(db: &RootDatabase, krate: ra_ap_hir::Crate) -> Option<ItemKey<'_>> {
     let path = path_of(db, krate.root_file(db))?;
-    Some(ItemKey::new(db, format!("crate|{}", path.text)))
+    Some(ItemKey::new(db, Descriptor::Crate(path.text)))
 }
 
 /// The files of the crate `scope` describes, as the paths the database holds them at: those of its
@@ -75,7 +84,7 @@ pub(super) struct CrateFiles {
 fn crate_files<'db>(db: &'db dyn SemanticDatabase, scope: ItemKey<'db>) -> Option<CrateFiles> {
     let root = db.root_database();
     attach_db(root, || {
-        let krate = crate_of(root, scope.descriptor(root))?;
+        let krate = crate_of(root, scope)?;
         let named = |files: std::collections::BTreeSet<FileId>| -> Vec<(bool, String)> {
             files
                 .into_iter()
@@ -149,30 +158,37 @@ fn files_in(db: &RootDatabase, listed: &[(bool, String)]) -> Vec<FileId> {
 #[hotpath::measure]
 pub(super) fn file_scope(db: &RootDatabase, file: FileId) -> Option<ItemKey<'_>> {
     let path = path_of(db, file)?;
-    let route = if path.real { "real" } else { "virtual" };
-    Some(ItemKey::new(db, format!("file|{route}|{}", path.text)))
+    let route = if path.real {
+        FileRoute::Real
+    } else {
+        FileRoute::Virtual
+    };
+    Some(ItemKey::new(db, Descriptor::File { route, path: path.text }))
 }
 
 /// The file `scope` describes, found again by its path.
-#[instrument(level = "trace", skip(db))]
+#[instrument(level = "trace", skip(db, scope))]
 #[hotpath::measure]
-pub(super) fn file_of_scope(db: &RootDatabase, scope: &str) -> Option<FileId> {
-    let rest = scope.strip_prefix("file|")?;
-    let (route, text) = rest.split_once('|')?;
+pub(super) fn file_of_scope(db: &RootDatabase, scope: ItemKey<'_>) -> Option<FileId> {
+    let Descriptor::File { route, path } = scope.descriptor(db) else {
+        return None;
+    };
     file_at(
         db,
         &PathText {
-            real: route == "real",
-            text: text.to_owned(),
+            real: *route == FileRoute::Real,
+            text: path.clone(),
         },
     )
 }
 
 /// The crate `scope` describes, found again by its root file.
-#[instrument(level = "trace", skip(db))]
+#[instrument(level = "trace", skip(db, scope))]
 #[hotpath::measure]
-pub(super) fn crate_of(db: &RootDatabase, scope: &str) -> Option<ra_ap_hir::Crate> {
-    let wanted = scope.strip_prefix("crate|")?;
+pub(super) fn crate_of(db: &RootDatabase, scope: ItemKey<'_>) -> Option<ra_ap_hir::Crate> {
+    let Descriptor::Crate(wanted) = scope.descriptor(db) else {
+        return None;
+    };
     // A crate is of the graph the loader built, which does not change: scanning every crate the database holds would make
     // the answer depend on crates that are not asked about.
     let candidates: Vec<ra_ap_hir::Crate> = ra_ap_ide_db::base_db::graph_crates(db)
@@ -181,7 +197,7 @@ pub(super) fn crate_of(db: &RootDatabase, scope: &str) -> Option<ra_ap_hir::Crat
         .collect();
     candidates
         .into_iter()
-        .find(|krate| path_of(db, krate.root_file(db)).is_some_and(|path| path.text == wanted))
+        .find(|krate| path_of(db, krate.root_file(db)).is_some_and(|path| path.text == *wanted))
 }
 
 /// The interned description of `definition`.
@@ -218,7 +234,7 @@ pub(super) fn key_bits(key: ItemKey<'_>) -> u64 {
 /// What `key` describes, as text.
 #[instrument(level = "trace", skip(db, key))]
 pub(super) fn key_text(db: &RootDatabase, key: ItemKey<'_>) -> String {
-    key.descriptor(db).clone()
+    key.descriptor(db).text()
 }
 
 /// The key `id` is the number of.
@@ -245,19 +261,19 @@ pub(crate) enum Made {
 /// How `id`'s definition was made.
 #[instrument(level = "trace", skip(db, id))]
 pub(super) fn made_how(db: &RootDatabase, id: SemanticItemId) -> Made {
-    match Site::parse(key_for(id).descriptor(db)) {
-        None => Made::NoSite,
-        Some(site) if site.member.is_some() => Made::Derived,
-        Some(site) if !site.chain.is_empty() => Made::Generated,
-        Some(site) if site.gated => Made::Gated,
-        Some(_) => Made::Written,
+    match key_for(id).descriptor(db) {
+        Descriptor::Item(Site { origin: Origin::Derived { .. }, .. }) => Made::Derived,
+        Descriptor::Item(Site { origin: Origin::Expanded { .. }, .. }) => Made::Generated,
+        Descriptor::Item(Site { route: SiteRoute::Gated, .. }) => Made::Gated,
+        Descriptor::Item(_) => Made::Written,
+        _ => Made::NoSite,
     }
 }
 
 /// What `id` describes, cut short, for the log: where the definition is written, or that a macro made it.
 #[instrument(level = "trace", skip(db, id))]
 pub(super) fn description_of(db: &RootDatabase, id: SemanticItemId) -> String {
-    key_for(id).descriptor(db).chars().take(300).collect()
+    key_for(id).descriptor(db).text().chars().take(300).collect()
 }
 
 /// The evidence of a function in the form a store keeps it in, which another process can read: the
@@ -306,7 +322,7 @@ pub(super) fn evidence_from_stored(
         .map(|(was, text)| {
             (
                 was,
-                SemanticItemId::new(ItemKey::new(db, text).as_id().as_bits()),
+                SemanticItemId::new(ItemKey::new(db, Descriptor::from(text)).as_id().as_bits()),
             )
         })
         .collect();
@@ -327,7 +343,7 @@ pub(super) fn evidence_from_stored(
 pub(super) fn description(db: &RootDatabase, id: SemanticItemId) -> String {
     ItemKey::from_id(salsa::Id::from_bits(id.bits()))
         .descriptor(db)
-        .clone()
+        .text()
 }
 
 /// The definition `id` names, found again from its description, or `None` when
@@ -370,10 +386,10 @@ fn resolved<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Option<Sav
             .join(" ");
         tracing::debug!(
             target: "cordial::semantic::resolve",
-            description = %description_of_text(key.descriptor(db)),
+            description = %description_of_text(&key.descriptor(db).text()),
             found = found.is_some(),
             found_is = %found.map_or_else(String::new, |definition| format!("{definition:?}").chars().take(60).collect()),
-            made_how = ?Site::parse(key.descriptor(db)).map(|site| if site.chain.is_empty() { "written" } else { "generated" }),
+            made_how = ?made_how(root, SemanticItemId::new(key_bits(key))),
             revision = ?salsa::plumbing::current_revision(root),
             reads = %read,
             "a description was resolved to a definition, and this is what that read"
@@ -398,13 +414,21 @@ fn description_of_text(text: &str) -> String {
 fn find_definition<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Option<ModuleDef> {
     let root = db.root_database();
     let descriptor = key.descriptor(db);
-    let site = Site::parse(descriptor)?;
+    let Descriptor::Item(site) = descriptor else {
+        return None;
+    };
     // A declaration only a cfg context has is found by that context, from the copy's own
     // description: nothing in this one says which context's copy to read.
-    if site.gated {
+    if site.route == SiteRoute::Gated {
         return None;
     }
-    let file = file_at(root, &site.path)?;
+    let file = file_at(
+        root,
+        &PathText {
+            real: site.route != SiteRoute::Ordinary(FileRoute::Virtual),
+            text: site.path.clone(),
+        },
+    )?;
     let reads = |step: &str| {
         if tracing::enabled!(target: "cordial::semantic::resolve", tracing::Level::DEBUG) {
             tracing::debug!(
@@ -421,13 +445,13 @@ fn find_definition<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Opt
         let sema = Semantics::new(root);
         let tree = sema.parse(sema.attach_first_edition_opt(file)?);
         reads("parsed it");
-        let candidates: Vec<ModuleDef> = match site.chain.len() {
+        let candidates: Vec<ModuleDef> = match &site.origin {
             // A function synthesized for a derive is written nowhere: only the index has it.
-            _ if site.member.is_some() => Vec::new(),
+            Origin::Derived { .. } => Vec::new(),
             // A file in several crates holds one definition for each: the candidates are the
             // first crate's, and only the description (which names the crate) says whether this
             // is that one; the other crates' definitions are in their crates' indexes.
-            0 => {
+            Origin::Written => {
                 let owner = node_at(root, file, &tree, &site.place);
                 reads("found the node");
                 let found = owner.and_then(|owner| written_in_file(&sema, owner, site.kind));
@@ -436,7 +460,11 @@ fn find_definition<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Opt
             }
             // A function an attribute macro generated: the annotated function is
             // where the call is.
-            1 if site.kind == KIND_FUNCTION => annotated_function(root, file, &sema, &tree, &site),
+            Origin::Expanded { rest, .. }
+                if rest.is_empty() && site.kind == ItemKind::Function =>
+            {
+                annotated_function(root, file, &sema, &tree, site)
+            }
             _ => Vec::new(),
         };
         // Whatever was found must say it is this definition.
@@ -450,7 +478,7 @@ fn find_definition<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Opt
     // what a `macro_rules!` call defined) has no text to read the definition from: it is in
     // the crate's index of what was generated.
     direct.or_else(|| {
-        if site.chain.is_empty() && site.member.is_none() && site.krate.is_empty() {
+        if site.origin == Origin::Written && site.krate.is_empty() {
             return None;
         }
         let in_file = || ra_ap_ide_db::base_db::relevant_crates(root, file);
@@ -481,7 +509,7 @@ fn find_definition<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Opt
                         target: "cordial::semantic::resolve",
                         krate = %crate_name_of(root, *krate),
                         local = krate.data(root).origin.is_local(),
-                        description = %description_of_text(descriptor),
+                        description = %description_of_text(&descriptor.text()),
                         "a description is looked up in the index of what a crate generated"
                     );
                 }
@@ -504,7 +532,7 @@ fn find_definition<'db>(db: &'db dyn SemanticDatabase, key: ItemKey<'db>) -> Opt
 #[instrument(level = "trace", skip(db, key))]
 fn generated_definition<'db>(db: &'db dyn SemanticDatabase, key: GeneratedKey<'db>) -> Option<SavedDefinition> {
     let (krate, file) = (*key.krate(db), *key.file(db));
-    let description = key.description(db).descriptor(db).as_str();
+    let description = key.description(db).descriptor(db);
     // What the file generated, which depends on the modules of that file and on no other file of the crate: an edit to another file does not
     // make this lookup run again, and a definition that is found there is the one the description names, a description being one definition's.
     if let Some(found) = generated_in_file(db, crate::loader::database::ra_queries::FileCrateKey::new(db, file, krate)).get(description) {
@@ -524,7 +552,7 @@ fn generated_definition<'db>(db: &'db dyn SemanticDatabase, key: GeneratedKey<'d
 pub(super) fn generated_in_file<'db>(
     db: &'db dyn SemanticDatabase,
     key: crate::loader::database::ra_queries::FileCrateKey<'db>,
-) -> std::collections::HashMap<String, SavedDefinition> {
+) -> std::collections::HashMap<Descriptor, SavedDefinition> {
     let root = db.root_database();
     let (file, krate) = (*key.file(db), *key.krate(db));
     attach_db(root, || {
@@ -532,7 +560,7 @@ pub(super) fn generated_in_file<'db>(
         super::context_crates::declared_in_modules(root, modules)
             .into_iter()
             .filter(|definition| {
-                site_of(root, *definition).is_some_and(|site| !site.chain.is_empty() || site.member.is_some() || !site.krate.is_empty())
+                site_of(root, *definition).is_some_and(|site| site.origin != Origin::Written || !site.krate.is_empty())
             })
             .filter_map(|definition| Some((describe(root, definition), SavedDefinition::of(definition)?)))
             .collect()
@@ -584,14 +612,14 @@ struct GeneratedKey<'db> {
 pub(super) fn generated_in(
     db: &dyn SemanticDatabase,
     krate: ra_ap_ide_db::base_db::Crate,
-) -> std::collections::HashMap<String, ModuleDef> {
+) -> std::collections::HashMap<Descriptor, ModuleDef> {
     let root = db.root_database();
     attach_db(root, || {
         super::context_crates::declared_in(root, ra_ap_hir::Crate::from(krate))
             .into_iter()
             .filter(|definition| {
                 site_of(root, *definition).is_some_and(|site| {
-                    !site.chain.is_empty() || site.member.is_some() || !site.krate.is_empty()
+                    site.origin != Origin::Written || !site.krate.is_empty()
                 })
             })
             .map(|definition| (describe(root, definition), definition))
@@ -604,33 +632,32 @@ pub(super) fn generated_in(
 fn written_in_file(
     sema: &Semantics<'_, RootDatabase>,
     owner: SyntaxNode,
-    kind: u8,
+    kind: ItemKind,
 ) -> Option<ModuleDef> {
     match kind {
-        KIND_FUNCTION => {
+        ItemKind::Function => {
             let function = ast::Fn::cast(owner)?;
             sema.to_def(&function)
                 .or_else(|| expanded_definition(sema, &function))
                 .map(ModuleDef::Function)
         }
-        KIND_STRUCT => sema
+        ItemKind::Struct => sema
             .to_def(&ast::Struct::cast(owner)?)
             .map(|it| Adt::from(it).into()),
-        KIND_ENUM => sema
+        ItemKind::Enum => sema
             .to_def(&ast::Enum::cast(owner)?)
             .map(|it| Adt::from(it).into()),
-        KIND_UNION => sema
+        ItemKind::Union => sema
             .to_def(&ast::Union::cast(owner)?)
             .map(|it| Adt::from(it).into()),
-        KIND_TRAIT => sema.to_def(&ast::Trait::cast(owner)?).map(ModuleDef::Trait),
-        KIND_ALIAS => sema
+        ItemKind::Trait => sema.to_def(&ast::Trait::cast(owner)?).map(ModuleDef::Trait),
+        ItemKind::Alias => sema
             .to_def(&ast::TypeAlias::cast(owner)?)
             .map(ModuleDef::TypeAlias),
-        KIND_CONST => sema.to_def(&ast::Const::cast(owner)?).map(ModuleDef::Const),
-        KIND_STATIC => sema
+        ItemKind::Const => sema.to_def(&ast::Const::cast(owner)?).map(ModuleDef::Const),
+        ItemKind::Static => sema
             .to_def(&ast::Static::cast(owner)?)
             .map(ModuleDef::Static),
-        _ => None,
     }
 }
 
@@ -654,30 +681,18 @@ fn annotated_function(
         .collect()
 }
 
-const KIND_FUNCTION: u8 = 1;
-const KIND_STRUCT: u8 = 2;
-const KIND_ENUM: u8 = 3;
-const KIND_UNION: u8 = 4;
-const KIND_TRAIT: u8 = 5;
-const KIND_ALIAS: u8 = 6;
-const KIND_CONST: u8 = 7;
-const KIND_STATIC: u8 = 8;
-
 /// Where a definition is written, as the database sees it.
 ///
-/// A definition written in a file has its `place` in that file (see [`place_in_file`]) and an
-/// empty `chain`. One a macro generated has the place of the outermost call that produced it
-/// in the real file, and the `chain` of offsets inside each expansion on the way there, so two
+/// A definition written in a file has its `place` in that file (see [`place_in_file`]) and a
+/// written origin. One a macro generated has the place of the outermost call that produced it
+/// in the real file, and an origin with offsets inside each expansion on the way there, so two
 /// invocations of one macro are two sites.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct DefSite {
-    pub(super) kind: u8,
+    pub(super) kind: ItemKind,
     pub(super) file: FileId,
     pub(super) place: String,
-    pub(super) chain: Vec<u32>,
-    /// For a function the compiler synthesizes for a derive: the trait and method, written
-    /// beside the site of the type it is for.
-    pub(super) member: Option<String>,
+    origin: Origin,
     /// The root file of the crate the definition is in, when its file is in more than one crate
     /// (a test support module each test binary includes): the file alone does not say which.
     pub(super) krate: String,
@@ -686,23 +701,13 @@ pub(super) struct DefSite {
 /// Whether the description `text` is of a definition that a macro generated (a derive's method, what an attribute macro wrapped), and not one
 /// that is written in a file. A description that does not parse is not said to be generated.
 pub(super) fn generated_by_a_macro(text: &str) -> bool {
-    Site::parse(text).is_some_and(|site| !site.chain.is_empty() || site.member.is_some())
-}
-
-/// A [`DefSite`] with its file named by path, which means the same in every process.
-///
-/// A `gated` site is written at a real path that the ordinary build reads with the declaration
-/// switched off: it exists only in a cfg context. Its text names the route `gated`, so it is never
-/// the description of an ordinary definition, and it names no context.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Site {
-    kind: u8,
-    gated: bool,
-    path: PathText,
-    place: String,
-    chain: Vec<u32>,
-    member: Option<String>,
-    krate: String,
+    matches!(
+        Descriptor::from(text.to_owned()),
+        Descriptor::Item(Site {
+            origin: Origin::Expanded { .. } | Origin::Derived { .. },
+            ..
+        })
+    )
 }
 
 /// A file's path in the database, and whether the database holds it as a real
@@ -738,70 +743,6 @@ impl PathText {
     }
 }
 
-impl Site {
-    #[instrument(level = "trace", skip(text))]
-    fn parse(text: &str) -> Option<Self> {
-        let mut parts = text.splitn(7, '|');
-        let kind = parts.next()?.parse().ok()?;
-        let (real, gated) = match parts.next()? {
-            "real" => (true, false),
-            "virtual" => (false, false),
-            "gated" => (true, true),
-            _ => return None,
-        };
-        let place = parts.next()?.to_owned();
-        let chain = parts.next()?;
-        let chain = if chain.is_empty() {
-            Vec::new()
-        } else {
-            chain
-                .split(',')
-                .map(|part| part.parse().ok())
-                .collect::<Option<Vec<u32>>>()?
-        };
-        let member = match parts.next()? {
-            "" => None,
-            member => Some(member.to_owned()),
-        };
-        let krate = parts.next()?.to_owned();
-        Some(Self {
-            kind,
-            gated,
-            path: PathText {
-                real,
-                text: parts.next()?.to_owned(),
-            },
-            place,
-            chain,
-            member,
-            krate,
-        })
-    }
-
-    #[instrument(level = "trace", skip(self))]
-    fn text(&self) -> String {
-        let route = match (self.gated, self.path.real) {
-            (true, _) => "gated",
-            (false, true) => "real",
-            (false, false) => "virtual",
-        };
-        let chain = self
-            .chain
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
-        format!(
-            "{}|{route}|{}|{chain}|{}|{}|{}",
-            self.kind,
-            self.place,
-            self.member.as_deref().unwrap_or(""),
-            self.krate,
-            self.path.text
-        )
-    }
-}
-
 /// Where `definition` is written, when it has a site at all.
 #[instrument(level = "trace", skip(db, definition))]
 pub(super) fn site_of(db: &RootDatabase, definition: ModuleDef) -> Option<DefSite> {
@@ -824,15 +765,15 @@ fn shared_file_crate(db: &RootDatabase, definition: ModuleDef, file: FileId) -> 
 fn site_written(db: &RootDatabase, definition: ModuleDef) -> Option<DefSite> {
     match definition {
         ModuleDef::Function(it) => {
-            derived_site(db, it).or_else(|| site_in(db, KIND_FUNCTION, it.source(db)?))
+            derived_site(db, it).or_else(|| site_in(db, ItemKind::Function, it.source(db)?))
         }
-        ModuleDef::Adt(Adt::Struct(it)) => site_in(db, KIND_STRUCT, it.source(db)?),
-        ModuleDef::Adt(Adt::Enum(it)) => site_in(db, KIND_ENUM, it.source(db)?),
-        ModuleDef::Adt(Adt::Union(it)) => site_in(db, KIND_UNION, it.source(db)?),
-        ModuleDef::Trait(it) => site_in(db, KIND_TRAIT, it.source(db)?),
-        ModuleDef::TypeAlias(it) => site_in(db, KIND_ALIAS, it.source(db)?),
-        ModuleDef::Const(it) => site_in(db, KIND_CONST, it.source(db)?),
-        ModuleDef::Static(it) => site_in(db, KIND_STATIC, it.source(db)?),
+        ModuleDef::Adt(Adt::Struct(it)) => site_in(db, ItemKind::Struct, it.source(db)?),
+        ModuleDef::Adt(Adt::Enum(it)) => site_in(db, ItemKind::Enum, it.source(db)?),
+        ModuleDef::Adt(Adt::Union(it)) => site_in(db, ItemKind::Union, it.source(db)?),
+        ModuleDef::Trait(it) => site_in(db, ItemKind::Trait, it.source(db)?),
+        ModuleDef::TypeAlias(it) => site_in(db, ItemKind::Alias, it.source(db)?),
+        ModuleDef::Const(it) => site_in(db, ItemKind::Const, it.source(db)?),
+        ModuleDef::Static(it) => site_in(db, ItemKind::Static, it.source(db)?),
         _ => None,
     }
 }
@@ -859,8 +800,8 @@ fn derived_site(db: &RootDatabase, function: ra_ap_hir::Function) -> Option<DefS
     let adt = implementation.self_ty(db).as_adt()?;
     let derived = implementation.trait_(db)?;
     let mut site = site_of(db, ModuleDef::Adt(adt))?;
-    site.kind = KIND_FUNCTION;
-    site.member = Some(format!(
+    site.kind = ItemKind::Function;
+    site.origin = site.origin.derived(format!(
         "{}::{}",
         derived.name(db).as_str(),
         function.name(db).as_str()
@@ -873,7 +814,7 @@ fn derived_site(db: &RootDatabase, function: ra_ap_hir::Function) -> Option<DefS
 #[instrument(level = "trace", skip(db, source))]
 fn site_in<N: AstNode + HasName>(
     db: &RootDatabase,
-    kind: u8,
+    kind: ItemKind,
     source: InFile<N>,
 ) -> Option<DefSite> {
     let name = source.value.name()?;
@@ -893,8 +834,7 @@ fn site_in<N: AstNode + HasName>(
         kind,
         file,
         place: place_in_file(db, file, &node),
-        chain,
-        member: None,
+        origin: Origin::expanded(chain),
         krate: String::new(),
     })
 }
@@ -1178,30 +1118,32 @@ fn file_in_roots(db: &RootDatabase, path: &PathText) -> Option<FileId> {
 
 /// The description of `definition`: its site, or a nonce of this process.
 #[instrument(level = "trace", skip(db, definition))]
-fn describe(db: &RootDatabase, definition: ModuleDef) -> String {
-    let text = site_of(db, definition)
+fn describe(db: &RootDatabase, definition: ModuleDef) -> Descriptor {
+    let descriptor = site_of(db, definition)
         .and_then(|site| {
-            Some(
-                Site {
-                    kind: site.kind,
-                    gated: false,
-                    path: path_of(db, site.file)?,
-                    place: site.place,
-                    chain: site.chain,
-                    member: site.member,
-                    krate: site.krate,
-                }
-                .text(),
-            )
+            let path = path_of(db, site.file)?;
+            Some(Descriptor::Item(Site {
+                kind: site.kind,
+                route: SiteRoute::Ordinary(if path.real {
+                    FileRoute::Real
+                } else {
+                    FileRoute::Virtual
+                }),
+                path: path.text,
+                place: site.place,
+                origin: site.origin,
+                krate: site.krate,
+            }))
         })
-        .unwrap_or_else(|| format!("volatile|{}|{definition:?}", process_nonce()));
-    // The spans this runs under say who asked: in a restored run nothing should need to.
+        .unwrap_or_else(|| {
+            Descriptor::Unresolved(format!("volatile|{}|{definition:?}", process_nonce()))
+        });
     tracing::debug!(
         target: "cordial::semantic::identity",
-        description = %text,
+        description = %descriptor,
         "described a definition"
     );
-    text
+    descriptor
 }
 
 /// Text that is different in every process.

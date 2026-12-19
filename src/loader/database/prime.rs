@@ -8,7 +8,7 @@
 //! evaluated when the projection asks for it, as before: priming changes when a
 //! result is computed, never what it is.
 
-use super::item_key::{self, ItemKey};
+use super::item_key::{self, ItemKey, key_from_text};
 use super::queries::SemanticDatabase;
 use super::{SourceDatabase, queries};
 use ra_ap_hir::{AssocItem, Crate, Function, ModuleDef, attach_db};
@@ -143,7 +143,7 @@ impl SourceDatabase {
             let kept = Arc::clone(&spent);
             self.prime_in_chunks("workspace", &pending, move |db, text| {
                 let started = std::time::Instant::now();
-                match queries::Present::of_key(db, ItemKey::new(db, text.clone())) {
+                match queries::Present::of_key(db, key_from_text(db, text.clone())) {
                     Ok(present) => {
                         let _ = present.evidence(db);
                     }
@@ -668,7 +668,7 @@ pub(super) fn crate_functions<'db>(
             found: Vec::new(),
             unfound: 0,
         };
-        let Some(krate) = item_key::crate_of(root, &item_key::key_text(root, scope)) else {
+        let Some(krate) = item_key::crate_of(root, scope) else {
             index.unfound = 1;
             return index;
         };

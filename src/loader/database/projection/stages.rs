@@ -246,7 +246,7 @@ impl SourceDatabase {
                     described
                         .into_iter()
                         .map(|(was, text)| {
-                            let key = item_key::ItemKey::new(&self.db, text);
+                            let key = item_key::key_from_text(&self.db, text);
                             (was, crate::SemanticItemId::new(item_key::key_bits(key)))
                         })
                         .collect()
