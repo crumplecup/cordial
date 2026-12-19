@@ -221,7 +221,7 @@ impl SourceDatabase {
             let priming = priming.elapsed();
             let reading = std::time::Instant::now();
             for (path, function) in written {
-                let Some(facts) = evidence_of_written(&self.db, *function.id(), *function.function()).as_ref() else {
+                let Some(facts) = evidence_of_written(&self.db, *function.id(), *function.function())? else {
                     continue;
                 };
                 let callees = facts.calls().iter().filter_map(|call| call.callee().clone()).collect();

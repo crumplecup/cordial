@@ -78,6 +78,7 @@ mod rustdoc_query;
 mod semantic;
 mod semantic_callee;
 mod semantic_context;
+mod semantic_coverage;
 mod semantic_macros;
 mod semantic_recording;
 mod semantic_workspace;
@@ -212,6 +213,7 @@ pub use semantic::{
     SemanticFunction, SemanticItemId, SemanticReturnContract, SemanticSnapshot, SemanticType,
 };
 pub use semantic_callee::SemanticCallee;
+pub use semantic_coverage::{SemanticCoverage, SemanticGap, SemanticGapReason};
 pub use semantic_context::ContextActivity;
 pub use semantic_context::{
     ATTR_SEMANTIC_ACTIVITY, ATTR_SEMANTIC_CONTEXT_FUNCTIONS, ATTR_SEMANTIC_CONTEXT_PLAN,

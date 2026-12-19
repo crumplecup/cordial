@@ -45,8 +45,9 @@ pub(super) struct Projection {
 impl Projection {
     /// Insert one file's items into the graph and note what the passes after it
     /// need: each function's node, and the calls to link. The items are the
-    /// file's memoised ones, built (or reused) by [`super::items::file_items`];
-    /// this only inserts them, in the order they were built.
+    /// file's memoised scalar ones, built (or reused) by [`super::items::file_items`].
+    /// Attach current native coverage here, outside that persisted query, and
+    /// insert nodes in the order they were built.
     #[tracing::instrument(level = "debug", skip(self, db, graph), err(level = "warn"))]
     #[hotpath::measure(impl_type = "Projection")]
     pub(super) fn populate(
@@ -68,11 +69,43 @@ impl Projection {
                 &owned
             }
         };
+        // Coverage is a native side channel. Read it at the owned projection
+        // boundary: a nonpersisted accumulator fold underneath file_items would
+        // flatten its untracked dependency into saved file memos and lose reuse.
+        let written = super::file_functions::functions_of_file(
+            db,
+            super::queries::FileKey::new(db, file, path.to_path_buf()),
+        );
+        let written: HashMap<_, _> = written
+            .iter()
+            .map(|function| (*function.id(), function))
+            .collect();
         let module = graph.insert_node(file_items.module().clone());
         graph.insert_edge(graph.root(), module, EdgeKind::Contains)?;
         let mut nodes: Vec<NodeId> = Vec::with_capacity(file_items.items().len());
         for record in file_items.items() {
-            let node = graph.insert_node(record.weight().clone());
+            let mut weight = record.weight().clone();
+            if let Some(definition) = record.definition() {
+                let function = written.get(definition).ok_or_else(|| {
+                    crate::CordialError::workspace_source_facts_missing(
+                        "projected function declaration",
+                    )
+                })?;
+                let evidence = super::queries::evidence_of_written(
+                    db,
+                    *definition,
+                    *function.function(),
+                )?
+                .ok_or_else(|| {
+                    crate::CordialError::workspace_source_facts_missing("projected function evidence")
+                })?;
+                let evidence = super::queries::in_file(db, *function.function(), &evidence);
+                weight.set_attr(
+                    crate::ATTR_SEMANTIC_FUNCTION,
+                    serde_json::to_value(evidence)?,
+                );
+            }
+            let node = graph.insert_node(weight);
             let parent = record.parent().map_or(module, |index| nodes[index]);
             graph.insert_edge(parent, node, EdgeKind::Contains)?;
             if let Some(range) = record.function() {

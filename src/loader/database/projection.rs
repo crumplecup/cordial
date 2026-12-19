@@ -126,7 +126,7 @@ impl SourceDatabase {
             if self.prime_function_evidence() {
                 self.evidence_done();
             }
-            self.audit_reused_evidence();
+            self.audit_reused_evidence()?;
             self.evict_regenerable("evidence");
             drop(evidence);
             crate::process_memory::log("function evidence primed");

@@ -2,7 +2,8 @@
 //!
 //! Projecting a file into the graph read its syntax, built a weight for every
 //! item (names, lines, qualified paths, the function's syntax facts, its semantic
-//! evidence as JSON) and inserted the nodes. Everything but the insertion is a
+//! scalar evidence as JSON) and inserted the nodes. Native coverage is attached
+//! at the owned projection boundary. Everything else but the insertion is a
 //! function of the file's text and of what its functions resolve to, so it is
 //! computed here once and kept: a session builds it again only for a file that
 //! changed, or whose functions' evidence did. The projection then only inserts the
@@ -530,12 +531,11 @@ fn collect_function(
             semantic: None,
         });
     };
-    let facts = queries::evidence_of(db, definition)
-        .as_ref()
+    let facts = queries::scalar_evidence_of(db, definition)
         .ok_or_else(|| CordialError::workspace_source_facts_missing("semantic function source"))?;
     Ok(FunctionFacts {
         syntax,
-        semantic: Some(queries::in_file(db, definition, facts)),
+        semantic: Some(queries::in_file(db, definition, &facts)),
     })
 }
 

@@ -190,6 +190,12 @@ pub struct SemanticFunction {
     #[new(default)]
     #[setters(generate)]
     incomplete: bool,
+    /// Native query coverage, including reachable source functions. Absent in
+    /// older evidence and scalar query results; absence does not mean complete.
+    #[new(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[setters(generate)]
+    coverage: Option<super::SemanticCoverage>,
 }
 
 /// A part of a function's facts that two versions of them can differ in. Calls say how.
@@ -227,6 +233,8 @@ pub enum FactPart {
     ReachableResultErrors,
     /// Whether resolution was incomplete.
     Incomplete,
+    /// The typed coverage inventory changed independently of scalar facts.
+    Coverage,
 }
 
 impl SemanticFunction {
@@ -252,6 +260,7 @@ impl SemanticFunction {
             (same_count && pairs().any(|(a, b)| a.callee != b.callee), FactPart::CallsCallee),
             (self.reachable_result_errors != other.reachable_result_errors, FactPart::ReachableResultErrors),
             (self.incomplete != other.incomplete, FactPart::Incomplete),
+            (self.coverage != other.coverage, FactPart::Coverage),
         ]
         .into_iter()
         .filter_map(|(differs, part)| differs.then_some(part))
@@ -301,6 +310,7 @@ impl SemanticFunction {
                 short(&other.reachable_result_errors)
             ),
             FactPart::Incomplete => format!("{} -> {}", self.incomplete, other.incomplete),
+            FactPart::Coverage => format!("{} -> {}", short(&self.coverage), short(&other.coverage)),
         }
     }
 }
@@ -388,6 +398,7 @@ impl SemanticFunction {
         map: &mut impl FnMut(SemanticItemId) -> SemanticItemId,
     ) -> Self {
         self.definition = map(self.definition);
+        self.coverage = self.coverage.as_ref().map(|coverage| coverage.map_identities(map));
         self.output = self.output.map_identities(map);
         for call in &mut self.calls {
             if let SemanticCallTarget::Function(target) = call.target {

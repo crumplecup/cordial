@@ -14,7 +14,7 @@ use tracing::instrument;
 use super::SourceDatabase;
 use super::item_key::{self, ItemKey};
 use super::prime::crate_functions;
-use super::queries::{self, FunctionKey, function_evidence};
+use super::queries;
 use ra_ap_hir::Crate;
 
 /// How many reused functions are computed again, at most.
@@ -25,9 +25,9 @@ impl SourceDatabase {
     /// when this run has computed any, and say what differs.
     #[instrument(level = "debug", skip(self))]
     #[hotpath::measure(impl_type = "SourceDatabase")]
-    pub(super) fn audit_reused_evidence(&self) {
+    pub(super) fn audit_reused_evidence(&self) -> crate::CordialResult<()> {
         if !self.reuses_across_edits() {
-            return;
+            return Ok(());
         }
         // The warm-up's own query is computed by every restored run: more than that is an edit.
         let computed = queries::computed_count();
@@ -37,7 +37,7 @@ impl SourceDatabase {
                 computed,
                 "nothing was computed again, so nothing reused needs checking"
             );
-            return;
+            return Ok(());
         }
         attach_db(&self.db, || {
             let mut reused: Vec<String> = Vec::new();
@@ -61,8 +61,8 @@ impl SourceDatabase {
                 };
                 let function = present.function();
                 audited += 1;
-                let saved = present.evidence(&self.db);
-                let fresh = function_evidence(&self.db, FunctionKey::new(&self.db, function));
+                let saved = present.evidence(&self.db)?;
+                let fresh = queries::local_evidence(&self.db, function)?;
                 if saved != fresh {
                     tracing::error!(
                         target: "cordial::audit",
@@ -85,6 +85,7 @@ impl SourceDatabase {
                 reused.len(),
                 mismatched.len()
             ));
-        });
+            Ok(())
+        })
     }
 }

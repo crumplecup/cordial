@@ -1,0 +1,445 @@
+# Using the fork engines to strengthen Cordial's abstractions
+
+Architecture and adoption plan, 2026-12-18. The implementation checkpoint below
+records the first coverage pilot; the remaining sections describe proposed work.
+No performance improvement is claimed. The five
+[open fork issues](../issues/README.md) remain separate work.
+
+The inspected revisions are Cordial `dd086683`, Salsa `detached-handle` at
+`757c9e037a9825c02917558486ffad9ef60cbdda`, and rust-analyzer `persistence` at
+`36c3e15f09f406456c5a2eeb32004f8a24303407`. Links to fork sources assume the
+neighboring checkouts under `~/repos/`.
+
+## Direction
+
+The forks let Cordial carry evidence through its APIs: which database owns a
+handle, whether a declaration exists in the current context, which query read
+a value, and what keeps a borrowed solver value alive. Cordial should establish
+those facts at a boundary and retain them in the types used inside that boundary.
+That can replace repeated validation, ambiguous fallback states, and some
+defensive panic handling with operations whose prerequisites are already met.
+
+This also changes the shape of analysis. A query can return a small semantic
+answer while contributing richer evidence about its coverage. Native accumulators
+give that evidence its own incremental and persistence behavior. A better engine
+therefore enables more precise abstractions, as well as potential reductions in
+copying, repeated reads, and retained memory. Each performance claim still needs
+measurement.
+
+The existing shared IR remains the boundary for probes, assessors, reporters, and
+apply. Native facts and evidence must reach it through the loader. Consumers
+should not each open an RA session or reconstruct missing facts from source.
+
+| Boundary | Current representation | Proposed direction |
+| --- | --- | --- |
+| Analysis coverage | `SemanticFunction::incomplete`, plus more precise gaps in some downstream IR | Native contributions with typed reasons and provenance; tracked, domain-specific coverage summaries |
+| Item identity and availability | String descriptors, numeric IDs, and `Present<'db>` | Structured portable identity; database-bound keys; presence valid for one context |
+| Query dependency reads | Ordinary query calls and references | Branded sessions and query-read evidence where reuse across a hot loop warrants it |
+| Solver values | Borrowed RA types, projected into owned semantic facts | Preserve native borrowing throughout reasoning; project once into the facts consumers need |
+| Context transitions | A mutable flip session with runtime state checks | Explicit read and transition phases; owned batches cross the boundary |
+| Call provenance | Byte ranges, expansion flags, and an expansion-only sentinel | Tagged source origins and call forms with valid payloads for each case |
+
+## 1. Make analysis coverage a native query output
+
+### What the fork provides
+
+The [accumulator contract](../../../salsa/src/accumulator.rs) explicitly separates
+contributions from a query's return value. Reexecution replaces contributions
+even when the returned value compares equal. Retrieval follows the native
+contributor graph, including cached descendants. Persisted contributions decode
+lazily, and contribution headers can remain usable after return-value eviction.
+Live retained variants preserve their own contributions; eligible persisted
+variants can retain them across restart.
+
+These properties matter directly to Cordial. A function can still have the same
+return contract while the explanation of its incomplete analysis changes. A
+scalar fingerprint cutoff must not hide that change. The fork maintains an
+independent contributor lane for exactly this situation.
+
+This is stronger than collecting messages in a process-global vector. It also
+avoids putting every explanation in the main return value and making unrelated
+consumers sensitive to changes in those explanations.
+
+### Where Cordial can use it
+
+In [semantic queries](../../src/loader/database/queries.rs), body walking turns
+several distinct conditions into `incomplete = true`: unsupported types, missing
+bodies, generated source, nested constructs, macro boundaries, and unresolved
+calls. Some uncertainty is already represented more precisely by
+[`ErrorFamilyGapReason`](../../src/ir/error_family.rs) and
+[`SourceCallResolution`](../../src/ir/source_calls.rs). Those are useful models
+to extend rather than replace with another parallel uncertainty vocabulary.
+
+A first contribution type should describe a semantic coverage gap, with:
+
+- A typed reason, preserving distinctions that affect a consumer's decision.
+- Its analysis domain and owner, so a call-resolution gap does not automatically
+  invalidate an unrelated signature fact.
+- Source provenance, including expansion provenance when no written range exists.
+- Portable identity sufficient to map the evidence into the current IR snapshot.
+
+The contribution must own its data: Salsa accumulators require `'static` values.
+Borrowed HIR types and database-lifetime handles cannot be retained in it. An
+owned numeric ID alone is also insufficient for persistence unless its database
+lineage and remapping are accounted for.
+
+For a semantic root, retrieve native contributions and fold them into a narrow,
+tracked coverage summary. When completeness controls a finding or an edit, that
+summary must participate in the decision's dependencies. Moving `incomplete`
+out of the return value without making its replacement dependency visible would
+allow stale optimistic answers. The useful separation is between rich coverage
+evidence and the small coverage decision a particular consumer needs.
+
+The first implementation can keep the existing conservative boolean, populate
+typed gaps alongside it, and check their relationship. Later, derive the
+boolean or replace its uses with domain-specific coverage decisions once every
+producer and consumer has an explicit contract.
+
+### Important integration constraints
+
+**Preserve the fused extraction and projection boundaries.**
+[File extraction](../../src/loader/database/scan_queries.rs) parses once and
+returns several collectors' facts; persisted projections retain independent
+equality cutoffs. One accumulator emitted inside that shared extraction would
+make all its contributions transitively reachable from every projection. Tag
+and filter by domain, or introduce appropriately scoped producer wrappers.
+Do not let a shared parse turn one collector's gap into every collector's gap.
+Some collector failures currently become `None` before a fallback collection;
+owned failure facts could preserve that distinction without reparsing. I/O,
+cancellation, and storage failures still need an operational error path.
+
+**Account for the separate result store.** `persisted_evidence` can return a
+saved result through [the process result store](../../src/result_store.rs)
+without calling the native producers. Adding an accumulator only inside
+`direct_facts` would lose evidence on that path. A viable pilot stores a portable
+bundle of semantic facts and coverage evidence, remaps both, and emits the saved
+contributions while the tracked query is active. The native computation path
+must emit the same logical evidence without duplicating it. Converging that
+store with native Salsa persistence is a larger possible follow-up, not a
+prerequisite disguised as a small accumulator change.
+
+**Keep attribution explicit.** Native traversal visits a shared producer once;
+it does not deduplicate equal payloads from different producers. Nor does it
+automatically explain which call path made a shared gap relevant to a root.
+Cordial's iterative reachability walk still owns recursive call-graph traversal,
+root attribution, and semantic set formation. Accumulators do not replace that
+algorithm or make Salsa fixpoint cycles accept contributions.
+
+**Use fallible reads at the application boundary.** The fork exposes
+`try_accumulated` with a typed
+[`AccumulatorReadError`](../../../salsa/src/accumulator/error.rs).
+Preserve its source chain. The infallible alternative can panic on decoding
+failure, and accumulating outside an active tracked query also panics. The
+fallible API addresses accumulator decoding, not every possible query failure.
+
+**Measure the verification tradeoff.** The
+[database verification contract](../../../salsa/src/database.rs) says registering
+native accumulators makes closure verification use ordinary verification
+without query execution instead of dependency flattening. This preserves
+independent diagnostic changes. It also means adoption can affect saved-memo
+verification beyond the pilot's payload size. Record restore time, verification
+work, snapshot size, and the fork's `accumulator_payload_replays`,
+`accumulator_graph_replays`, and `native_only_variants` counters. Explicitly own
+the accumulator feature requirement in Cordial rather than relying on feature
+unification through dependencies.
+
+Execution counters and progress reporting should remain execution telemetry.
+Accumulated evidence can be retrieved from a cache hit; it is not a record of
+which work executed during this run.
+
+## 2. Separate identity, database ownership, and current presence
+
+The existing [`Present<'db>`](../../src/loader/database/queries.rs) is a useful
+start: an interned identity does not itself prove that a function is declared
+under the current cfg. Its constructors check declaration membership before
+exposing evidence operations.
+
+However, a lifetime shared by a handle and a database does not establish that
+they belong to the same database. Nor does an identity that was present before
+a context change establish presence afterward. These are different facts and
+should have different representations:
+
+1. **Portable item identity:** enough structured information to locate an item
+   after restore, with an explicit unresolved outcome when it no longer exists.
+2. **Database-bound key:** a live native identity belonging to one storage.
+3. **Present item:** a database-bound key whose declaration has been checked in
+   the current context read phase.
+
+[`ItemKey`](../../src/loader/database/item_key.rs) currently interns a packed
+descriptor string; parsing that string recovers file, crate, location, and macro
+ancestry. Make those distinctions structured fields or an enum before interning,
+and encode them canonically at the persistence boundary. Existing `Site` and
+`Made` distinctions are a starting point. Generated and source-less items need
+their own identity policies; a newtype does not make an unstable source location
+stable across arbitrary edits.
+
+Keep dense numeric IDs in the owned IR when useful, but bind their interpretation
+to the snapshot and identity dictionary. The existing
+[`SemanticSnapshot`](../../src/ir/semantic.rs) already distinguishes provenance
+from permission to write; preserve that distinction.
+
+Salsa's [`Session`, `Branded`, and `Detached`](../../../salsa/src/session.rs)
+provide the native storage boundary. A fresh session brand prevents keys escaping
+or crossing sessions. Adoption checks a raw key at entry; reads within the session
+can then use that evidence. Start with Cordial-owned Salsa keys such as `FileKey`
+and `ItemKey`, rather than assuming every HIR wrapper supports the same API.
+
+`Detached` is useful for owned handles crossing host boundaries within a live
+process. It includes a storage nonce; it is not a portable descriptor or a
+cross-process identity format. Native adoption and attachment still contain
+checks that can panic for invalid handles. A Cordial boundary must establish
+their preconditions or expose an appropriate failure before invoking them.
+
+A present-item capability should retain the actual session/context capability,
+rather than accept an arbitrary database argument that happens to share its
+lifetime. The context capability must also prevent mutation while it is live.
+This can remove repeated membership validation inside that phase. It does not
+repair the open removed-module verification failure: that path touches a native
+key before Cordial's query body can perform its presence check.
+
+## 3. Carry dependency evidence into repeated query reads
+
+The fork's `with_query` and `Seared` API represent a further fact: a value has
+already been read as a dependency of this tracked query. The
+[session query tests](../../../salsa/tests/session_seared.rs) demonstrate
+reusing that read through a loop without repeating the query lookup, while
+retaining invalidation when the input changes.
+
+This is worth evaluating in repeated module, declaration, and body analysis.
+Read shared native facts once in the tracked query, retain the query-read proof,
+and pass it through helper operations. Passing a value obtained outside the
+query is not equivalent: it does not automatically register that dependency.
+
+Use this where profiling identifies repeated reads. Cordial already hoists some
+references, and those loops may have little to gain. The abstraction's value is
+that it makes the dependency relationship explicit without requiring each helper
+to reconstruct it; faster execution is a hypothesis to test.
+
+For parallel harvesting, the fork's `with_movement` shares a brand across scoped
+workers using cloned handles. Cancellation propagates to the outer operation.
+Workers should return owned batches and merge them only after successful
+completion: cancellation does not roll back mutations to a captured IR graph.
+Salsa's attachment and RA's attachment for lazily decoded solver values are
+separate requirements; a Cordial wrapper needs to satisfy both.
+
+## 4. Reason with borrowed solver types, then project once
+
+RA's current `Type<'db>`, `Callable<'db>`, solver types, regions, constants, and
+argument slices encode how long their pooled storage remains readable. The
+[`Uncollects` contract](../../../rust-analyzer/crates/hir-ty/src/next_solver/interner.rs)
+provides evidence that collection cannot invalidate those borrows. This makes
+plain borrowed reads possible in places formerly requiring ownership machinery.
+
+Cordial should keep these native types through the reasoning phase, then produce
+the smallest owned fact its IR consumers need. Avoid repeated conversion to
+strings or prematurely reducing a type to `Unsupported`. For example, current
+[type projection](../../src/loader/database/types.rs) deliberately rejects
+generic ADTs. A consumer that needs nominal identity plus selected arguments
+could receive a bounded structural representation of those facts, with an
+explicit gap where normalization or resolution is unavailable. The lifetime
+changes make richer analysis easier to hold safely; they do not establish the
+semantic correctness of normalization or trait resolution by themselves.
+
+Keep separate the contracts for cross-revision values, GC retention, and
+immutability. The fork's structural `SalsaValue`, `Retained`, and `Immutable`
+derives prove different things. Use the appropriate supported derive and native
+handle tracing when extending query payloads. Making a wrapper `'static` through
+lifetime erasure or adding an unchecked trait implementation would discard the
+benefit of this engine upgrade. RA's interner also has thread affinity: construct
+the interner within an attached worker rather than moving it between threads.
+
+This phase structure creates an opportunity for real memory reclamation.
+Cordial's [eviction code](../../src/loader/database/eviction.rs) drops memo
+payloads, but that does not itself collect all solver pool entries. Production
+code currently has no `collect_ty_garbage` call. At a quiescent boundary, after
+borrowed outputs and worker clones have been released, evaluate RA's collection
+through `Exclusive`.
+
+Collection additionally needs the process-wide `Sole` proof. Other database
+instances, including saved or scratch databases, can prevent it; the
+[GC report](../../../rust-analyzer/crates/intern/src/gc.rs) records whether
+collection actually happened. A failed attempt can still pay the tracing cost.
+Measure live pool counts, peak memory, collection time, and subsequent query
+work before choosing a policy. Do not insert collection after every file or
+promise an RSS reduction merely because memo eviction ran.
+
+## 5. Make a cfg read phase an explicit capability
+
+The current [flip session](../../src/loader/database/contexts/flip.rs) owns cfg
+changes, map rebuilding, query harvesting, variant retention, and restoration.
+Its runtime state represents several stages of one protocol.
+
+A callback or typestate interface can expose a context read phase that owns a
+native session and brands its present items. That phase produces an owned batch.
+Only after all borrowed facts have expired may Cordial capture variants, evict,
+collect where possible, or write the next cfg state. Capture must retain the
+current ordering: variants are kept after the final queries while that cfg is
+still in force.
+
+This makes it difficult to accidentally carry a context-specific presence proof
+or borrowed solver value into the next context. It also offers a place to remove
+state flags or `Option` checks when the public phase type already guarantees the
+state. Identity can persist across contexts; membership must be re-established.
+
+Use an explicit finishing path that handles cancellation and errors. Restoration
+that can query, fail, or panic is not automatically made safe by hiding it in
+`Drop`. The two deferred cfg issues still require their own engine fixes:
+phase types do not improve per-atom dependency granularity or canonicalize set
+serialization.
+
+## 6. Replace ambiguous source and call states with valid alternatives
+
+Semantic body walking currently uses `usize::MAX` as the range for calls that
+exist only in an expansion, alongside expansion flags and written ranges. A
+tagged origin can distinguish a written call, an expanded call attributed to a
+written invocation, and an expansion-only call. Each case carries the location
+information it actually has. Consumers can then request an editable written
+range explicitly instead of interpreting a sentinel as a byte offset.
+
+Similarly, `SemanticCall` keeps its target, output contract, and optional callee
+as separate fields. A resolved-function variant could carry identity and callee
+facts together; other callable and unresolved variants could carry their own
+payloads and reasons. This rules out combinations that constructors currently
+have to keep consistent. Preserve legitimate cases where a native target exists
+but some callee facts remain unavailable; distinguish that state explicitly.
+
+These changes fit the fork's approach even where no new fork API is required.
+They should strengthen the existing digest and provenance checks before edits,
+not turn generated or unresolved calls into apparently editable source.
+
+## Adoption order and acceptance
+
+### First slice: coverage evidence for semantic function analysis
+
+Introduce one persisted, owned coverage contribution and a tracked coverage fold
+alongside the existing semantic result. Connect it through native computation,
+the external result-store handoff, and shared IR enrichment. Keep the current
+conservative behavior while comparing the richer evidence. This exercises a
+capability specifically designed into the fork without first redesigning every
+identity or context API.
+
+Acceptance should demonstrate:
+
+- A changed gap with an equal semantic return value reaches the coverage consumer;
+  an unaffected semantic projection remains reusable.
+- Removing a gap removes its contribution, including after save/restore, cfg
+  variant reuse, and return-value eviction.
+- A shared producer is visited once through a diamond; equal payloads from
+  distinct producers and root-specific attribution have defined behavior.
+- Native restore and the external result-store path yield equivalent facts and
+  coverage, including correctly remapped identities.
+- A gap in one collector does not contaminate an unrelated projection.
+- A decoding failure stays a typed operational error, and a failed/cancelled
+  batch publishes no partial IR changes.
+- Cold/warm analysis, restore/verification work, saved bytes, and retained memory
+  are compared with the pre-accumulator baseline. Explain regressions rather
+  than adjusting performance expectations to accommodate them.
+
+The fork already has targeted evidence for backdating, ordering, persistence,
+variant reuse, and eviction in
+[its accumulator tests](../../../salsa/tests/salsa_accumulator_persistence.rs)
+and [equal-return changes](../../../salsa/tests/accumulated_backdate.rs).
+Those tests were read for this analysis; they were not rerun here. Cordial needs
+integration tests at its own store, projection, context, and IR boundaries.
+
+### Coverage pilot implementation checkpoint
+
+The loader now emits a persisted native `CoverageGap` from semantic producers.
+The owned IR exposes `SemanticCoverage`, with one `SemanticGap` per function and
+reason. The scope is function contracts and the source-call inventory, including
+reachable source functions; it does not establish coverage of unrelated analyses
+or permission to apply an edit. Reasons distinguish unsupported outputs, missing
+and generated bodies, nested functions, closures, macro boundaries, unresolved
+calls, other callables, and unavailable reachable facts. Attribution identifies
+the producer; an unavailable reachable function is attributed to its root.
+Repeated equal reasons from one producer are normalized; different owners remain
+distinct. Source ranges and full call-path explanations are follow-up work.
+
+`SemanticFunction::incomplete` keeps its existing conservative behavior. Coverage
+is optional so older serialized IR remains readable with unknown coverage. An
+explicit empty inventory means complete only within this bounded domain. Scalar
+semantic queries return their original facts without attached coverage; native
+contributions have their own lane. Narrow tracked folds perform the fallible
+accumulator reads and backdate unchanged inventories within a live database.
+The folds are read at the owned projection boundary, outside persisted file
+queries. The fork marks accumulator reads untracked; a nonpersisted fold under a
+persisted file query also flattens that dependency when saved, making the restored
+file query rerun. The existing per-file restore-reuse test caught that placement
+error; keeping the scalar file memo independent avoids it.
+
+The ordinary projection uses the shared persisted function inventory, and cfg
+harvesting uses its current written functions, to attach folded coverage before
+publishing semantic facts to the shared IR. Identity remapping includes gap owners. The
+process result store keeps scalar facts, contributions, and the descriptions of
+every identity in a versioned payload. Reading that payload remaps owners and
+re-emits contributions inside the persisted query. Old scalar-only payloads and
+payloads with incomplete identity dictionaries cause recomputation. Store writes
+take place after the fold, outside the scalar query. Native saved databases are
+already guarded by the executable fingerprint, so an older build's memos are
+not treated as a complete contribution inventory by this build.
+
+Accumulator read failures remain typed operational errors, with the native
+`AccumulatorReadError`, its codec cause, and its original read location retained.
+They do not become empty inventories or domain gaps. The reuse audit compares
+coverage as well as scalar facts. Tracing inventories request only the scalar
+facts they consume.
+
+The removal regression also exposed a Cordial lifecycle distinction: an allocated
+tracked block can outlive its declaration in the current source. The settle pass
+now checks membership in the fork's current AST-ID map before asking for that
+block's definition map. This preserves the full nested-function removal test
+without catching a panic or weakening the expected result. It does not resolve
+the separately recorded removed-module verification issue.
+
+Integration verification is in `tests/semantic_coverage.rs`; the existing semantic
+backend, macro, instrumented-call, and saved-state tests supply compatibility and
+reuse checks. Runtime, retained-memory, eviction, and snapshot-size comparisons
+against a build without the accumulator are still required before claiming a
+performance gain. Broader coverage domains and replacing boolean-based consumer
+decisions remain later adoption work.
+
+Validation on 2026-12-18:
+
+- `cargo check --locked --all-targets` passed.
+- `semantic_coverage` passed all five tests, covering equal-scalar edits,
+  diamonds/cycles, removal, native restore, cfg owner remapping, fresh-process
+  contribution replay, old store payload recomputation, and native error chains.
+- `semantic_backend` (one), `macro_calls` (four), and `instrumented_calls` (three)
+  passed against the final projection boundary.
+- The three `saved_state` tests matching `a_restored_run` passed unchanged:
+  per-file collectors and semantic evidence stay reused, unchanged restores do
+  not rewrite snapshots, and edited runs remain correct and save new state.
+- New files passed targeted `rustfmt --check`; `git diff --check` passed.
+  Whole-repository formatting still reports existing drift and was not rewritten.
+
+Test binaries ran serially through the local Cargo runner configuration at
+`target/test-memory-limit.toml`, with `MemoryMax=16G`, `MemorySwapMax=0`, and
+`TMPDIR` forced to the disk-backed `target/test-tmp` directory. The restore-reuse
+run stayed below the cap with no limit or OOM events. The existing engine issue
+assertions remain enabled; this checkpoint does not claim the full suite is
+green or resolve the issues recorded under `docs/issues/`.
+
+### Following slices
+
+1. Structure item descriptors and source origins, preserving the existing
+   persistence/remapping and edit-safety contracts.
+2. Introduce a branded context-read API around current harvesting, returning
+   owned batches before transitions. Resolve lifecycle details before removing
+   existing checks.
+3. Pilot query-read evidence in a measured hot loop, and richer borrowed type
+   reasoning for one consumer that currently loses useful facts.
+4. Add a measured quiescent collection policy only after database residency and
+   `Sole` availability are understood.
+
+Stable fingerprinting and cutoff registration also deserve typed boundaries.
+The current [registration layer](../../src/loader/database/def_map_cutoff.rs)
+associates query names through strings. A Cordial wrapper can centralize those
+associations; making their relationship compiler-checked would require a
+corresponding typed fork API. A typed hash still needs an exhaustive, stable
+semantic fingerprint. Neither naming improvements nor accumulator adoption
+substitute for fixing the open fingerprint and restore regressions.
+
+The intended outcome is a loader that holds native proofs while doing semantic
+work and emits portable facts with explicit coverage into the IR. That offers
+more precise decisions with fewer reconstructed prerequisites, while preserving
+Cordial's single collection path and conservative editing guarantees.

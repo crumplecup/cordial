@@ -9,8 +9,12 @@ use tracing::instrument;
 
 use crate::ir::SemanticCallee;
 use crate::{SemanticCall, SemanticCallTarget, SemanticFunction, SemanticReturnContract};
+use crate::{CordialResult, SemanticGapReason};
 
 use super::{identity, recording, types};
+
+mod coverage;
+use coverage::gap;
 
 #[salsa::db]
 pub(crate) trait SemanticDatabase: salsa::Database {
@@ -231,10 +235,20 @@ fn collect_direct(db: &RootDatabase, function: Function) -> Option<DirectFacts> 
     tracing::debug!(target: "cordial::semantic::queries", function = label.as_str(), query = "direct", "semantic query executed");
     let krate = function.module(db).krate(db);
     let output = types::return_contract(&sema, krate, &function.ret_type(db));
+    let definition = types::identity(db, function.into());
     // An attribute macro generated this function. Its body's ranges are expansion
     // coordinates, not the original file's, so its calls stay an explicit gap.
     let expanded = source.file_id.is_macro();
     let mut incomplete = types::incomplete(&output) || source.value.body().is_none() || expanded;
+    if types::incomplete(&output) {
+        gap(db, definition, SemanticGapReason::UnsupportedOutput);
+    }
+    if source.value.body().is_none() {
+        gap(db, definition, SemanticGapReason::MissingBody);
+    }
+    if expanded {
+        gap(db, definition, SemanticGapReason::GeneratedBody);
+    }
     let mut calls = Vec::new();
     let mut source_targets = Vec::new();
     if let Some(body) = source.value.body() {
@@ -244,6 +258,7 @@ fn collect_direct(db: &RootDatabase, function: Function) -> Option<DirectFacts> 
             calls: &mut calls,
             targets: &mut source_targets,
             incomplete: &mut incomplete,
+            definition,
             expansion: expanded,
             anchor: usize::from(source.value.syntax().text_range().start()),
         };
@@ -266,7 +281,7 @@ fn collect_direct(db: &RootDatabase, function: Function) -> Option<DirectFacts> 
         );
     }
     Some(DirectFacts {
-        facts: SemanticFunction::new(types::identity(db, function.into()), label, output)
+        facts: SemanticFunction::new(definition, label, output)
             .with_result_recording(recording::result_recording(&sema, function))
             .with_formatting_role(recording::formatting_role(&sema, function))
             .with_macro_calls(identity::macro_calls(&sema, &source.value))
@@ -286,6 +301,7 @@ struct BodyWalk<'a, 'db> {
     calls: &'a mut Vec<SemanticCall>,
     targets: &'a mut Vec<Function>,
     incomplete: &'a mut bool,
+    definition: crate::SemanticItemId,
     /// The body is a macro's expansion, so no range in it is a file coordinate.
     expansion: bool,
     /// Where the function starts in its file: the ranges are recorded relative to it, so text
@@ -334,6 +350,7 @@ impl BodyWalk<'_, '_> {
             };
             if ast::Fn::can_cast(node.kind()) {
                 *self.incomplete = true;
+                gap(self.sema.db, self.definition, SemanticGapReason::NestedFunction);
                 walk.skip_subtree();
                 continue;
             }
@@ -341,12 +358,14 @@ impl BodyWalk<'_, '_> {
             // them as if they ran in its own flow.
             if ast::ClosureExpr::can_cast(node.kind()) {
                 *self.incomplete = true;
+                gap(self.sema.db, self.definition, SemanticGapReason::Closure);
             }
             if let Some(invoked) = ast::MacroCall::cast(node.clone()) {
                 // A macro call hides code from the function's own contract, so the
                 // function stays incomplete; what rust-analyzer can expand still
                 // contributes its calls to reachability.
                 *self.incomplete = true;
+                gap(self.sema.db, self.definition, SemanticGapReason::MacroInvocation);
                 walk.skip_subtree();
                 if let Some(expansion) = self.sema.expand_macro_call(&invoked) {
                     let range = invocation.unwrap_or_else(|| invoked.syntax().text_range());
@@ -367,6 +386,14 @@ impl BodyWalk<'_, '_> {
             );
             *self.incomplete |=
                 !matches!(target, SemanticCallTarget::Function(_)) || types::incomplete(&output);
+            match target {
+                SemanticCallTarget::Unresolved => gap(self.sema.db, self.definition, SemanticGapReason::UnresolvedCall),
+                SemanticCallTarget::OtherCallable => gap(self.sema.db, self.definition, SemanticGapReason::OtherCallable),
+                SemanticCallTarget::Function(_) => {}
+            }
+            if types::incomplete(&output) {
+                gap(self.sema.db, self.definition, SemanticGapReason::UnsupportedOutput);
+            }
             let (start, end) = self.range_of(node.text_range(), invocation);
             self.calls
                 .push(SemanticCall::new((start..end).into(), target, output).with_callee(callee));
@@ -465,28 +492,20 @@ fn persisted_evidence<'db>(
         .map(|_| super::item_key::key_text(db.root_database(), key));
     if let (Some(store), Some(description)) = (&store, &description)
         && let Some(bytes) = store.get(crate::result_store::EVIDENCE, description)
-        && let Some(kept) = super::item_key::evidence_from_stored(db.root_database(), &bytes)
+        && let Some((kept, gaps)) = super::item_key::evidence_from_stored(db.root_database(), &bytes)
     {
         tracing::trace!(
             target: "cordial::results",
             description = %description,
             "the evidence was found in the store"
         );
+        for contribution in gaps {
+            coverage::emit(db, contribution);
+        }
         return kept;
     }
-    let evidence = super::item_key::function_of(db, key)
-        .and_then(|function| function_evidence(db, FunctionKey::new(db, function)).clone());
-    if let (Some(store), Some(description)) = (&store, &description) {
-        match super::item_key::evidence_to_stored(db.root_database(), &evidence) {
-            Some(bytes) => store.put(crate::result_store::EVIDENCE, description, &bytes),
-            None => tracing::warn!(
-                target: "cordial::results",
-                description = %description,
-                "the evidence could not be kept in the store"
-            ),
-        }
-    }
-    evidence
+    super::item_key::function_of(db, key)
+        .and_then(|function| function_evidence(db, FunctionKey::new(db, function)).clone())
 }
 
 /// `facts`, the evidence of `function`, with the ranges of its calls as coordinates of its file.
@@ -580,24 +599,56 @@ impl<'db> Present<'db> {
     }
 
     /// Its saved evidence: from the persisted query, so that a restored database can answer without computing it.
-    pub(super) fn evidence(self, db: &'db dyn SemanticDatabase) -> &'db Option<SemanticFunction> {
-        persisted_evidence(db, self.key)
+    pub(super) fn evidence(self, db: &'db dyn SemanticDatabase) -> CordialResult<Option<SemanticFunction>> {
+        let facts = persisted_evidence(db, self.key);
+        let Some(facts) = facts else { return Ok(None) };
+        let coverage = coverage::persisted(db, self.key)?;
+        // Gather and write the auxiliary lane outside the scalar query. Reading
+        // accumulators must not make persisted_evidence itself untracked.
+        if let Some(store) = crate::result_store::current() {
+            let description = super::item_key::key_text(db.root_database(), self.key);
+            match super::item_key::evidence_to_stored(db.root_database(), &Some(facts.clone()), coverage.gaps()) {
+                Some(bytes) => {
+                    if store.get(crate::result_store::EVIDENCE, &description).as_deref() != Some(bytes.as_slice()) {
+                        store.put(crate::result_store::EVIDENCE, &description, &bytes);
+                    }
+                }
+                None => tracing::warn!(target: "cordial::results", %description, "the evidence could not be kept in the store"),
+            }
+        }
+        Ok(Some(facts.clone().with_coverage(Some(coverage))))
     }
 }
 
-/// What a function that is not there has: nothing.
-static NO_EVIDENCE: Option<SemanticFunction> = None;
+#[instrument(level = "trace", skip(db, function), err(level = "warn"))]
+pub(super) fn local_evidence(db: &dyn SemanticDatabase, function: Function) -> CordialResult<Option<SemanticFunction>> {
+    let key = FunctionKey::new(db, function);
+    let Some(facts) = function_evidence(db, key) else { return Ok(None) };
+    let coverage = coverage::local(db, key)?;
+    Ok(Some(facts.clone().with_coverage(Some(coverage))))
+}
+
+/// Scalar consumers such as tracing inventories do not need the coverage lane.
+/// Presence is checked before asking a persisted query to verify its memo.
+#[instrument(level = "trace", skip(db, function))]
+pub(super) fn scalar_evidence_of(db: &dyn SemanticDatabase, function: Function) -> Option<SemanticFunction> {
+    match Present::of_function(db, function) {
+        Ok(present) => persisted_evidence(db, present.key).clone(),
+        Err(Absent::Unfound) => function_evidence(db, FunctionKey::new(db, function)).clone(),
+        Err(Absent::Undeclared) => None,
+    }
+}
 
 /// [`evidence_of`] a function that was just found written in its file, by the key it was found by: what describes it and what looks whether it is written still are
 /// not asked again, which for a file nothing changed parses it.
 #[instrument(level = "trace", skip(db, function))]
-pub(super) fn evidence_of_written<'db>(db: &'db dyn SemanticDatabase, id: crate::SemanticItemId, function: Function) -> &'db Option<SemanticFunction> {
+pub(super) fn evidence_of_written(db: &dyn SemanticDatabase, id: crate::SemanticItemId, function: Function) -> CordialResult<Option<SemanticFunction>> {
     match Present::of_written(db, super::item_key::key_for(id), function) {
         Ok(present) => present.evidence(db),
-        Err(Absent::Unfound) => function_evidence(db, FunctionKey::new(db, function)),
+        Err(Absent::Unfound) => local_evidence(db, function),
         Err(absent) => {
             tracing::trace!(target: "cordial::semantic::identity", %absent, "a function the state in force does not have has no evidence");
-            &NO_EVIDENCE
+            Ok(None)
         }
     }
 }
@@ -606,10 +657,10 @@ pub(super) fn evidence_of_written<'db>(db: &'db dyn SemanticDatabase, id: crate:
 /// in force declares it (so a restored database can answer without computing it), from the process-local one when it cannot
 /// find it (a function a macro generated, say), and none for one the state does not declare.
 #[instrument(level = "trace", skip(db, function))]
-pub(super) fn evidence_of<'db>(
-    db: &'db dyn SemanticDatabase,
+pub(super) fn evidence_of(
+    db: &dyn SemanticDatabase,
     function: Function,
-) -> &'db Option<SemanticFunction> {
+) -> CordialResult<Option<SemanticFunction>> {
     let root = db.root_database();
     match Present::of_function(db, function) {
         Ok(present) => present.evidence(db),
@@ -619,11 +670,11 @@ pub(super) fn evidence_of<'db>(
                 description = %super::item_key::key_text(root, super::item_key::key_of(root, ra_ap_hir::ModuleDef::Function(function))),
                 "evidence computed in this process: the description does not find this function again"
             );
-            function_evidence(db, FunctionKey::new(db, function))
+            local_evidence(db, function)
         }
         Err(absent) => {
             tracing::trace!(target: "cordial::semantic::identity", %absent, "a function the state in force does not have has no evidence");
-            &NO_EVIDENCE
+            Ok(None)
         }
     }
 }
@@ -667,6 +718,7 @@ fn collect_reachable(db: &dyn SemanticDatabase, key: FunctionKey<'_>) -> Option<
         }
         let Some(direct) = direct_facts(db, FunctionKey::new(db, function)) else {
             incomplete = true;
+            gap(db, *facts.definition(), SemanticGapReason::UnavailableCallee);
             continue;
         };
         incomplete |= *direct.facts.incomplete();

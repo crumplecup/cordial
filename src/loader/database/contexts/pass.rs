@@ -739,7 +739,7 @@ impl SourceDatabase {
                         new_here += 1;
                         time.of(Reading::Graph, || locator.record_trait_implementation(graph, id, node))?;
                     }
-                    let facts = time.of(Reading::Evidence, || evidence_of_written(&self.db, id, definition).as_ref());
+                    let facts = time.of(Reading::Evidence, || evidence_of_written(&self.db, id, definition))?;
                     // The crates are the ordinary ones, so what is asked of them is the ordinary build's
                     // own answer when the cfg changed nothing it read: the facts are kept when they are
                     // not the ordinary ones.

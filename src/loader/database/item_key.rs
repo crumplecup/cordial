@@ -267,17 +267,22 @@ pub(super) fn description_of(db: &RootDatabase, id: SemanticItemId) -> String {
 pub(super) fn evidence_to_stored(
     db: &RootDatabase,
     evidence: &Option<crate::SemanticFunction>,
+    gaps: &[crate::SemanticGap],
 ) -> Option<Vec<u8>> {
     let mut described: std::collections::BTreeMap<u64, String> = std::collections::BTreeMap::new();
+    let mut remember = |id: SemanticItemId| {
+        described.entry(id.bits()).or_insert_with(|| description(db, id));
+        id
+    };
     if let Some(function) = evidence {
-        let _ = function.clone().map_identities(&mut |id| {
-            described
-                .entry(id.bits())
-                .or_insert_with(|| description(db, id));
-            id
-        });
+        let _ = function.clone().map_identities(&mut remember);
     }
-    rmp_serde::to_vec(&(evidence, described)).ok()
+    for gap in gaps {
+        let _ = gap.map_identity(&mut remember);
+    }
+    // The version rejects earlier scalar-only entries; their missing coverage
+    // must cause recomputation rather than masquerade as a complete inventory.
+    rmp_serde::to_vec(&(1_u32, evidence, gaps, described)).ok()
 }
 
 /// The evidence a store kept, with each identity in it the number this process gives what it
@@ -286,11 +291,16 @@ pub(super) fn evidence_to_stored(
 pub(super) fn evidence_from_stored(
     db: &RootDatabase,
     bytes: &[u8],
-) -> Option<Option<crate::SemanticFunction>> {
-    let (evidence, described): (
+) -> Option<(Option<crate::SemanticFunction>, Vec<crate::SemanticGap>)> {
+    let (version, evidence, gaps, described): (
+        u32,
         Option<crate::SemanticFunction>,
+        Vec<crate::SemanticGap>,
         std::collections::BTreeMap<u64, String>,
     ) = rmp_serde::from_slice(bytes).ok()?;
+    if version != 1 {
+        return None;
+    }
     let here: std::collections::BTreeMap<u64, SemanticItemId> = described
         .into_iter()
         .map(|(was, text)| {
@@ -300,9 +310,16 @@ pub(super) fn evidence_from_stored(
             )
         })
         .collect();
-    Some(evidence.map(|function| {
-        function.map_identities(&mut |id| here.get(&id.bits()).copied().unwrap_or(id))
-    }))
+    // Every identity must have a portable description. A missing entry cannot
+    // safely fall back to bits from a different database.
+    let mut valid = true;
+    let mut remap = |id: SemanticItemId| match here.get(&id.bits()) {
+        Some(here) => *here,
+        None => { valid = false; id }
+    };
+    let evidence = evidence.map(|function| function.map_identities(&mut remap));
+    let gaps = gaps.iter().map(|gap| gap.map_identity(&mut remap)).collect();
+    valid.then_some((evidence, gaps))
 }
 
 /// What `id` describes, as text.

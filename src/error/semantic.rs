@@ -3,6 +3,22 @@
 use std::panic::Location;
 use tracing::instrument;
 
+impl From<salsa::AccumulatorReadError> for super::CordialError {
+    #[track_caller]
+    #[instrument(level = "debug", skip(source))]
+    fn from(source: salsa::AccumulatorReadError) -> Self {
+        Self::from(std::sync::Arc::new(source))
+    }
+}
+
+impl From<std::sync::Arc<salsa::AccumulatorReadError>> for super::CordialError {
+    #[tracing::instrument(level = "trace", skip(source))]
+    #[track_caller]
+    fn from(source: std::sync::Arc<salsa::AccumulatorReadError>) -> Self {
+        Self::from_kind(super::CordialErrorKind::SemanticCoverage(source))
+    }
+}
+
 /// rust-analyzer's workspace loader failed before semantic analysis began.
 #[derive(Debug, derive_getters::Getters)]
 pub struct SemanticLoadSource {

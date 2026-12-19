@@ -70,7 +70,7 @@ ra_ap_syntax = { package = "syntax", git = "https://github.com/crumplecup/rust-a
 ra_ap_vfs = { package = "vfs", git = "https://github.com/crumplecup/rust-analyzer", branch = "persistence" }
 ra_ap_cfg = { package = "cfg", git = "https://github.com/crumplecup/rust-analyzer", branch = "persistence" }
 rmp-serde = "1"
-salsa = { version = "0.28.5", default-features = false, features = ["macros", "inventory", "persistence", "statistics"] }
+salsa = { version = "0.28.5", default-features = false, features = ["macros", "inventory", "persistence", "statistics", "accumulator"] }
 anyhow = "1"
 redb = "4.6.0"
 tokio = { version = "1.54.1", default-features = false, features = ["process", "rt-multi-thread", "sync"] }

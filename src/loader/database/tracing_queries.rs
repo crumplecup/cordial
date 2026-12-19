@@ -48,7 +48,7 @@ pub(super) fn tracing_inventory_file<'db>(
             else {
                 continue;
             };
-            if let Some(found) = queries::evidence_of(db, definition).as_ref() {
+            if let Some(found) = queries::scalar_evidence_of(db, definition).as_ref() {
                 semantics.insert(
                     function.syntax().text_range(),
                     queries::in_file(db.root_database(), definition, found),
