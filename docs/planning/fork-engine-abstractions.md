@@ -696,6 +696,38 @@ Validation:
   build retains seven existing dead-code warnings. Formatting of the new test
   and `git diff --check` passed.
 
+## Implementation checkpoint: consuming context phases
+
+Each context now enters through an `ActiveContext` that exclusively borrows the
+bound flip session's database. Its callback lends only the immutable database
+and that context's crate view. Successful reads and follow-up planning produce a
+`CompletedContext` holding an owned result; consuming it retires values and
+captures variants exactly once. A failed read produces no completion capability.
+Conflicting merged requests use a separate discard path. The detached mutable
+database/cfg/run tuple is gone from both context and leaf passes.
+
+The callback runs within native `with_session`, covering gate discovery as well
+as nested branded semantic reads. Native cancellation cannot certify completion,
+including a cancellation caught inside the callback. The enclosing flip session
+still restores ordinary state. The leaf pass merges its owned evidence only
+after completion is retained; source borrows cannot cross that transition.
+
+This establishes the read-to-retirement boundary, rather than a transaction over
+the entire graph. Context harvesting still mutates captured graph and planning
+state; errors can leave those captures partially updated under the existing
+incomplete-plan policy. Other panics and restoration failures retain their
+previous behavior. Collection remains deferred for the root-coverage issue below.
+
+Validation:
+
+- All four cancellation/restoration tests passed, including cancellation during
+  leaf gate discovery, after its evidence read. Each reuses the restored database
+  for a successful projection. The suite took 259 seconds excluding compilation.
+- The gated-call test passed in 122 seconds; the shared-session test passed in
+  81 seconds and still observes one restoration across context and leaf passes.
+- Default all-targets and minimal library checks passed. The minimal build keeps
+  its seven existing dead-code warnings. Focused formatting and diff checks passed.
+
 ### Quiescent collection investigation: detached layer roots
 
 The first collection prerequisite exposed a native root-coverage issue.

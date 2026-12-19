@@ -60,14 +60,24 @@ pub(in crate::loader::database) struct FlipSession<'db> {
 
 impl FlipSession<'_> {
     /// The database this session exclusively borrows, for stage persistence.
-    #[cfg(feature = "tracing")]
     pub(in crate::loader::database) fn source(&self) -> &SourceDatabase {
         self.source
     }
 
-    /// Lend the bound database and the ordinary state to a pass in this session.
-    pub(super) fn parts(&mut self) -> (&mut SourceDatabase, &LocalCfgs, &FlipRun) {
-        (self.source, &self.cfgs, &self.run)
+    /// The crates reached by this session, for planning before any flip.
+    pub(super) fn crates(&self) -> std::collections::BTreeSet<InputCrate> {
+        self.cfgs.cfgs().map(|(krate, _)| *krate).collect()
+    }
+
+    /// Take the persisted planning checkpoint before starting the pass.
+    pub(super) fn resume_contexts(&mut self) -> Option<super::pass::ContextsState> {
+        self.source.resume_contexts.take()
+    }
+
+    /// Apply a context and exclusively lend its read phase. Another transition
+    /// cannot begin until this capability has been consumed or abandoned.
+    pub(super) fn enter(&mut self, context: &SemanticContextKey) -> super::phase::ActiveContext<'_> {
+        super::phase::ActiveContext::enter(self.source, &self.cfgs, &self.run, context)
     }
 
     /// Restore explicitly after the callback has released its database borrow.

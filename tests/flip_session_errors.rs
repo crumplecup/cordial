@@ -28,6 +28,8 @@ enum CancelAt {
     Evidence,
     /// After the branded read: unwinds directly to the outer flip session.
     AfterRead,
+    /// Follow-up gate discovery after the leaf evidence has been read.
+    LeafPlanning,
     /// Optional context evidence: publishes an incomplete plan, not a variant.
     ContextEvidence,
 }
@@ -38,7 +40,10 @@ struct CancelRead {
     fired: Arc<AtomicBool>,
 }
 
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CancelRead {
+impl<S> tracing_subscriber::Layer<S> for CancelRead
+where
+    S: tracing::Subscriber + for<'lookup> tracing_subscriber::registry::LookupSpan<'lookup>,
+{
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
         #[derive(Default)]
         struct Fields {
@@ -74,6 +79,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CancelRead {
                 event.metadata().target() == "cordial::semantic::leaves"
                     && fields.message == "leaf context read"
             }
+            CancelAt::LeafPlanning => false,
             CancelAt::ContextEvidence => {
                 event.metadata().target() == "cordial::semantic::queries"
                     && fields.query == "direct"
@@ -81,6 +87,17 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CancelRead {
             }
         };
         if cancel && !self.fired.swap(true, Ordering::SeqCst) {
+            std::panic::resume_unwind(Box::new(salsa::Cancelled::Local));
+        }
+    }
+
+    fn on_enter(&self, id: &tracing::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
+        if matches!(self.at, CancelAt::LeafPlanning)
+            && ctx
+                .metadata(id)
+                .is_some_and(|metadata| metadata.name() == "asked")
+            && !self.fired.swap(true, Ordering::SeqCst)
+        {
             std::panic::resume_unwind(Box::new(salsa::Cancelled::Local));
         }
     }
@@ -173,6 +190,11 @@ fn returned_leaf_error_restores_the_shared_session() -> Result<()> {
 #[test]
 fn native_cancellation_after_a_read_restores_the_shared_session() -> Result<()> {
     cancellation_restores(CancelAt::AfterRead)
+}
+
+#[test]
+fn cancellation_during_leaf_planning_restores_without_retaining_the_context() -> Result<()> {
+    cancellation_restores(CancelAt::LeafPlanning)
 }
 
 #[test]

@@ -21,6 +21,7 @@ mod gates;
 mod leaves;
 mod merge;
 mod pass;
+mod phase;
 mod plan;
 mod relevance;
 pub use file_results::reuse_file_readings;

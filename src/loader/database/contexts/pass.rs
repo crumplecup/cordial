@@ -4,10 +4,9 @@
 //! through a native Salsa session and copies owned evidence into the IR before
 //! that read ends and another context can be applied.
 
-use super::LocalCfgs;
 use super::activity::Activity;
 use super::file_results::{FileResults, FunctionReading};
-use super::merge::{Pending, declares_a_name_twice, group};
+use super::merge::{Pending, group};
 use super::plan::{Covered, asked};
 use crate::loader::database::{SourceDatabase, item_key};
 use crate::{
@@ -198,11 +197,10 @@ impl super::flip::FlipSession<'_> {
         nodes: &FunctionNodes,
         graph: &mut CrateIr,
     ) -> CordialResult<()> {
-        let (source, cfgs, run) = self.parts();
         let mut analysed = Vec::new();
         // A process that takes up a run an earlier one began goes on from the contexts it analysed.
-        let resume = source.resume_contexts.take();
-        let outcome = source.analyse_contexts(cfgs, run, paths, nodes, graph, &mut analysed, resume);
+        let resume = self.resume_contexts();
+        let outcome = self.analyse_contexts(paths, nodes, graph, &mut analysed, resume);
         // Gated code is extra evidence: failing to analyse it must not fail a run
         // that asked for nothing else. The plan says it is incomplete, and the log
         // carries the whole error chain.
@@ -223,9 +221,7 @@ impl super::flip::FlipSession<'_> {
         )?;
         Ok(())
     }
-}
 
-impl SourceDatabase {
     /// Analyse queued contexts, recording each in `analysed` as it starts so the
     /// plan is accurate even when an error ends the pass. Returns whether planning
     /// reached its fixed point.
@@ -233,15 +229,13 @@ impl SourceDatabase {
     #[hotpath::measure]
     fn analyse_contexts(
         &mut self,
-        cfgs: &LocalCfgs,
-        run: &super::flip::FlipRun,
         paths: &[PathBuf],
         nodes: &FunctionNodes,
         graph: &mut CrateIr,
         analysed: &mut Vec<SemanticContextKey>,
         resume: Option<ContextsState>,
     ) -> CordialResult<bool> {
-        let options = self.cargo_options.clone().unwrap_or_default();
+        let options = self.source().cargo_options.clone().unwrap_or_default();
         let automatic = *options.cfg_planning() == CfgPlanning::Automatic;
         let ordinary = SemanticContextKey::ordinary();
         let mut covered = Covered::default();
@@ -263,17 +257,17 @@ impl SourceDatabase {
                 .map(|(key, members)| Pending::restored(key, members))
                 .collect();
             covered =
-                Covered::from_paths(state.covered, &|path| self.file_id(Path::new(path)).ok());
+                Covered::from_paths(state.covered, &|path| self.source().file_id(Path::new(path)).ok());
         } else {
-            self.reporter.say("Planning cfg contexts");
+            self.source().reporter.say("Planning cfg contexts");
             wanted.add_exact(options.cfg_contexts().clone());
         }
-        if automatic && !self.has_resumed_contexts(analysed, &wanted) {
+        if automatic && !self.source().has_resumed_contexts(analysed, &wanted) {
             let _plan = crate::Segment::begin("plan");
             let _watch = crate::process_memory::Watch::start("planning scan".to_owned());
-            let planned_over: std::collections::BTreeSet<_> = cfgs.cfgs().map(|(krate, _)| *krate).collect();
+            let planned_over: std::collections::BTreeSet<_> = self.crates();
             wanted.add(asked(
-                &self.db,
+                &self.source().db,
                 &ordinary,
                 &mut covered,
                 None,
@@ -283,12 +277,12 @@ impl SourceDatabase {
             crate::process_memory::log("planning scan done");
         }
         // Read before any context is entered, while the crates have the ordinary cfg.
-        let unresolved = self.files_with_unresolved_attributes(paths);
+        let unresolved = self.source().files_with_unresolved_attributes(paths);
         let mut failure = None;
         // The context the cfg is as of: a flip is written over it, so the nearest one is taken next.
         let mut current = ordinary.clone();
         // The gates of the files, read once while the crates have the ordinary cfg: they are a function of the text alone.
-        let gate_index = super::relevance::GateIndex::of(&self.db, &cfgs.cfgs().map(|(krate, _)| *krate).collect());
+        let gate_index = super::relevance::GateIndex::of(&self.source().db, &self.crates());
         let mut activity = Activity::default();
         let mut results = FileResults::default();
         // The observability inventory the contexts are merged into, held for the pass and written once: it was read from the graph and written back for each.
@@ -304,7 +298,7 @@ impl SourceDatabase {
             let stale_before: u64 = salsa::stale_by_cause().values().sum();
             let (read_before, given_before) = (results.read, results.reused);
             let (observed_before, observed_given_before) = (results.observed_new, results.observed_given);
-            self.reporter.say(format!(
+            self.source().reporter.say(format!(
                 "Analysing cfg context {} ({} queued): {context}",
                 analysed.len() + 1,
                 wanted.queue.len()
@@ -320,11 +314,11 @@ impl SourceDatabase {
                 super::relevance::Relevance::of(&gate_index, &context)
             };
             let enter = crate::Segment::begin("enter");
-            let added = self.flip_context(cfgs, &context);
+            let active = self.enter(&context);
             let entered = stage.elapsed();
             drop(enter);
             crate::process_memory::log("cfg context entered");
-            if pending.is_merged() && declares_a_name_twice(&self.db, &added.crate_set()) {
+            if pending.is_merged() && active.conflicts() {
                 tracing::debug!(
                     target: "cordial::semantic::contexts",
                     %context,
@@ -334,68 +328,69 @@ impl SourceDatabase {
                 for half in pending.halves().into_iter().rev() {
                     wanted.queue.push_front(half);
                 }
-                self.finish_context("split cfg context");
+                active.discard();
                 continue;
             }
             let index = u32::try_from(analysed.len()).unwrap_or(u32::MAX);
             analysed.push(context.clone());
-            let files = Files {
-                paths,
-                nodes,
-                context: &added,
-                unresolved: &unresolved,
-                relevance: &relevance,
-                gates: &gate_index,
-            };
-            let stage = std::time::Instant::now();
-            let harvest = crate::Segment::begin("harvest");
-            let outcome = self.harvest(&context, index, &files, graph, &mut activity, &mut results);
-            let harvested = stage.elapsed();
-            drop(harvest);
-            if let Some(modules) = run.modules() {
-                self.audit_flip(modules, &context);
-            }
-            crate::process_memory::log("cfg context harvested");
-            let outcome = outcome.and_then(|()| {
+            active.audit();
+            let outcome = active.read(|source, added| {
+                let files = Files {
+                    paths,
+                    nodes,
+                    context: added,
+                    unresolved: &unresolved,
+                    relevance: &relevance,
+                    gates: &gate_index,
+                };
                 let stage = std::time::Instant::now();
-                #[cfg(feature = "tracing")]
-                {
-                    let _observability = crate::Segment::begin("observability");
-                    if inventory.is_none() {
-                        inventory = Some(crate::IrView::source_observability(graph)?);
+                let harvest = crate::Segment::begin("harvest");
+                let outcome = source.harvest(&context, index, &files, graph, &mut activity, &mut results);
+                let harvested = stage.elapsed();
+                drop(harvest);
+                crate::process_memory::log("cfg context harvested");
+                let outcome = outcome.and_then(|()| {
+                    let stage = std::time::Instant::now();
+                    #[cfg(feature = "tracing")]
+                    {
+                        let _observability = crate::Segment::begin("observability");
+                        if inventory.is_none() {
+                            inventory = Some(crate::IrView::source_observability(graph)?);
+                        }
+                        if let Some(inventory) = inventory.as_mut() {
+                            // What a file said in an earlier context that changes the same of what reaches it is in the inventory already.
+                            source.merge_context_observability(inventory, added, &mut |path, file| {
+                                if unresolved.contains(path) {
+                                    return false;
+                                }
+                                if !relevance.reaches(file) {
+                                    return true;
+                                }
+                                match gate_index.what_the_file_depends_on(file, &context) {
+                                    Some(reaching) => results.merged_observability(path, reaching),
+                                    None => false,
+                                }
+                            })?;
+                        }
                     }
-                    if let Some(inventory) = inventory.as_mut() {
-                        // What a file said in an earlier context that changes the same of what reaches it is in the inventory already.
-                        self.merge_context_observability(inventory, &added, &mut |path, file| {
-                            if unresolved.contains(path) {
-                                return false;
-                            }
-                            if !relevance.reaches(file) {
-                                return true;
-                            }
-                            match gate_index.what_the_file_depends_on(file, &context) {
-                                Some(reaching) => results.merged_observability(path, reaching),
-                                None => false,
-                            }
-                        })?;
+                    let merged = stage.elapsed();
+                    let stage = std::time::Instant::now();
+                    let _plan_more = crate::Segment::begin("plan_more");
+                    if automatic {
+                        wanted.add(asked(
+                            &source.db,
+                            &context,
+                            &mut covered,
+                            None,
+                            &added.crate_set(),
+                            &added.originals(),
+                        ));
                     }
-                }
-                let merged = stage.elapsed();
-                let stage = std::time::Instant::now();
-                let _plan_more = crate::Segment::begin("plan_more");
-                if automatic {
-                    wanted.add(asked(
-                        &self.db,
-                        &context,
-                        &mut covered,
-                        None,
-                        &added.crate_set(),
-                        &added.originals(),
-                    ));
-                }
-                Ok((merged, stage.elapsed()))
+                    Ok((merged, stage.elapsed()))
+                });
+                outcome.map(|(merged, planned)| (harvested, merged, planned))
             });
-            let (merged, planned) = match outcome {
+            let completed = match outcome {
                 Ok(done) => done,
                 Err(error) => {
                     // Retain only completed contexts. The enclosing session
@@ -408,7 +403,7 @@ impl SourceDatabase {
             // Ask for eviction only once those consumers have finished.
             let stage = std::time::Instant::now();
             let end = crate::Segment::begin("end");
-            self.end_context("cfg context", &context, run);
+            let (harvested, merged, planned) = completed.retain("cfg context");
             if crate::memory_limit::pressured() {
                 graph.drop_decoded_attrs();
             }
@@ -418,7 +413,7 @@ impl SourceDatabase {
             // What a process that takes up the run needs to go on from here is kept, and the process
             // ends here if it is the kind that does.
             let kept = crate::Segment::begin("kept");
-            let state = self.contexts_state(analysed, &wanted, &covered);
+            let state = self.source().contexts_state(analysed, &wanted, &covered);
             if crate::result_store::active() {
                 activity.write(graph)?;
                 #[cfg(feature = "tracing")]
@@ -426,7 +421,7 @@ impl SourceDatabase {
                     graph.set_attr(graph.root(), crate::ir::ATTR_SOURCE_OBSERVABILITY, serde_json::to_value(inventory)?)?;
                 }
             }
-            self.stage_done(graph, Some(&state), &format!("context-{}", analysed.len()));
+            self.source().stage_done(graph, Some(&state), &format!("context-{}", analysed.len()));
             drop(kept);
             let verified_now = salsa::deep_verifications();
             let name = {
@@ -493,7 +488,9 @@ impl SourceDatabase {
         }
         Ok(wanted.queue.is_empty())
     }
+}
 
+impl SourceDatabase {
     /// Whether the planning scan was done already, by a process this one takes the run up from.
     fn has_resumed_contexts(&self, analysed: &[SemanticContextKey], wanted: &Wanted) -> bool {
         !analysed.is_empty() || !wanted.queue.is_empty() || !wanted.seen.is_empty()

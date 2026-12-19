@@ -72,10 +72,9 @@ impl super::flip::FlipSession<'_> {
         graph: &mut CrateIr,
     ) -> CordialResult<()> {
         let files = leaf_files(graph)?;
-        let (source, cfgs, run) = self.parts();
         let mut leaves: Vec<LeafFunction> = Vec::new();
         if !files.is_empty() {
-            source.read_leaf_contexts(&files, &mut leaves, cfgs, run)?;
+            self.read_leaf_contexts(&files, &mut leaves)?;
         }
         graph.set_attr(
             graph.root(),
@@ -83,26 +82,22 @@ impl super::flip::FlipSession<'_> {
             serde_json::to_value(leaves)?,
         )
     }
-}
 
-impl SourceDatabase {
     /// Read the leaf files under the `test` cfg and under every context their own
     /// gates ask for. A leaf function gated by a feature or another cfg is active
     /// only where that gate holds, and the gates are taken one clause at a time:
     /// merging them, as the library's planning does, can set one atom both ways
     /// for a file that needs it on. Repeats until no gate asks for more.
-    #[instrument(level = "debug", skip(self, files, leaves, cfgs, run), err(level = "warn"))]
+    #[instrument(level = "debug", skip(self, files, leaves), err(level = "warn"))]
     #[hotpath::measure]
     fn read_leaf_contexts(
         &mut self,
         files: &[PathBuf],
         leaves: &mut Vec<LeafFunction>,
-        cfgs: &super::LocalCfgs,
-        run: &super::flip::FlipRun,
     ) -> CordialResult<()> {
         let mut only = BTreeSet::new();
         for path in files {
-            only.insert(self.file_id(path)?);
+            only.insert(self.source().file_id(path)?);
         }
         let base = SemanticContextKey::enabling(["test"]);
         let mut covered = Covered::default();
@@ -110,6 +105,7 @@ impl SourceDatabase {
         let mut queue = VecDeque::from([base.clone()]);
         // A process that takes up a run goes on from the leaf contexts an earlier one read.
         if let Some(state) = self
+            .source()
             .leaves_progress()
             .and_then(|bytes| serde_json::from_slice::<LeavesState>(&bytes).ok())
         {
@@ -123,7 +119,7 @@ impl SourceDatabase {
             seen = state.seen;
             queue = state.queue.into_iter().collect();
             covered = Covered::from_paths(state.covered, &|path| {
-                self.file_id(std::path::Path::new(path)).ok()
+                self.source().file_id(std::path::Path::new(path)).ok()
             });
         }
         let mut current = SemanticContextKey::ordinary();
@@ -132,40 +128,43 @@ impl SourceDatabase {
             let _leaf = crate::Segment::begin("leaf");
             let stage = std::time::Instant::now();
             let enter = crate::Segment::begin("enter");
-            let added = self.flip_context(cfgs, &context);
+            let active = self.enter(&context);
             let entered = stage.elapsed();
             drop(enter);
-            let stage = std::time::Instant::now();
-            let read = crate::Segment::begin("read");
-            let found = self.read_leaves(files);
-            drop(read);
-            tracing::info!(
-                target: "cordial::semantic::leaves",
-                %context,
-                found = found.as_ref().map_or(0, Vec::len),
-                entered_ms = entered.as_millis() as u64,
-                read_ms = stage.elapsed().as_millis() as u64,
-                "leaf context read"
-            );
-            // A failed read has no completed context to retain. Returning
-            // through the session restores state without capturing its variant.
-            merge(leaves, found?);
-            for next in asked(
-                &self.db,
-                &context,
-                &mut covered,
-                Some(&only),
-                &added.crate_set(),
-                &added.originals(),
-            ) {
-                if !seen.contains(&next) {
-                    seen.push(next.clone());
-                    queue.push_back(next);
+            let completed = active.read(|source, added| {
+                let stage = std::time::Instant::now();
+                let read = crate::Segment::begin("read");
+                let found = source.read_leaves(files);
+                drop(read);
+                tracing::info!(
+                    target: "cordial::semantic::leaves",
+                    %context,
+                    found = found.as_ref().map_or(0, Vec::len),
+                    entered_ms = entered.as_millis() as u64,
+                    read_ms = stage.elapsed().as_millis() as u64,
+                    "leaf context read"
+                );
+                // A failed read has no completed context to retain. Returning
+                // through the session restores state without capturing its variant.
+                let found = found?;
+                for next in asked(
+                    &source.db,
+                    &context,
+                    &mut covered,
+                    Some(&only),
+                    &added.crate_set(),
+                    &added.originals(),
+                ) {
+                    if !seen.contains(&next) {
+                        seen.push(next.clone());
+                        queue.push_back(next);
+                    }
                 }
-            }
+                Ok(found)
+            })?;
             // Planning and persistence preparation finish before eviction.
             let end = crate::Segment::begin("end");
-            self.end_context("leaf context", &context, run);
+            merge(leaves, completed.retain("leaf context"));
             drop(end);
             // What a process that takes up the run needs to go on from here is kept, and the
             // process ends here if it is the kind that does.
@@ -174,10 +173,10 @@ impl SourceDatabase {
                 leaves: leaves.clone(),
                 seen: seen.clone(),
                 queue: queue.iter().cloned().collect(),
-                covered: covered.by_path(&|file| Some(self.vfs.file_path(file).to_string())),
+                covered: covered.by_path(&|file| Some(self.source().vfs.file_path(file).to_string())),
             };
             if let Ok(bytes) = serde_json::to_vec(&state) {
-                self.keep_progress(
+                self.source().keep_progress(
                     "leaves",
                     &bytes,
                     &format!("leaf-context-{}", seen.len() - queue.len()),
@@ -186,7 +185,9 @@ impl SourceDatabase {
         }
         Ok(())
     }
+}
 
+impl SourceDatabase {
     #[instrument(level = "debug", skip(self, files), err(level = "warn"))]
     #[hotpath::measure]
     fn read_leaves(&self, files: &[PathBuf]) -> CordialResult<Vec<LeafFunction>> {
