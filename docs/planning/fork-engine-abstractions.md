@@ -696,11 +696,30 @@ Validation:
   build retains seven existing dead-code warnings. Formatting of the new test
   and `git diff --check` passed.
 
+### Quiescent collection investigation: detached layer roots
+
+The first collection prerequisite exposed a native root-coverage issue.
+`SourceDatabase::flip_layer` owns detached memo allocations between phases.
+A Salsa-only reproduction confirms that an output with symbolic handle `200`
+is absent from `Exclusive::trace_handles` while the detached layer owns it,
+then present after restoring that layer. `Exclusive::sole` succeeds while the
+layer is detached. The resident-output control passes; the ignored diagnostic's
+desired root-coverage assertion fails in 0.03 seconds, excluding compilation.
+No actual pooled allocation is freed or dereferenced by this test.
+
+The [issue diagnosis](../issues/detached-layer-gc-roots.md) records the native
+ownership paths and options for storage-owned roots or a stronger collection
+capability. Cordial currently does not invoke the collector. Keep production
+collection deferred until all retained allocations can be rooted or their
+existence prevents obtaining that capability; `&mut SourceDatabase` and `Sole`
+alone do not establish that requirement. Measure collection policy only after
+this prerequisite is resolved.
+
 ### Following slices
 
 1. Pilot query-read evidence in a measured hot loop.
-2. Add a measured quiescent collection policy only after database residency and
-   `Sole` availability are understood.
+2. Resolve the native retained-layer root contract, then measure a quiescent
+   collection policy with database residency and `Sole` availability understood.
 
 The inspected item projection already hoists file facts before its item loop.
 Reachability reads each visited function once, apart from its root's initial
