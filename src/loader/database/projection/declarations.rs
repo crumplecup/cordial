@@ -156,9 +156,9 @@ impl SourceDatabase {
         self.run_in_chunks_with(
             "tracing inventories",
             &files,
-            move |db, (file, path)| {
-                let key = queries::FileKey::new(db, *file, path.clone());
-                let _ = tracing_queries::tracing_inventory_file(db, key);
+            |session, (file, path)| {
+                let key = queries::FileKey::new_in(session, *file, path.clone()).key();
+                let _ = tracing_queries::inventory_in_session(session, key);
             },
             false,
         );

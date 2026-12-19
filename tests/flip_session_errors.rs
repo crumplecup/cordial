@@ -43,6 +43,7 @@ struct CancelRead {
     at: CancelAt,
     fired: Arc<AtomicBool>,
     harvested: Arc<AtomicBool>,
+    worker_cancelled: Arc<AtomicBool>,
 }
 
 impl<S> tracing_subscriber::Layer<S> for CancelRead
@@ -98,6 +99,10 @@ where
             }
         };
         if cancel && !self.fired.swap(true, Ordering::SeqCst) {
+            self.worker_cancelled.store(
+                std::thread::current().name() == Some("cordial-prime"),
+                Ordering::SeqCst,
+            );
             std::panic::resume_unwind(Box::new(salsa::Cancelled::Local));
         }
     }
@@ -147,16 +152,24 @@ fn cancellation_restores(at: CancelAt) -> Result<()> {
     let mut db = SourceDatabase::load_with(root.path(), &options).into_diagnostic()?;
     let target = CrateTarget::new("flip_errors", root.path());
     let fired = Arc::new(AtomicBool::new(false));
+    let worker_cancelled = Arc::new(AtomicBool::new(false));
     let subscriber = tracing_subscriber::registry().with(CancelRead {
         at,
         fired: fired.clone(),
         harvested: Arc::new(AtomicBool::new(false)),
+        worker_cancelled: worker_cancelled.clone(),
     });
     let projected = tracing::subscriber::with_default(subscriber, || db.project_target(&target));
     assert!(
         fired.load(Ordering::SeqCst),
         "the requested boundary was reached"
     );
+    if matches!(at, CancelAt::Evidence) {
+        assert!(
+            worker_cancelled.load(Ordering::SeqCst),
+            "leaf priming must return its worker's native cancellation"
+        );
+    }
     if matches!(
         at,
         CancelAt::ContextEvidence | CancelAt::ContextHarvest | CancelAt::ContextPlanning

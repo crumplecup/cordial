@@ -2,8 +2,8 @@
 
 Architecture and adoption plan, 2026-12-18. The implementation checkpoints below
 record native coverage, structured item identities, typed call provenance,
-branded context reads, bounded type arguments, consuming context phases, and
-coverage-derived completeness;
+branded context reads, bounded type arguments, consuming context phases,
+coverage-derived completeness, owned publication, and scoped native workers;
 the numbered sections describe the broader adoption plan.
 No performance improvement is claimed. The documented
 [open fork issues](../issues/README.md) remain separate work.
@@ -39,7 +39,7 @@ should not each open an RA session or reconstruct missing facts from source.
 | Item identity and availability | Structured portable descriptors, branded keys, and presence checked within a context read | Preserve the separate portable, storage, and presence contracts |
 | Query dependency reads | Branded context reads; ordinary references inside tracked queries | Query-read evidence where measured reuse across a hot loop warrants it |
 | Solver values | Borrowed RA types, projected into owned semantic facts | Preserve native borrowing throughout reasoning; project once into the facts consumers need |
-| Context transitions | A database-bound flip session; consuming active and completed context phases | Owned batches for remaining graph/planning publication; scoped native worker movements |
+| Context transitions | A database-bound flip session; completed reads return owned publication batches; scoped native worker movements | Preserve the read, retention and publication order; resolve native GC roots before collection |
 | Call provenance | Tagged source origins and bundled call resolution | Preserve location and resolution evidence through IR consumption |
 
 ## 1. Make analysis coverage a native query output
@@ -839,16 +839,54 @@ items and resources, stop-callback unwinding, pressure changes during a round,
 exclusive resource use, early stopping and thread reuse. The default all-target
 check passes. Native movement integration is the next consumer of this boundary.
 
+## Implementation checkpoint: native worker movements
+
+Each priming round now borrows one native Salsa movement. Workers enter it with
+their own cloned storage handles and receive a session with the movement's brand.
+RA is attached while each item runs. Every player and worker finishes before the
+round returns, releasing the handles before between-chunk eviction or the next
+cfg transition. Native cancellation stops further claims and propagates after
+all workers join; ordinary panics retain the same propagation behavior.
+
+Priming callbacks now require a native session. Function evidence retains its
+presence check and branded key through `Present`, and tracing inventories use
+their session-bound query entry point. File-scan collectors still call their
+existing query APIs from inside the attached player. Operational evidence errors
+remain the subsequent projection's responsibility, as before.
+
+The scoped boundary removes `Clone`, `Send` and `'static` requirements from
+priming items: shared access requires only `Sync`. It also removes the extra
+input-vector copies and `Arc`-owned callbacks and statistics. This is a structural
+reduction in ownership machinery; runtime and memory improvements are unmeasured.
+
+Validation:
+
+- All ten worker tests pass, including movement-branded keys shared across
+  workers, exclusive mutation after joining, and an ignored player cancellation
+  that still cancels the enclosing movement.
+- All six cfg cancellation tests pass in 214 seconds, including the assertion
+  that leaf priming raises its cancellation on a query worker.
+- The successful gated-call projection passes. Default all-target and minimal
+  library checks pass; the latter has its seven existing dead-code warnings.
+- All three focused saved-state tests pass in 524 seconds. Restored runs execute
+  neither the per-file collectors nor saved semantic evidence; an unchanged run
+  saves nothing, while an edited run saves its new state.
+- Formatting checks on the context-read module and worker/cancellation tests,
+  and `git diff --check`, pass. The final feature matrix is still running.
+
+The generated single-key query API currently exposes a private configuration
+projection across module boundaries. A producer-local forwarding function
+preserves the native proof; this integration uses that established pattern for
+tracing inventories. The [diagnosis and reduced reproduction](../issues/session-query-visibility.md)
+record the native API limitation separately.
+
 ### Following slices
 
 1. Add domain-specific coverage decisions and source provenance when an IR
    consumer has a concrete contract requiring them. The current fold covers
    function contracts and the reachable source-call inventory, not all analyses.
-2. Use the scoped worker boundary to share a native movement brand during
-   parallel harvesting. Preserve pressure gating, native cancellation, and both
-   Salsa and RA attachment requirements.
-3. Pilot query-read evidence in a measured hot loop.
-4. Resolve the native retained-layer root contract, then measure a quiescent
+2. Pilot query-read evidence in a measured hot loop.
+3. Resolve the native retained-layer root contract, then measure a quiescent
    collection policy with database residency and `Sole` availability understood.
 
 The inspected item projection already hoists file facts before its item loop.

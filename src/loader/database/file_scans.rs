@@ -128,7 +128,8 @@ impl SourceDatabase {
         self.run_in_chunks_with(
             "file scans",
             &visits,
-            move |db, (file, path, visit)| {
+            |session, (file, path, visit)| {
+                let db = session.db().root_database();
                 // The compiler does not see that a build with none of the features reads nothing here.
                 let _ = (&root, db, file, path, visit);
                 if visit.scanned {

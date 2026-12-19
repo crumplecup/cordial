@@ -4,6 +4,7 @@
 //! The pool and its gate are the process's, so every test is its own process (nextest).
 
 use cordial::{allow_workers, allowed_workers, pool_size, run_items};
+use salsa::Database;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -49,10 +50,78 @@ fn many_rounds_run_on_no_more_threads_than_the_pool_has() {
     );
     let seen = seen.lock().map(|seen| seen.clone()).unwrap_or_default();
     assert!(
-        seen.len() <= pool_size() + 1 && seen.iter().all(|name| name.ends_with("cordial-prime")),
-        "200 rounds on at most {} threads of the runtime (its worker and a thread for each core): {seen:?}",
-        pool_size() + 1
+        seen.len() <= pool_size() && seen.iter().all(|name| name.ends_with("cordial-prime")),
+        "200 rounds on at most {} query-pool threads: {seen:?}",
+        pool_size()
     );
+}
+
+#[salsa::input]
+struct Cell {
+    value: u32,
+}
+
+#[salsa::tracked(returns(copy))]
+fn doubled(db: &dyn salsa::Database, cell: Cell) -> u32 {
+    cell.value(db) * 2
+}
+
+#[test]
+fn native_movement_keys_are_borrowed_by_workers_before_the_next_write() {
+    use salsa::Setter;
+
+    let mut db = salsa::DatabaseImpl::default();
+    let cells: Vec<_> = (1..=4).map(|value| Cell::new(&db, value)).collect();
+    let values = Mutex::new(Vec::new());
+    let done = salsa::with_movement(&db as &dyn salsa::Database, |movement| {
+        let keys: Vec<_> = cells.iter().map(|cell| movement.adopt(*cell)).collect();
+        run_items(
+            &keys,
+            0..keys.len(),
+            vec![db.clone(), db.clone()],
+            |handle, key| {
+                let value = movement
+                    .player(handle as &dyn salsa::Database, |session| {
+                        doubled::in_session(session, *key)
+                    })
+                    .expect("the worker completes its native read");
+                values.lock().expect("values").push(value);
+            },
+            never,
+        )
+    })
+    .expect("the movement finishes after all players");
+    assert_eq!(done, 4);
+    let mut values = values.into_inner().expect("values");
+    values.sort_unstable();
+    assert_eq!(values, vec![2, 4, 6, 8]);
+
+    cells[0].set_value(&mut db).to(9);
+    assert_eq!(doubled(&db, cells[0]), 18);
+}
+
+#[test]
+fn ignored_worker_cancellation_still_cancels_the_native_movement() {
+    let db = salsa::DatabaseImpl::default();
+    let cell = Cell::new(&db, 4);
+    let handle = db.clone();
+    handle.cancellation_token().cancel();
+    let outcome = salsa::with_movement(&db as &dyn salsa::Database, |movement| {
+        let keys = [movement.adopt(cell)];
+        run_items(
+            &keys,
+            0..keys.len(),
+            vec![handle],
+            |handle, key| {
+                let _ = movement.player(handle as &dyn salsa::Database, |session| {
+                    doubled::in_session(session, *key)
+                });
+            },
+            never,
+        )
+    });
+    assert!(matches!(outcome, Err(salsa::Cancelled::Local)));
+    assert_eq!(doubled(&db, cell), 8);
 }
 
 /// Runs a round of items that each sleep, and says the most that ran at the same moment.

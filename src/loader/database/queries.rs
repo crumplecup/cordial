@@ -593,48 +593,6 @@ pub(super) fn evidence_of_written(db: &dyn SemanticDatabase, id: crate::Semantic
     }
 }
 
-/// The evidence of `function`. From the persisted query when its description finds this same function again and the state
-/// in force declares it (so a restored database can answer without computing it), from the process-local one when it cannot
-/// find it (a function a macro generated, say), and none for one the state does not declare.
-#[instrument(level = "trace", skip(db, function))]
-pub(super) fn evidence_of(
-    db: &dyn SemanticDatabase,
-    function: Function,
-) -> CordialResult<Option<SemanticFunction>> {
-    let root = db.root_database();
-    match Presence::of_function(db, function) {
-        Ok(present) => finish_evidence(db, present.key, persisted_evidence(db, present.key).as_ref()),
-        Err(Absent::Unfound) => {
-            tracing::debug!(
-                target: "cordial::semantic::identity",
-                description = %super::item_key::key_text(root, super::item_key::key_of(root, ra_ap_hir::ModuleDef::Function(function))),
-                "evidence computed in this process: the description does not find this function again"
-            );
-            local_evidence(db, function)
-        }
-        Err(absent) => {
-            tracing::trace!(target: "cordial::semantic::identity", %absent, "a function the state in force does not have has no evidence");
-            Ok(None)
-        }
-    }
-}
-
-/// Priming stays inside the worker's native unwind boundary. Cancellation must
-/// propagate there rather than becoming an ignored operational error.
-#[instrument(level = "trace", skip(db, description), err(level = "warn"))]
-pub(super) fn evidence_by_description(
-    db: &dyn SemanticDatabase,
-    description: String,
-) -> CordialResult<Option<SemanticFunction>> {
-    match Presence::of_key(db, super::item_key::key_from_text(db.root_database(), description)) {
-        Ok(present) => finish_evidence(db, present.key, persisted_evidence(db, present.key).as_ref()),
-        Err(absent) => {
-            tracing::debug!(target: "cordial::prime", %absent, "no evidence is asked of a function the state in force does not have");
-            Ok(None)
-        }
-    }
-}
-
 /// Attach the independent coverage lane and preserve the portable result bundle.
 #[instrument(level = "trace", skip(db, key, facts), err(level = "warn"))]
 fn finish_evidence(

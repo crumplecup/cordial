@@ -58,3 +58,11 @@ pub(super) fn tracing_inventory_file<'db>(
         SourceTracingInventory::collect(&source, facts.attributes(), &semantics).ok()
     })
 }
+
+/// Read a file key already admitted by the worker's movement session.
+pub(super) fn inventory_in_session<'db, 'brand>(
+    session: &queries::read::NativeSession<'db, 'brand>,
+    key: salsa::Branded<'db, 'brand, FileKey<'db>>,
+) -> &'db Option<SourceTracingInventory> {
+    tracing_inventory_file::in_session(session, key)
+}

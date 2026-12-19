@@ -9,7 +9,8 @@ use super::{Absent, Presence, SemanticDatabase, persisted_evidence};
 use crate::loader::database::{SourceDatabase, file_functions, item_key};
 use crate::{CordialError, CordialResult, SemanticFunction, SemanticItemId};
 
-type NativeSession<'db, 'brand> = salsa::Session<'db, 'brand, dyn SemanticDatabase>;
+pub(in crate::loader::database) type NativeSession<'db, 'brand> =
+    salsa::Session<'db, 'brand, dyn SemanticDatabase>;
 
 /// An immutable view of the cfg context currently applied to the database.
 ///
@@ -113,8 +114,8 @@ impl<'read, 'db, 'brand> ContextRead<'read, 'db, 'brand> {
             .map(|function| (*function.written.id(), *function.written.function()))
             .collect();
         self.source
-            .prime(label, &definitions, |db, (id, function)| {
-                let _ = super::evidence_of_written(db, *id, *function);
+            .prime(label, &definitions, |session, (id, function)| {
+                let _ = evidence_of_written(session, *id, *function);
             });
     }
 
@@ -241,5 +242,49 @@ fn evidence_of_written(
         Ok(present) => present.evidence(),
         Err(Absent::Unfound) => super::local_evidence(session.db(), function),
         Err(Absent::Undeclared) => Ok(None),
+    }
+}
+
+/// Prime evidence using the worker's movement session. Persisted reads retain
+/// both declaration presence and the native brand; generated functions still
+/// use their process-local evidence when no portable description resolves them.
+#[tracing::instrument(level = "trace", skip(session, function))]
+pub(in crate::loader::database) fn evidence_of(
+    session: &NativeSession<'_, '_>,
+    function: Function,
+) -> CordialResult<Option<SemanticFunction>> {
+    let db = session.db();
+    match Presence::of_function(db, function) {
+        Ok(checked) => Present::adopt(session, checked).evidence(),
+        Err(Absent::Unfound) => {
+            let root = db.root_database();
+            tracing::debug!(
+                target: "cordial::semantic::identity",
+                description = %item_key::key_text(root, item_key::key_of(root, ra_ap_hir::ModuleDef::Function(function))),
+                "evidence computed in this process: the description does not find this function again"
+            );
+            super::local_evidence(db, function)
+        }
+        Err(absent) => {
+            tracing::trace!(target: "cordial::semantic::identity", %absent, "a function the state in force does not have has no evidence");
+            Ok(None)
+        }
+    }
+}
+
+/// A missing saved description performs no work. Native cancellation remains
+/// inside the movement player and cannot become an ignored operational error.
+#[tracing::instrument(level = "trace", skip(session, description), err(level = "warn"))]
+pub(in crate::loader::database) fn evidence_by_description(
+    session: &NativeSession<'_, '_>,
+    description: String,
+) -> CordialResult<Option<SemanticFunction>> {
+    let key = item_key::key_from_text(session.db().root_database(), description);
+    match Present::of_key(session, key) {
+        Ok(present) => present.evidence(),
+        Err(absent) => {
+            tracing::debug!(target: "cordial::prime", %absent, "no evidence is asked of a function the state in force does not have");
+            Ok(None)
+        }
     }
 }
