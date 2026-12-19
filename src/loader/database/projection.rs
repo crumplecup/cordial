@@ -235,44 +235,40 @@ impl SourceDatabase {
         // the contexts leave. The inventories read what the contexts found and not the leaves, so they come after.
         // A run that can end at the boundary between them (one in processes, for memory) keeps the order that has one.
         #[cfg(feature = "tracing")]
-        let mut session = {
+        let leaves_read = {
             let one_session = !(crate::result_store::active() && crate::memory_limit::resumable())
                 && !self.unit_is_done("contexts")
                 && !self.unit_is_done("leaves");
             if one_session {
                 let mut all = paths.to_vec();
                 all.extend(super::contexts::leaf_files(graph)?);
-                Some(self.begin_session(&all))
+                self.with_flips(&all, |session| {
+                    if !session.source().unit_is_done("contexts") {
+                        let _contexts = crate::Segment::begin("contexts");
+                        session.project_contexts(paths, outline.functions(), graph)?;
+                        let _store = crate::Segment::begin("store");
+                        session.source().stage_done(graph, None, "contexts");
+                    }
+                    crate::process_memory::log("cfg contexts done");
+                    {
+                        let _leaves = crate::Segment::begin("leaves");
+                        session.project_leaves(graph)?;
+                        let _store = crate::Segment::begin("store");
+                        session.source().stage_done(graph, None, "leaves");
+                    }
+                    crate::process_memory::log("leaf functions done");
+                    Ok(())
+                })?;
+                true
             } else {
-                None
+                self.project_contexts_stage(paths, outline, graph)?;
+                false
             }
         };
         #[cfg(not(feature = "tracing"))]
-        let mut session: Option<super::contexts::FlipSession> = None;
-        if !self.unit_is_done("contexts") {
-            let _contexts = crate::Segment::begin("contexts");
-            self.project_contexts(paths, outline.functions(), graph, session.as_mut())?;
-            let _store = crate::Segment::begin("store");
-            self.stage_done(graph, None, "contexts");
-        }
-        crate::process_memory::log("cfg contexts done");
+        self.project_contexts_stage(paths, outline, graph)?;
         #[cfg(feature = "tracing")]
         {
-            // Whether the leaf files were read, in the session that began with the contexts.
-            let mut leaves_read = false;
-            if session.is_some() {
-                {
-                    let _leaves = crate::Segment::begin("leaves");
-                    self.project_leaves(graph, session.as_mut())?;
-                    let _store = crate::Segment::begin("store");
-                    self.stage_done(graph, None, "leaves");
-                }
-                leaves_read = true;
-                crate::process_memory::log("leaf functions done");
-                if let Some(session) = session.take() {
-                    self.finish_session(session);
-                }
-            }
             if !self.unit_is_done("tracing-inventories") {
                 let _inventories = crate::Segment::begin("inventories");
                 {
@@ -289,7 +285,7 @@ impl SourceDatabase {
             crate::process_memory::log("tracing inventories done");
             if !leaves_read && !self.unit_is_done("leaves") {
                 let _leaves = crate::Segment::begin("leaves");
-                self.project_leaves(graph, None)?;
+                self.project_leaves(graph)?;
                 let _store = crate::Segment::begin("store");
                 self.stage_done(graph, None, "leaves");
             }
@@ -300,6 +296,23 @@ impl SourceDatabase {
             drop(observability);
             crate::process_memory::log("observability calls done");
         }
+        Ok(())
+    }
+
+    /// Run the contexts in their own session when no leaf pass shares it.
+    fn project_contexts_stage(
+        &mut self,
+        paths: &[PathBuf],
+        outline: &declarations::Outline,
+        graph: &mut CrateIr,
+    ) -> CordialResult<()> {
+        if !self.unit_is_done("contexts") {
+            let _contexts = crate::Segment::begin("contexts");
+            self.project_contexts(paths, outline.functions(), graph)?;
+            let _store = crate::Segment::begin("store");
+            self.stage_done(graph, None, "contexts");
+        }
+        crate::process_memory::log("cfg contexts done");
         Ok(())
     }
 

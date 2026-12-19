@@ -1,7 +1,8 @@
 # Using the fork engines to strengthen Cordial's abstractions
 
 Architecture and adoption plan, 2026-12-18. The implementation checkpoints below
-record native coverage, structured item identities, and typed call provenance;
+record native coverage, structured item identities, typed call provenance,
+branded context reads, bounded type arguments, and database-bound flip sessions;
 the numbered sections describe the broader adoption plan.
 No performance improvement is claimed. The five
 [open fork issues](../issues/README.md) remain separate work.
@@ -591,10 +592,10 @@ publication. Query bodies and priming workers retain their native cancellation
 unwind behavior. Coverage folding and portable result storage keep their existing
 boundary, independent of scalar persisted queries.
 
-This does not replace the flip session with full typestate or move restoration
-into `Drop`. Planning, variant capture, eviction, and restoration retain their
-explicit order after reads finish. Broader phase types and scoped native worker
-movements remain possible follow-ups. No performance gain is claimed.
+This checkpoint did not replace the flip session with full typestate or move
+restoration into `Drop`. Planning, variant capture, eviction, and restoration
+retain their explicit order after reads finish. Broader phase types and scoped
+native worker movements remain possible follow-ups. No performance gain is claimed.
 
 Validation:
 
@@ -648,6 +649,52 @@ Validation:
   then replay.
 - Default all-targets and minimal library Cargo checks passed. Formatting checks
   on the projection and new integration test, plus `git diff --check`, passed.
+
+## Implementation checkpoint: database-bound flip sessions
+
+`FlipSession` now exclusively borrows its `SourceDatabase` and retains a required
+`FlipRun` alongside the ordinary cfgs. The detached session and its always-present
+`Option<FlipRun>` are gone. Context and leaf passes execute through the bound
+session, so callers cannot pair the session with another database or forget its
+ordinary-state metadata.
+
+`SourceDatabase::with_flips` owns the completion path. It restores the ordinary
+cfg, swaps back the memo layer, and settles maps after success, returned errors,
+or native Salsa cancellation from its callback. Previously a failed shared leaf
+pass could return before the caller reached `finish_session`, leaving the
+database under a flipped cfg. Separate context and leaf sessions use the same
+completion path; resumable runs retain their existing stage boundaries.
+
+Failed reads also bypass per-context variant capture. Retaining a variant after
+a cancelled leaf query reproduced an RA module-map panic on a subsequent
+projection, even though ordinary facts were restored correctly. Returning the
+error directly to the scope, before variant capture, fixes that reproducer.
+The context pass likewise retains only completed contexts; an optional-context
+failure still publishes an incomplete plan under the existing error policy.
+
+Restoration remains explicit and can itself unwind. Other panics propagate
+without attempting restoration, and graph mutations captured by the callback
+are not rolled back. This is a database-bound session rather than full context
+typestate: per-context planning, variant capture, and eviction still follow their
+explicit order while that context's cfg is active. No performance gain is claimed.
+
+Validation:
+
+- Three new regression tests passed: cancellation returned from a native read,
+  cancellation after that read, and incomplete optional-context evidence. Each
+  checks ordinary cfg restoration and a successful subsequent projection using
+  the same database.
+- The existing leaf-function suite and focused gated-call and shared-session
+  tests passed. The shared-session test still observes one restoration across
+  context and leaf collection.
+- The saved-state test passed: restoring an unchanged workspace reruns none of
+  the per-file collectors.
+- The additional `cfg_contexts` check
+  `compatible_requests_share_contexts_and_exclusive_ones_never_do` had not
+  completed at this checkpoint; no pass or failure is claimed for it.
+- Default all-targets and minimal library Cargo checks passed. The minimal
+  build retains seven existing dead-code warnings. Formatting of the new test
+  and `git diff --check` passed.
 
 ### Following slices
 

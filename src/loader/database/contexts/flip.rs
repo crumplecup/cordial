@@ -52,9 +52,28 @@ impl Ordinary {
 /// contexts pass and the leaf pass are two parts of one session when the run can be, so that the ordinary cfg is put
 /// back, what the flips changed forgotten and the maps settled once, when the last of them is done, and the second
 /// part begins from the flipped state the first leaves.
-pub(in crate::loader::database) struct FlipSession {
-    pub(super) cfgs: LocalCfgs,
-    pub(super) run: Option<FlipRun>,
+pub(in crate::loader::database) struct FlipSession<'db> {
+    source: &'db mut SourceDatabase,
+    cfgs: LocalCfgs,
+    run: FlipRun,
+}
+
+impl FlipSession<'_> {
+    /// The database this session exclusively borrows, for stage persistence.
+    #[cfg(feature = "tracing")]
+    pub(in crate::loader::database) fn source(&self) -> &SourceDatabase {
+        self.source
+    }
+
+    /// Lend the bound database and the ordinary state to a pass in this session.
+    pub(super) fn parts(&mut self) -> (&mut SourceDatabase, &LocalCfgs, &FlipRun) {
+        (self.source, &self.cfgs, &self.run)
+    }
+
+    /// Restore explicitly after the callback has released its database borrow.
+    fn finish(self) {
+        self.source.finish_flips(&self.cfgs, self.run);
+    }
 }
 
 /// When the memos that could not have been reached are shown valid without running a query (see `certify_unchanged`): `RESTORED` (the
@@ -74,22 +93,29 @@ pub fn certify_flips(on: bool) {
 }
 
 impl SourceDatabase {
-    /// Begin a flipped session over the crates the files in `paths` reach (and every crate cfg contexts are about, when
-    /// contexts are copied and not flipped).
-    #[instrument(level = "debug", skip(self, paths))]
-    pub(in crate::loader::database) fn begin_session(&mut self, paths: &[std::path::PathBuf]) -> FlipSession {
+    /// Lend a flip session bound to this database. Restore the ordinary cfg and
+    /// memo layer after success, a returned error, or native cancellation.
+    ///
+    /// Restoration can query and fail by unwinding; it is explicit rather than
+    /// hidden in `Drop`. Other panics propagate without attempting restoration.
+    /// Captured graph changes are not rolled back on error or cancellation.
+    #[instrument(level = "debug", skip(self, paths, job))]
+    pub(in crate::loader::database) fn with_flips<R>(
+        &mut self,
+        paths: &[std::path::PathBuf],
+        job: impl FnOnce(&mut FlipSession<'_>) -> crate::CordialResult<R>,
+    ) -> crate::CordialResult<R> {
         let reach = self.crates_reaching(paths);
         let cfgs = LocalCfgs::capture(&self.db, &reach);
         let run = self.begin_flips(&cfgs);
-        FlipSession { cfgs, run }
-    }
-
-    /// End a session: the ordinary cfg is back, what the flips changed forgotten, and the maps settled.
-    #[instrument(level = "debug", skip(self, session))]
-    pub(in crate::loader::database) fn finish_session(&mut self, session: FlipSession) {
-        if let Some(run) = session.run {
-            self.finish_flips(&session.cfgs, run);
-        }
+        let mut session = FlipSession {
+            source: self,
+            cfgs,
+            run,
+        };
+        let outcome = salsa::Cancelled::catch(std::panic::AssertUnwindSafe(|| job(&mut session)));
+        session.finish();
+        outcome.map_err(crate::CordialError::from)?
     }
 
     /// Give each local crate the cfg `context` makes of its ordinary one, and say which crates they are.
@@ -254,39 +280,33 @@ impl SourceDatabase {
 
     /// A pass over the contexts begins: the local crates as they are are the ordinary build, when the contexts are
     /// flipped.
-    pub(super) fn begin_flips(&mut self, cfgs: &LocalCfgs) -> Option<FlipRun> {
+    fn begin_flips(&mut self, cfgs: &LocalCfgs) -> FlipRun {
         let _begin = crate::Segment::begin("begin_flips");
         self.say_the_crates("ordinary", None);
-        Some(FlipRun {
+        FlipRun {
             start: self.revision(),
             ordinary: self.ordinary_state(cfgs),
-        })
+        }
     }
 
     /// A context is finished. For a flip, what only it has is told before eviction takes the values its members
     /// are read from, and kept for the end of the pass: the cfg stays as it is, and the next context is written
     /// over it.
-    #[instrument(level = "debug", skip(self, _cfgs, run))]
+    #[instrument(level = "debug", skip(self, run))]
     pub(super) fn end_context(
         &mut self,
         after: &str,
         context: &SemanticContextKey,
-        _cfgs: &LocalCfgs,
-        run: Option<&mut FlipRun>,
+        run: &FlipRun,
     ) {
-        let flipped = run.is_some();
-        if let Some(run) = run {
-            self.say_what_only_the_flip_declares(&run.ordinary, context);
-        }
+        self.say_what_only_the_flip_declares(&run.ordinary, context);
         {
             let _finish = crate::Segment::begin("finish_context");
             self.finish_context(after);
         }
-        if flipped {
-            // What the flip computed is kept by what it read while its cfgs are in force, and given back to a later flip, or a later run, that reads the same. Last:
-            // what ending the context computes is the flip's too.
-            ra_ap_hir::attach_db(&self.db, || <dyn salsa::Database>::keep_variants(&self.db));
-        }
+        // What the flip computed is kept by what it read while its cfgs are in force, and given back to a later flip, or a later run, that reads the same. Last:
+        // what ending the context computes is the flip's too.
+        ra_ap_hir::attach_db(&self.db, || <dyn salsa::Database>::keep_variants(&self.db));
         self.report_slots(after);
     }
 
@@ -358,7 +378,7 @@ impl SourceDatabase {
     /// The contexts are all done: the ordinary cfg is written back, what the flips changed and what only they had
     /// is forgotten, and the maps are made again for what is verified next.
     #[instrument(level = "debug", skip(self, cfgs, run))]
-    pub(super) fn finish_flips(&mut self, cfgs: &LocalCfgs, run: FlipRun) {
+    fn finish_flips(&mut self, cfgs: &LocalCfgs, run: FlipRun) {
         let _finish = crate::Segment::begin("finish_flips");
         self.restore_cfgs(cfgs);
         self.swap_back_the_ordinary_state(run.start);

@@ -184,23 +184,25 @@ impl SourceDatabase {
         paths: &[PathBuf],
         nodes: &FunctionNodes,
         graph: &mut CrateIr,
-        session: Option<&mut super::flip::FlipSession>,
     ) -> CordialResult<()> {
-        // A flipped context is written into, settled over and planned from the crates the target reaches, and not
-        // every crate of the workspace: what a target's facts depend on is its own crates and what they depend on.
-        // The session is the caller's when the leaf pass goes on from it, and this pass's own when it does not.
-        let mut own = None;
-        let session = match session {
-            Some(session) => session,
-            None => own.insert(self.begin_session(paths)),
-        };
+        self.with_flips(paths, |session| session.project_contexts(paths, nodes, graph))
+    }
+}
+
+impl super::flip::FlipSession<'_> {
+    /// Harvest contexts through the session's bound database and ordinary state.
+    #[instrument(level = "debug", skip_all, err(level = "warn"))]
+    pub(in crate::loader::database) fn project_contexts(
+        &mut self,
+        paths: &[PathBuf],
+        nodes: &FunctionNodes,
+        graph: &mut CrateIr,
+    ) -> CordialResult<()> {
+        let (source, cfgs, run) = self.parts();
         let mut analysed = Vec::new();
         // A process that takes up a run an earlier one began goes on from the contexts it analysed.
-        let resume = self.resume_contexts.take();
-        let outcome = self.analyse_contexts(session, paths, nodes, graph, &mut analysed, resume);
-        if let Some(own) = own {
-            self.finish_session(own);
-        }
+        let resume = source.resume_contexts.take();
+        let outcome = source.analyse_contexts(cfgs, run, paths, nodes, graph, &mut analysed, resume);
         // Gated code is extra evidence: failing to analyse it must not fail a run
         // that asked for nothing else. The plan says it is incomplete, and the log
         // carries the whole error chain.
@@ -221,7 +223,9 @@ impl SourceDatabase {
         )?;
         Ok(())
     }
+}
 
+impl SourceDatabase {
     /// Analyse queued contexts, recording each in `analysed` as it starts so the
     /// plan is accurate even when an error ends the pass. Returns whether planning
     /// reached its fixed point.
@@ -229,15 +233,14 @@ impl SourceDatabase {
     #[hotpath::measure]
     fn analyse_contexts(
         &mut self,
-        session: &mut super::flip::FlipSession,
+        cfgs: &LocalCfgs,
+        run: &super::flip::FlipRun,
         paths: &[PathBuf],
         nodes: &FunctionNodes,
         graph: &mut CrateIr,
         analysed: &mut Vec<SemanticContextKey>,
         resume: Option<ContextsState>,
     ) -> CordialResult<bool> {
-        let super::flip::FlipSession { cfgs, run } = session;
-        let cfgs: &LocalCfgs = cfgs;
         let options = self.cargo_options.clone().unwrap_or_default();
         let automatic = *options.cfg_planning() == CfgPlanning::Automatic;
         let ordinary = SemanticContextKey::ordinary();
@@ -349,7 +352,7 @@ impl SourceDatabase {
             let outcome = self.harvest(&context, index, &files, graph, &mut activity, &mut results);
             let harvested = stage.elapsed();
             drop(harvest);
-            if let Some(modules) = run.as_ref().and_then(|run| run.modules()) {
+            if let Some(modules) = run.modules() {
                 self.audit_flip(modules, &context);
             }
             crate::process_memory::log("cfg context harvested");
@@ -392,24 +395,26 @@ impl SourceDatabase {
                 }
                 Ok((merged, stage.elapsed()))
             });
+            let (merged, planned) = match outcome {
+                Ok(done) => done,
+                Err(error) => {
+                    // Retain only completed contexts. The enclosing session
+                    // restores state after the incomplete plan is published.
+                    failure = Some(error);
+                    break;
+                }
+            };
             // Observability and gate discovery still read this context after harvesting.
             // Ask for eviction only once those consumers have finished.
             let stage = std::time::Instant::now();
             let end = crate::Segment::begin("end");
-            self.end_context("cfg context", &context, cfgs, run.as_mut());
+            self.end_context("cfg context", &context, run);
             if crate::memory_limit::pressured() {
                 graph.drop_decoded_attrs();
             }
             let finished = stage.elapsed();
             drop(end);
             drop(watch);
-            let (merged, planned) = match outcome {
-                Ok(done) => done,
-                Err(error) => {
-                    failure = Some(error);
-                    break;
-                }
-            };
             // What a process that takes up the run needs to go on from here is kept, and the process
             // ends here if it is the kind that does.
             let kept = crate::Segment::begin("kept");

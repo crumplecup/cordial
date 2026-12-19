@@ -51,13 +51,31 @@ impl SourceDatabase {
     pub(in crate::loader::database) fn project_leaves(
         &mut self,
         graph: &mut CrateIr,
-        session: Option<&mut super::flip::FlipSession>,
     ) -> CordialResult<()> {
         let files = leaf_files(graph)?;
+        if files.is_empty() {
+            return graph.set_attr(
+                graph.root(),
+                crate::ATTR_LEAF_FUNCTIONS,
+                serde_json::json!([]),
+            );
+        }
+        self.with_flips(&files, |session| session.project_leaves(graph))
+    }
+}
+
+impl super::flip::FlipSession<'_> {
+    /// Read leaves through the same database and ordinary cfgs as the context pass.
+    #[instrument(level = "debug", skip_all, err(level = "warn"))]
+    pub(in crate::loader::database) fn project_leaves(
+        &mut self,
+        graph: &mut CrateIr,
+    ) -> CordialResult<()> {
+        let files = leaf_files(graph)?;
+        let (source, cfgs, run) = self.parts();
         let mut leaves: Vec<LeafFunction> = Vec::new();
         if !files.is_empty() {
-            let read = self.read_leaf_contexts(&files, &mut leaves, session);
-            read?;
+            source.read_leaf_contexts(&files, &mut leaves, cfgs, run)?;
         }
         graph.set_attr(
             graph.root(),
@@ -65,33 +83,28 @@ impl SourceDatabase {
             serde_json::to_value(leaves)?,
         )
     }
+}
 
+impl SourceDatabase {
     /// Read the leaf files under the `test` cfg and under every context their own
     /// gates ask for. A leaf function gated by a feature or another cfg is active
     /// only where that gate holds, and the gates are taken one clause at a time:
     /// merging them, as the library's planning does, can set one atom both ways
     /// for a file that needs it on. Repeats until no gate asks for more.
-    #[instrument(level = "debug", skip(self, files, leaves, session), err(level = "warn"))]
+    #[instrument(level = "debug", skip(self, files, leaves, cfgs, run), err(level = "warn"))]
     #[hotpath::measure]
     fn read_leaf_contexts(
         &mut self,
         files: &[PathBuf],
         leaves: &mut Vec<LeafFunction>,
-        session: Option<&mut super::flip::FlipSession>,
+        cfgs: &super::LocalCfgs,
+        run: &super::flip::FlipRun,
     ) -> CordialResult<()> {
         let mut only = BTreeSet::new();
         for path in files {
             only.insert(self.file_id(path)?);
         }
         let base = SemanticContextKey::enabling(["test"]);
-        // The session is the caller's when this goes on from the contexts pass, and this stage's own when it does not.
-        let mut own = None;
-        let session = match session {
-            Some(session) => session,
-            None => own.insert(self.begin_session(files)),
-        };
-        let super::flip::FlipSession { cfgs, run } = session;
-        let cfgs = &*cfgs;
         let mut covered = Covered::default();
         let mut seen = vec![base.clone()];
         let mut queue = VecDeque::from([base.clone()]);
@@ -113,7 +126,6 @@ impl SourceDatabase {
                 self.file_id(std::path::Path::new(path)).ok()
             });
         }
-        let mut outcome = Ok(());
         let mut current = SemanticContextKey::ordinary();
         while let Some(context) = next_leaf_context(&mut queue, Some(&current)) {
             current = context.clone();
@@ -135,11 +147,9 @@ impl SourceDatabase {
                 read_ms = stage.elapsed().as_millis() as u64,
                 "leaf context read"
             );
-            outcome = found.map(|found| merge(leaves, found));
-            if outcome.is_err() {
-                self.end_context("failed leaf context", &context, cfgs, run.as_mut());
-                break;
-            }
+            // A failed read has no completed context to retain. Returning
+            // through the session restores state without capturing its variant.
+            merge(leaves, found?);
             for next in asked(
                 &self.db,
                 &context,
@@ -155,7 +165,7 @@ impl SourceDatabase {
             }
             // Planning and persistence preparation finish before eviction.
             let end = crate::Segment::begin("end");
-            self.end_context("leaf context", &context, cfgs, run.as_mut());
+            self.end_context("leaf context", &context, run);
             drop(end);
             // What a process that takes up the run needs to go on from here is kept, and the
             // process ends here if it is the kind that does.
@@ -174,10 +184,7 @@ impl SourceDatabase {
                 );
             }
         }
-        if let Some(own) = own {
-            self.finish_session(own);
-        }
-        outcome
+        Ok(())
     }
 
     #[instrument(level = "debug", skip(self, files), err(level = "warn"))]

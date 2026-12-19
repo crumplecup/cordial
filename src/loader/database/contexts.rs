@@ -1,20 +1,15 @@
-//! Harvesting cfg contexts from copies of the workspace's crates.
+//! Harvesting cfg contexts by changing the workspace crates' cfg inputs.
 //!
-//! rust-analyzer resolves only the code a crate's cfg set activates. A context
-//! adds copied local crates with its atoms enabled and disabled, preserving the
-//! ordinary build's inputs and memoized results. Unchanged files may alias the
-//! originals; copied files share source text but have separate file identities
-//! and syntax trees. Context-specific semantic results are copied into the IR.
+//! A scoped flip session exclusively borrows the database and retains its
+//! ordinary cfgs and memo-layer revision. Contexts and leaves can share that
+//! session, copying owned facts into the IR before the next cfg write. Finishing
+//! restores the ordinary state, including when a pass returns an error or native
+//! cancellation. Restoration runs explicitly after the callback, never in `Drop`.
 //!
-//! Harvesting, observability and follow-up gate discovery must finish before
-//! the pass retires values keyed by copied crates, their local declarations,
-//! declarative macro expanders, file/block item trees, cached trait/impl members, enum variants,
-//! declarations in current block maps and tracked outputs of queries on those
-//! keys, plus composite MIR, constant, layout, shorthand, specialization and span
-//! payloads indexed by their semantic argument owners.
-//! Other eviction follows the run's pressure policy; uncached owners,
-//! missing producer records and copied inputs can still
-//! accumulate.
+//! Harvesting, observability and follow-up gate discovery finish before
+//! retirement and variant capture, while that context's cfg remains in force.
+//! Native sessions bound each semantic read; captured graph updates are not
+//! rolled back on cancellation.
 
 mod activity;
 mod file_results;
@@ -31,8 +26,6 @@ mod relevance;
 pub use file_results::reuse_file_readings;
 pub use relevance::skip_unreached_files;
 
-#[cfg(not(feature = "tracing"))]
-pub(super) use flip::FlipSession;
 #[cfg(feature = "tracing")]
 pub(super) use leaves::leaf_files;
 pub(super) use pass::{ContextsState, FunctionNodes, FunctionNodesState};
@@ -121,8 +114,8 @@ pub(super) struct LocalCfgs {
 }
 
 impl LocalCfgs {
-    /// Record the ordinary cfg set of the `analysed` crates: those a context copies. The crates
-    /// a context added are not among them, as they hold their own cfg and are never toggled.
+    /// Record the ordinary cfg sets of the local crates reached by this session.
+    /// Every context is applied to this same base, regardless of the previous flip.
     #[instrument(level = "debug", skip(db, analysed))]
     #[hotpath::measure(impl_type = "LocalCfgs")]
     pub(super) fn capture(
