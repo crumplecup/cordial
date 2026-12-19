@@ -107,7 +107,7 @@ fn callee_in(
     let SemanticCallTarget::Function(target) = call.target() else {
         return Err(miette::miette!("the call names a function: {call:?}"));
     };
-    Ok(session.describe_item(*target))
+    Ok(session.describe_item(target))
 }
 
 /// The description of the declaration `harness` calls in the kani context, which exists only

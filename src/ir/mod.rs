@@ -78,6 +78,7 @@ mod rustdoc_query;
 mod semantic;
 mod semantic_callee;
 mod semantic_call_origin;
+mod semantic_call_resolution;
 mod semantic_context;
 mod semantic_coverage;
 mod semantic_macros;
@@ -215,6 +216,7 @@ pub use semantic::{
 };
 pub use semantic_callee::SemanticCallee;
 pub use semantic_call_origin::SemanticCallOrigin;
+pub use semantic_call_resolution::SemanticCallResolution;
 pub use semantic_coverage::{SemanticCoverage, SemanticGap, SemanticGapReason};
 pub use semantic_context::ContextActivity;
 pub use semantic_context::{

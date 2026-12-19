@@ -261,9 +261,11 @@ fn saved_contributions_and_cfg_owners_match_the_current_graph() -> Result<()> {
 fn result_store_replays_coverage_in_a_fresh_process() -> Result<()> {
     let root = specimen()?;
     let mut previous: Option<PathBuf> = None;
-    for (index, phase) in ["write", "read", "legacy", "read", "untagged", "read"]
-        .into_iter()
-        .enumerate()
+    for (index, phase) in [
+        "write", "identity-only", "legacy", "read", "untagged", "read", "split", "read",
+    ]
+    .into_iter()
+    .enumerate()
     {
         let path = root.path().join(format!("results-{index}.redb"));
         // Carry only evidence: a completed projection would otherwise answer
@@ -284,6 +286,8 @@ fn result_store_replays_coverage_in_a_fresh_process() -> Result<()> {
                 rewrite_store(&store, StoreRewrite::ScalarOnly)?;
             } else if phase == "untagged" {
                 rewrite_store(&store, StoreRewrite::UntaggedCalls)?;
+            } else if phase == "split" {
+                rewrite_store(&store, StoreRewrite::SplitCalls)?;
             }
             store.flush();
         }
@@ -314,13 +318,14 @@ type StoredEvidence = (
 
 #[derive(Clone, Copy)]
 enum StoreRewrite {
-    RemapOwners,
+    RemapIdentities,
     ScalarOnly,
     UntaggedCalls,
+    SplitCalls,
 }
 
-/// Change the writer's numeric gap IDs so a reader must use the portable
-/// dictionary. Also exercise replacement of scalar-only and untagged-call formats.
+/// Change gap and target IDs so replay must use the portable dictionary, and
+/// withhold callee descriptions without losing targets. Also exercise old formats.
 fn rewrite_store(store: &cordial::ResultStore, rewrite: StoreRewrite) -> Result<()> {
     for name in store.names(cordial::EVIDENCE) {
         let bytes = store.get(cordial::EVIDENCE, &name).expect("listed payload");
@@ -338,7 +343,57 @@ fn rewrite_store(store: &cordial::ResultStore, rewrite: StoreRewrite) -> Result<
                 }
             }
             rmp_serde::to_vec(&(1_u32, untagged, gaps, identities)).into_diagnostic()?
+        } else if matches!(rewrite, StoreRewrite::SplitCalls) {
+            let mut split = serde_json::to_value(facts).into_diagnostic()?;
+            if let Some(calls) = split.get_mut("calls").and_then(serde_json::Value::as_array_mut) {
+                for call in calls {
+                    let resolution = call
+                        .as_object_mut()
+                        .expect("call object")
+                        .remove("resolution")
+                        .expect("resolution");
+                    let function = resolution
+                        .get("Function")
+                        .or_else(|| resolution.get("FunctionWithoutCallee"));
+                    if let Some(function) = function {
+                        call["target"] = serde_json::json!({"Function": function["definition"]});
+                        call["output"] = function["output"].clone();
+                        call["callee"] = function
+                            .get("callee")
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null);
+                    } else if let Some(other) = resolution.get("OtherCallable") {
+                        call["target"] = serde_json::json!("OtherCallable");
+                        call["output"] = other["output"].clone();
+                        call["callee"] = serde_json::Value::Null;
+                    } else {
+                        call["target"] = serde_json::json!("Unresolved");
+                        call["output"] = serde_json::json!("Unavailable");
+                        call["callee"] = serde_json::Value::Null;
+                    }
+                }
+            }
+            rmp_serde::to_vec(&(2_u32, split, gaps, identities)).into_diagnostic()?
         } else {
+            let mut facts = serde_json::to_value(facts).into_diagnostic()?;
+            if let Some(calls) = facts.get_mut("calls").and_then(serde_json::Value::as_array_mut) {
+                for call in calls {
+                    let resolution = &mut call["resolution"];
+                    let Some(function) = resolution.get_mut("Function") else {
+                        continue;
+                    };
+                    let was = function["definition"].as_u64().expect("function identity");
+                    let alias = was + (1_u64 << 32);
+                    identities.insert(alias, identities[&was].clone());
+                    function["definition"] = serde_json::json!(alias);
+                    function
+                        .as_object_mut()
+                        .expect("function evidence")
+                        .remove("callee");
+                    *resolution = serde_json::json!({"FunctionWithoutCallee": function.take()});
+                }
+            }
+            let facts: Option<SemanticFunction> = serde_json::from_value(facts).into_diagnostic()?;
             let mut remapped = Vec::new();
             for gap in gaps {
                 let mut value = serde_json::to_value(gap).into_diagnostic()?;
@@ -382,7 +437,8 @@ fn coverage_store_child() -> Result<()> {
         .expect("replayed written call");
     assert_eq!(&LIBRARY[range.start()..range.end()], "leaf::leaf()");
     let counts = metrics.snapshot();
-    if std::env::var("CORDIAL_COVERAGE_PHASE").as_deref() == Ok("read") {
+    let phase = std::env::var("CORDIAL_COVERAGE_PHASE");
+    if matches!(phase.as_deref(), Ok("read" | "identity-only")) {
         assert!(
             !counts
                 .keys()
@@ -395,8 +451,32 @@ fn coverage_store_child() -> Result<()> {
             "the first process computed evidence"
         );
     }
-    if std::env::var("CORDIAL_COVERAGE_PHASE").as_deref() == Ok("write") {
-        rewrite_store(&store, StoreRewrite::RemapOwners)?;
+    let leaf = function(&graph, "leaf")?;
+    assert_eq!(
+        left.calls()[0].target(),
+        cordial::SemanticCallTarget::Function(*leaf.definition())
+    );
+    let named_node = |name| {
+        graph
+            .nodes_matching(&cordial::BasicQuery::items())
+            .into_iter()
+            .find(|node| node.weight().name().as_deref() == Some(name))
+            .expect("function node")
+            .id()
+    };
+    assert_eq!(
+        graph.children(named_node("left"), cordial::EdgeKind::Calls),
+        [named_node("leaf")]
+    );
+    if phase.as_deref() == Ok("identity-only") {
+        assert!(matches!(
+            left.calls()[0].resolution(),
+            cordial::SemanticCallResolution::FunctionWithoutCallee { .. }
+        ));
+        assert!(left.calls()[0].callee().is_none());
+    }
+    if phase.as_deref() == Ok("write") {
+        rewrite_store(&store, StoreRewrite::RemapIdentities)?;
     }
     cordial::flush_current();
     cordial::install_result_store(None);

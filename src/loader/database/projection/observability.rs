@@ -138,7 +138,7 @@ impl SourceDatabase {
                             function
                                 .calls()
                                 .iter()
-                                .filter_map(|call| call.callee().clone()),
+                                .filter_map(|call| call.callee().cloned()),
                         );
                         fallible |= matches!(
                             function.result_recording(),

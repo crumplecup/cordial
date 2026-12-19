@@ -1,7 +1,10 @@
 //! A call keeps the definition it resolved to: its crate and its canonical path,
 //! including the trait or type it belongs to, however it was written.
 
-use cordial::{CrateIr, CrateTarget, IrView, SourceDatabase};
+use cordial::{
+    CrateIr, CrateTarget, IrView, SemanticCallResolution, SemanticReturnContract, SemanticType,
+    SourceDatabase,
+};
 use miette::{IntoDiagnostic, Result};
 
 const LIBRARY: &str = include_str!("fixtures/semantic_callees/lib.rs.txt");
@@ -39,7 +42,7 @@ fn callees(graph: &CrateIr, function: &str) -> Result<Vec<String>> {
     Ok(facts
         .calls()
         .iter()
-        .filter_map(|call| call.callee().as_ref().map(|callee| callee.path().clone()))
+        .filter_map(|call| call.callee().map(|callee| callee.path().clone()))
         .collect())
 }
 
@@ -81,10 +84,39 @@ fn the_callee_knows_its_crate_and_its_own_name() -> Result<()> {
         .ok_or_else(|| miette::miette!("no facts"))?;
     let first = facts.calls()[0]
         .callee()
-        .clone()
+        .cloned()
         .ok_or_else(|| miette::miette!("no callee"))?;
     assert!(first.is(&["callees"], &["free"]));
     assert!(!first.is(&["other"], &["free"]));
     assert!(!first.is(&["callees"], &["finish"]));
+    Ok(())
+}
+
+#[test]
+fn native_callable_kinds_preserve_outputs_without_function_callee_facts() -> Result<()> {
+    let (_root, graph) = project()?;
+    let node = graph
+        .nodes_matching(&cordial::BasicQuery::items())
+        .into_iter()
+        .find(|node| node.weight().name().as_deref() == Some("pointer_and_constructor"))
+        .ok_or_else(|| miette::miette!("no pointer_and_constructor"))?;
+    let facts = graph
+        .semantic_function(node.id())
+        .into_diagnostic()?
+        .ok_or_else(|| miette::miette!("no facts"))?;
+    let [pointer, constructor] = facts.calls().as_slice() else {
+        return Err(miette::miette!(
+            "expected pointer and constructor calls: {:?}",
+            facts.calls()
+        ));
+    };
+    assert!(
+        matches!(pointer.resolution(), SemanticCallResolution::OtherCallable { output: SemanticReturnContract::Other(SemanticType::Scalar(name)) } if name == "u32")
+    );
+    assert!(
+        matches!(constructor.resolution(), SemanticCallResolution::OtherCallable { output: SemanticReturnContract::Other(SemanticType::Adt { label, .. }) } if label == "Packet")
+    );
+    assert!(pointer.callee().is_none());
+    assert!(constructor.callee().is_none());
     Ok(())
 }

@@ -82,13 +82,12 @@ pub(crate) fn resolve_call<'a, K: Copy>(
     else {
         return Ok(unresolved(Failure::MissingOrAmbiguousTarget));
     };
-    let SemanticCallTarget::Function(definition) = resolved.target() else {
-        return Ok(unresolved(match resolved.target() {
-            SemanticCallTarget::OtherCallable => Failure::UnsupportedCallee,
-            _ => Failure::MissingOrAmbiguousTarget,
-        }));
+    let definition = match resolved.target() {
+        SemanticCallTarget::Function(definition) => definition,
+        SemanticCallTarget::OtherCallable => return Ok(unresolved(Failure::UnsupportedCallee)),
+        SemanticCallTarget::Unresolved => return Ok(unresolved(Failure::MissingOrAmbiguousTarget)),
     };
-    let Some(target) = target_of(*definition)? else {
+    let Some(target) = target_of(definition)? else {
         return Ok(unresolved(Failure::MissingOrAmbiguousTarget));
     };
     // The transformations adapt callers declared beside the callee.

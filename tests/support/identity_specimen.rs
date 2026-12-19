@@ -90,7 +90,7 @@ pub fn caller_identities(graph: &CrateIr) -> Result<(Vec<SemanticItemId>, Vec<Se
             .calls()
             .iter()
             .filter_map(|call| match call.target() {
-                SemanticCallTarget::Function(id) => Some(*id),
+                SemanticCallTarget::Function(id) => Some(id),
                 _ => None,
             })
             .collect();

@@ -224,12 +224,12 @@ impl SourceDatabase {
                 let Some(facts) = evidence_of_written(&self.db, *function.id(), *function.function())? else {
                     continue;
                 };
-                let callees = facts.calls().iter().filter_map(|call| call.callee().clone()).collect();
+                let callees = facts.calls().iter().filter_map(|call| call.callee().cloned()).collect();
                 let called = facts
                     .calls()
                     .iter()
                     .filter_map(|call| match call.target() {
-                        crate::SemanticCallTarget::Function(id) => locator.locate(*id),
+                        crate::SemanticCallTarget::Function(id) => locator.locate(id),
                         _ => None,
                     })
                     .collect();

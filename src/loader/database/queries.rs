@@ -7,8 +7,7 @@ use ra_ap_ide_db::RootDatabase;
 use ra_ap_syntax::{AstNode, WalkEvent, ast};
 use tracing::instrument;
 
-use crate::ir::SemanticCallee;
-use crate::{SemanticCall, SemanticCallTarget, SemanticFunction, SemanticReturnContract};
+use crate::{SemanticCall, SemanticCallResolution, SemanticFunction, SemanticReturnContract};
 use crate::{CordialResult, SemanticGapReason};
 
 use super::{identity, recording, types};
@@ -357,24 +356,30 @@ impl BodyWalk<'_, '_> {
             }) else {
                 continue;
             };
-            let (target, output, callee) = call_contract(
+            let resolution = call_contract(
                 self.sema,
                 self.krate,
                 semantic_callable(self.sema, &call),
                 self.targets,
             );
-            *self.incomplete |=
-                !matches!(target, SemanticCallTarget::Function(_)) || types::incomplete(&output);
-            match target {
-                SemanticCallTarget::Unresolved => gap(self.sema.db, self.definition, SemanticGapReason::UnresolvedCall),
-                SemanticCallTarget::OtherCallable => gap(self.sema.db, self.definition, SemanticGapReason::OtherCallable),
-                SemanticCallTarget::Function(_) => {}
+            match &resolution {
+                SemanticCallResolution::Unresolved => {
+                    *self.incomplete = true;
+                    gap(self.sema.db, self.definition, SemanticGapReason::UnresolvedCall);
+                }
+                SemanticCallResolution::OtherCallable { .. } => {
+                    *self.incomplete = true;
+                    gap(self.sema.db, self.definition, SemanticGapReason::OtherCallable);
+                }
+                SemanticCallResolution::Function { .. }
+                | SemanticCallResolution::FunctionWithoutCallee { .. } => {}
             }
-            if types::incomplete(&output) {
+            if types::incomplete(resolution.output()) {
+                *self.incomplete = true;
                 gap(self.sema.db, self.definition, SemanticGapReason::UnsupportedOutput);
             }
             self.calls
-                .push(SemanticCall::new(origin.call(node.text_range()), target, output).with_callee(callee));
+                .push(SemanticCall::new(origin.call(node.text_range()), resolution));
         }
     }
 }
@@ -399,31 +404,23 @@ fn call_contract<'db>(
     krate: ra_ap_hir::Crate,
     callable: Option<Callable<'db>>,
     targets: &mut Vec<Function>,
-) -> (
-    SemanticCallTarget,
-    SemanticReturnContract,
-    Option<SemanticCallee>,
-) {
+) -> SemanticCallResolution {
     let Some(callable) = callable else {
-        return (
-            SemanticCallTarget::Unresolved,
-            SemanticReturnContract::Unavailable,
-            None,
-        );
+        return SemanticCallResolution::Unresolved;
     };
     let output = types::return_contract(sema, krate, &callable.return_type(sema.db));
-    let (target, callee) = if let Some(function) = callable.as_function() {
+    if let Some(function) = callable.as_function() {
         if function.module(sema.db).krate(sema.db) == krate {
             targets.push(function);
         }
-        (
-            SemanticCallTarget::Function(types::identity(sema.db, function.into())),
-            Some(identity::callee(sema, function)),
-        )
+        SemanticCallResolution::Function {
+            definition: types::identity(sema.db, function.into()),
+            callee: identity::callee(sema, function),
+            output,
+        }
     } else {
-        (SemanticCallTarget::OtherCallable, None)
-    };
-    (target, output, callee)
+        SemanticCallResolution::OtherCallable { output }
+    }
 }
 
 #[salsa::tracked(returns(ref))]

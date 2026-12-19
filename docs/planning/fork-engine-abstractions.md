@@ -519,17 +519,52 @@ Validation:
 - `cargo check --locked --all-targets`, targeted formatting of the new files and
   macro/instrumented-call tests, and `git diff --check` passed.
 
+### Bundled call resolution checkpoint
+
+`SemanticCall` now stores its origin and a tagged `SemanticCallResolution`.
+Resolved functions carry identity, callee facts, and instantiated output together.
+`FunctionWithoutCallee` retains identity and output when descriptive facts are
+unavailable; other callables carry their output, and unresolved calls have no
+callee or output payload. Target, output, and callee reads derive from this one
+representation. There is no independent callee setter.
+
+This follows the native `Callable` distinction in RA: `as_function()` identifies
+functions (including built-in derive methods), while closures, constructors, and
+function pointers still have instantiated return types. Collector coverage keeps
+the existing unresolved-call, other-callable, and unsupported-output distinctions.
+Identity remapping visits targets and outputs in each applicable variant.
+
+Portable evidence is version 3. Old split target/output/callee payloads are
+recomputed; decoding does not invent a resolution from them. Native saved project
+states and projection stores are already scoped to the executable fingerprint.
+The public `target()` convenience read now returns a copied `SemanticCallTarget`,
+and `callee()` returns `Option<&SemanticCallee>`.
+
+Validation:
+
+- All 24 tests in `semantic_call_resolution`, `ir_evidence_reads`,
+  `semantic_callees`, `semantic_backend`, `macro_calls`, and `instrumented_calls`
+  passed. These cover contradictory payload rejection, unavailable callee facts,
+  native callable outputs, generated-call reachability, and edit invalidation.
+- Fresh-process result-store replay passed eight phases. Remapped target and gap
+  identities survived without callee descriptions, call edges remained intact,
+  and scalar-only, untagged-origin, and split-resolution formats recomputed and
+  then replayed without collector executions.
+- The focused direct-source-call test passed, retaining source resolution and
+  incoming call edges.
+- The focused cfg comparison test passed: a context-selected target change
+  reports only `CallsTarget`, preserving the existing difference categories.
+- `cargo check --locked --all-targets`, formatting checks on the new module and
+  resolution/callee tests, and `git diff --check` passed.
+
 ### Following slices
 
-1. Bundle call resolution with its applicable evidence, preserving a resolved
-   native target when portable callee facts are unavailable. Call origin and
-   display locations now have their own tagged representation.
-2. Introduce a branded context-read API around current harvesting, returning
+1. Introduce a branded context-read API around current harvesting, returning
    owned batches before transitions. Resolve lifecycle details before removing
    existing checks.
-3. Pilot query-read evidence in a measured hot loop, and richer borrowed type
+2. Pilot query-read evidence in a measured hot loop, and richer borrowed type
    reasoning for one consumer that currently loses useful facts.
-4. Add a measured quiescent collection policy only after database residency and
+3. Add a measured quiescent collection policy only after database residency and
    `Sole` availability are understood.
 
 Stable fingerprinting and cutoff registration also deserve typed boundaries.

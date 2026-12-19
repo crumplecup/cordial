@@ -58,7 +58,7 @@ fn what_the_contexts_say(graph: &CrateIr) -> Result<Vec<String>> {
             .semantic_context_functions(node.id())
             .into_diagnostic()?
             .iter()
-            .map(|entry| format!("{}: {:?}", entry.context(), entry.function().calls().iter().map(|call| call.callee().clone()).collect::<Vec<_>>()))
+            .map(|entry| format!("{}: {:?}", entry.context(), entry.function().calls().iter().map(|call| call.callee()).collect::<Vec<_>>()))
             .collect();
         contexts.sort();
         let mut children: Vec<String> = [kani(), creusot()]

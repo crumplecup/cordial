@@ -61,7 +61,7 @@ fn calls_target(graph: &CrateIr, name: &str) -> Result<usize> {
     Ok(facts(graph, name)?
         .calls()
         .iter()
-        .filter(|call| call.target() == &SemanticCallTarget::Function(target))
+        .filter(|call| call.target() == SemanticCallTarget::Function(target))
         .count())
 }
 

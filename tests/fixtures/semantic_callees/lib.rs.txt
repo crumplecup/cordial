@@ -26,3 +26,10 @@ pub fn closure_caller() {
     let later = || util::free();
     later();
 }
+
+pub struct Packet(pub u32);
+
+pub fn pointer_and_constructor(pointer: fn() -> u32) {
+    let _ = pointer();
+    let _ = Packet(7);
+}

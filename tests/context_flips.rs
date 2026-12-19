@@ -1021,7 +1021,7 @@ fn a_function_the_context_does_not_change_is_not_kept_and_one_whose_call_resolve
     assert_eq!(changed.0.identity, "{}", "no identity changed");
     assert_eq!(changed.1.len(), 1, "the one function the ordinary build has is named: {:?}", changed.1);
     assert_eq!(changed.1[0].0, "[CallsTarget]");
-    assert!(changed.1[0].1.contains("CallsTarget: ") && changed.1[0].1.contains("Function("), "and what its call was and is: {:?}", changed.1);
+    assert!(changed.1[0].1.contains("CallsTarget: ") && changed.1[0].1.contains("Function {"), "and what its call was and is: {:?}", changed.1);
     assert!(unaffected.1.is_empty(), "nothing is named when nothing differs: {:?}", unaffected.1);
     Ok(())
 }

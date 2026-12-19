@@ -94,7 +94,7 @@ pub enum SemanticReturnContract {
 }
 
 /// A call's resolved target, or the reason it cannot supply a source edge.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SemanticCallTarget {
     /// A function or method definition, including imported aliases.
     Function(SemanticItemId),
@@ -114,19 +114,32 @@ pub enum SemanticCallTarget {
     Deserialize,
     derive_getters::Getters,
     derive_new::new,
-    derive_setters::Setters,
 )]
 #[new(visibility = "pub(crate)")]
-#[setters(generate = false, prefix = "with_")]
+#[serde(deny_unknown_fields)]
 pub struct SemanticCall {
     origin: super::SemanticCallOrigin,
-    target: SemanticCallTarget,
-    output: SemanticReturnContract,
-    /// What the call resolved to, when it resolved to a function.
-    #[new(default)]
-    #[serde(default)]
-    #[setters(generate)]
-    callee: Option<SemanticCallee>,
+    resolution: super::SemanticCallResolution,
+}
+
+impl SemanticCall {
+    /// The resolved target, derived from the call's resolution evidence.
+    #[tracing::instrument(level = "trace", skip(self))]
+    pub fn target(&self) -> SemanticCallTarget {
+        self.resolution.target()
+    }
+
+    /// The instantiated output, unavailable when no callable was resolved.
+    #[tracing::instrument(level = "trace", skip(self))]
+    pub fn output(&self) -> &SemanticReturnContract {
+        self.resolution.output()
+    }
+
+    /// Descriptive facts about a resolved function, when available.
+    #[tracing::instrument(level = "trace", skip(self))]
+    pub fn callee(&self) -> Option<&SemanticCallee> {
+        self.resolution.callee()
+    }
 }
 
 /// Function facts for one immutable IR snapshot, not an authorization to write.
@@ -254,10 +267,10 @@ impl SemanticFunction {
             (self.return_recording != other.return_recording, FactPart::ReturnRecording),
             (self.parameters != other.parameters, FactPart::Parameters),
             (!same_count, FactPart::CallsCount),
-            (same_count && pairs().any(|(a, b)| a.target != b.target), FactPart::CallsTarget),
+            (same_count && pairs().any(|(a, b)| a.target() != b.target()), FactPart::CallsTarget),
             (same_count && pairs().any(|(a, b)| a.origin != b.origin), FactPart::CallsOrigin),
-            (same_count && pairs().any(|(a, b)| a.output != b.output), FactPart::CallsOutput),
-            (same_count && pairs().any(|(a, b)| a.callee != b.callee), FactPart::CallsCallee),
+            (same_count && pairs().any(|(a, b)| a.output() != b.output()), FactPart::CallsOutput),
+            (same_count && pairs().any(|(a, b)| a.callee() != b.callee()), FactPart::CallsCallee),
             (self.reachable_result_errors != other.reachable_result_errors, FactPart::ReachableResultErrors),
             (self.incomplete != other.incomplete, FactPart::Incomplete),
             (self.coverage != other.coverage, FactPart::Coverage),
@@ -397,10 +410,7 @@ impl SemanticFunction {
         self.coverage = self.coverage.as_ref().map(|coverage| coverage.map_identities(map));
         self.output = self.output.map_identities(map);
         for call in &mut self.calls {
-            if let SemanticCallTarget::Function(target) = call.target {
-                call.target = SemanticCallTarget::Function(map(target));
-            }
-            call.output = call.output.map_identities(map);
+            call.resolution.map_identities(map);
         }
         self.reachable_result_errors = self
             .reachable_result_errors

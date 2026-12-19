@@ -403,7 +403,7 @@ pub use ir::{
     FunctionSuccessExit, FunctionTail, FunctionUnwrapSyntax, IrIndexes, IrMut, IrView, ItemKind,
     LeafFunction, NestedScopeKind, NodeId, NodeKind, NodeView, NodeWeight, ORIGIN_RUSTDOC,
     ORIGIN_SOURCE, PanicSitesQuery, QualifiedPath, Query, QueryBuilder, ResolvedFunctionCall,
-    ReturnValue, SemanticCall, SemanticCallOrigin, SemanticCallTarget, SemanticCallee,
+    ReturnValue, SemanticCall, SemanticCallOrigin, SemanticCallResolution, SemanticCallTarget, SemanticCallee,
     SemanticCapability,
     SemanticConfigurationInput, SemanticContextFunction, SemanticContextGap, SemanticContextKey,
     SemanticContextPlan, SemanticCrateContext, SemanticFeatures, SemanticFormattingRole,

@@ -799,8 +799,8 @@ impl SourceDatabase {
                     let mut called = Vec::new();
                     for call in facts.calls() {
                         if let crate::SemanticCallTarget::Function(target) = call.target() {
-                            calls.push((node, *target));
-                            called.push(*target);
+                            calls.push((node, target));
+                            called.push(target);
                         }
                     }
                     reading.push(FunctionReading { node, id, new, kept: Some((facts.clone(), called)) });

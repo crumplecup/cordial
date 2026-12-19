@@ -234,7 +234,7 @@ fn a_restored_contexts_facts_name_the_ordinary_functions_they_call() -> Result<(
         .ok_or_else(|| miette::miette!("the new harness calls ordinary"))?;
     assert_eq!(
         call.target(),
-        &cordial::SemanticCallTarget::Function(*ordinary.definition()),
+        cordial::SemanticCallTarget::Function(*ordinary.definition()),
         "the restored context's call names the copy's identity, which nothing else knows"
     );
     Ok(())

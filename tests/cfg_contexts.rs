@@ -351,7 +351,7 @@ fn a_contexts_facts_name_the_ordinary_functions_they_call_by_their_ordinary_iden
     // one the ordinary build has, so the fact names it as the ordinary build does.
     assert_eq!(
         call.target(),
-        &cordial::SemanticCallTarget::Function(*ordinary.definition()),
+        cordial::SemanticCallTarget::Function(*ordinary.definition()),
         "the context's call target is the copy's identity, which nothing else knows"
     );
     Ok(())

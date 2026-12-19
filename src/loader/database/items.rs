@@ -225,7 +225,7 @@ pub(super) fn collect_items(
                     .calls()
                     .iter()
                     .filter_map(|call| match call.target() {
-                        SemanticCallTarget::Function(target) => Some(*target),
+                        SemanticCallTarget::Function(target) => Some(target),
                         _ => None,
                     })
                     .collect();
@@ -235,7 +235,7 @@ pub(super) fn collect_items(
                         callees: facts
                             .calls()
                             .iter()
-                            .filter_map(|call| call.callee().clone())
+                            .filter_map(|call| call.callee().cloned())
                             .collect(),
                         fallible: matches!(
                             facts.result_recording(),

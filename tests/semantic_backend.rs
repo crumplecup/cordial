@@ -106,7 +106,7 @@ fn assert_results_resolve_across_files(graph: &CrateIr) -> Result<()> {
         let call = middle
             .calls()
             .iter()
-            .find(|call| call.target() == &SemanticCallTarget::Function(*target));
+            .find(|call| call.target() == SemanticCallTarget::Function(*target));
         let Some(call) = call else {
             return Err(miette::miette!("missing resolved source call {target:?}"));
         };
@@ -132,7 +132,7 @@ fn assert_results_resolve_across_files(graph: &CrateIr) -> Result<()> {
     }
     let missing = function(graph, "missing")?;
     assert_eq!(missing.calls().len(), 1);
-    assert_eq!(missing.calls()[0].target(), &SemanticCallTarget::Unresolved);
+    assert_eq!(missing.calls()[0].target(), SemanticCallTarget::Unresolved);
     assert!(*missing.incomplete());
     assert_eq!(
         function(graph, "root")?.reachable_result_errors(),

@@ -11,8 +11,8 @@ fn function(bytes: usize) -> Value {
         "definition": 17,
         "label": "x".repeat(bytes),
         "output": {"Other": "Unit"},
-        "calls": [{"origin": {"Written": {"start": 2, "end": 7}}, "target": {"Function": 19},
-                   "output": "Unavailable"}],
+        "calls": [{"origin": {"Written": {"start": 2, "end": 7}},
+                   "resolution": {"FunctionWithoutCallee": {"definition": 19, "output": "Unavailable"}}}],
         "reachable_result_errors": [],
         "incomplete": false
     })
