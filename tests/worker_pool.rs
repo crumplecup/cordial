@@ -298,20 +298,40 @@ fn an_item_that_panics_panics_the_round_and_what_was_lent_is_dropped() {
 #[test]
 fn a_round_can_borrow_items_resources_and_callbacks() {
     struct Item(String);
+    // Cell makes the resource Send but not Sync: only its owning worker may
+    // access it, even though the callback is shared by the scoped workers.
+    struct Resource<'a> {
+        label: &'a str,
+        visits: std::cell::Cell<usize>,
+    }
     let mut all = vec![Item("one".to_owned()), Item("two".to_owned())];
     let label = String::from("borrowed resource");
     let seen = Mutex::new(Vec::new());
     let done = run_items(
         &all,
         0..all.len(),
-        vec![&label],
-        |resource, item| seen.lock().unwrap().push(format!("{resource}: {}", item.0)),
+        vec![Resource {
+            label: &label,
+            visits: std::cell::Cell::new(0),
+        }],
+        |resource, item| {
+            resource.visits.set(resource.visits.get() + 1);
+            seen.lock().unwrap().push(format!(
+                "{}: {} (visit {})",
+                resource.label,
+                item.0,
+                resource.visits.get()
+            ));
+        },
         never,
     );
     assert_eq!(done, 2);
     assert_eq!(
         *seen.lock().unwrap(),
-        vec!["borrowed resource: one", "borrowed resource: two"]
+        vec![
+            "borrowed resource: one (visit 1)",
+            "borrowed resource: two (visit 2)"
+        ]
     );
     // The scope returned every borrow; items did not need Clone or 'static.
     all.clear();
