@@ -30,6 +30,8 @@ pub enum Absence {
     /// The block expression the item, or the module it is in, is of no longer exists: the body that made it was
     /// made again without it, or forgotten.
     BlockGone(Existence),
+    /// The tracked block remains allocated, but its source no longer declares it.
+    BlockSourceGone,
 }
 
 impl Declaration {
@@ -53,6 +55,14 @@ fn block_exists(db: &dyn SourceDatabase, block: BlockId) -> Result<(), Absence> 
         Some(outer) => block_exists(db, outer.to_static()),
         None if module_in_force(db, parent) => Ok(()),
         None => Err(Absence::NotDeclared),
+    }?;
+    // Slot existence does not establish source membership: settling retained
+    // block memos can precede rerunning the body that would retire this output.
+    let ast_id = block.ast_id(db);
+    if ast_id.file_id.ast_id_map(db).contains_erased(ast_id.value.erase()) {
+        Ok(())
+    } else {
+        Err(Absence::BlockSourceGone)
     }
 }
 
