@@ -1,0 +1,11 @@
+[package]
+name = "cordial-native-variant-retention-repro"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+salsa = { git = "https://github.com/crumplecup/salsa", rev = "757c9e037a9825c02917558486ffad9ef60cbdda", default-features = false, features = ["macros", "inventory", "persistence", "accumulator"] }
+serde = { version = "1", features = ["derive"] }
