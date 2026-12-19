@@ -8,29 +8,57 @@ use crate::{SemanticReturnContract, SemanticType};
 
 pub(super) use super::item_key::{definition, description, identity};
 
+const MAX_TYPE_DEPTH: usize = 8;
+const MAX_TYPE_NODES: usize = 64;
+
 #[instrument(level = "trace", skip(db, ty))]
 fn type_fact(db: &RootDatabase, ty: &Type<'_>) -> SemanticType {
-    if ty.is_unknown() {
+    let mut remaining = MAX_TYPE_NODES;
+    project_type(db, ty, 0, &mut remaining).unwrap_or(SemanticType::Unsupported)
+}
+
+/// Bound nesting and projected nodes while retaining the native borrowed types.
+/// Exhaustion rejects this projection; unsupported children remain explicit.
+#[instrument(level = "trace", skip(db, ty, remaining))]
+fn project_type(
+    db: &RootDatabase,
+    ty: &Type<'_>,
+    depth: usize,
+    remaining: &mut usize,
+) -> Option<SemanticType> {
+    if depth >= MAX_TYPE_DEPTH || *remaining == 0 {
+        return None;
+    }
+    *remaining -= 1;
+    Some(if ty.is_unknown() {
         SemanticType::Unknown
     } else if ty.is_unit() {
         SemanticType::Unit
     } else if ty.is_never() {
         SemanticType::Never
     } else if let Some((adt, args)) = ty.as_adt_with_args() {
-        // Do not conflate different instantiations of a generic ADT. Projecting
-        // the full recursive type is a later capability, not a name fallback.
-        if !args.is_empty() {
-            return SemanticType::Unsupported;
+        // Native holes denote lifetime or const arguments. Dropping them would
+        // conflate instantiations, so do not publish an ADT with missing args.
+        if args.iter().any(Option::is_none) {
+            return Some(SemanticType::Unsupported);
         }
+        if args.len() > *remaining {
+            return None;
+        }
+        let arguments = args
+            .iter()
+            .map(|arg| project_type(db, arg.as_ref()?, depth + 1, remaining))
+            .collect::<Option<Vec<_>>>()?;
         SemanticType::Adt {
             definition: identity(db, adt.into()),
             label: adt.name(db).as_str().to_owned(),
+            arguments,
         }
     } else if let Some(scalar) = ty.as_builtin() {
         SemanticType::Scalar(scalar.name().as_str().to_owned())
     } else {
         SemanticType::Unsupported
-    }
+    })
 }
 
 #[instrument(level = "trace", skip(sema, krate, ty))]
@@ -61,12 +89,19 @@ pub(super) fn return_contract(
 #[instrument(level = "trace", skip(contract))]
 pub(super) fn incomplete(contract: &SemanticReturnContract) -> bool {
     match contract {
-        SemanticReturnContract::Result { success, error, .. } => [success, error]
-            .into_iter()
-            .any(|ty| matches!(ty, SemanticType::Unknown | SemanticType::Unsupported)),
-        SemanticReturnContract::Other(ty) => {
-            matches!(ty, SemanticType::Unknown | SemanticType::Unsupported)
+        SemanticReturnContract::Result { success, error, .. } => {
+            [success, error].into_iter().any(incomplete_type)
         }
+        SemanticReturnContract::Other(ty) => incomplete_type(ty),
         SemanticReturnContract::Unavailable => true,
+    }
+}
+
+#[instrument(level = "trace", skip(ty))]
+fn incomplete_type(ty: &SemanticType) -> bool {
+    match ty {
+        SemanticType::Unknown | SemanticType::Unsupported => true,
+        SemanticType::Adt { arguments, .. } => arguments.iter().any(incomplete_type),
+        SemanticType::Scalar(_) | SemanticType::Unit | SemanticType::Never => false,
     }
 }

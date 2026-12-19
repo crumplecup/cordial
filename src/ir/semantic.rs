@@ -56,12 +56,14 @@ impl SemanticItemId {
 /// A deliberately bounded type summary; unsupported types remain explicit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SemanticType {
-    /// A resolved algebraic type. Generic arguments are not yet projected.
+    /// A resolved algebraic type with its bounded type arguments.
     Adt {
         /// Session-local definition identity.
         definition: SemanticItemId,
         /// Human label, never an identity key.
         label: String,
+        /// Instantiated type arguments, empty for a non-generic type.
+        arguments: Vec<SemanticType>,
     },
     /// A primitive scalar.
     Scalar(String),
@@ -362,9 +364,17 @@ impl SemanticType {
         map: &mut impl FnMut(SemanticItemId) -> SemanticItemId,
     ) -> Self {
         match self {
-            Self::Adt { definition, label } => Self::Adt {
+            Self::Adt {
+                definition,
+                label,
+                arguments,
+            } => Self::Adt {
                 definition: map(*definition),
                 label: label.clone(),
+                arguments: arguments
+                    .iter()
+                    .map(|ty| ty.map_identities(map))
+                    .collect(),
             },
             other => other.clone(),
         }

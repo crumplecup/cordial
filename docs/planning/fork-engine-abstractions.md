@@ -614,12 +614,53 @@ Validation:
 - Formatting checks on the new module and integration test, plus
   `git diff --check`, passed.
 
+## Implementation checkpoint: bounded generic type evidence
+
+`SemanticType::Adt` now retains its instantiated type arguments. The loader
+reasons over RA's borrowed `Type` values throughout classification, then projects
+once into owned IR facts. This distinguishes, for example, `Failure<u32>` from
+`Failure<u64>` in return contracts, resolved call outputs, and the reachable
+error summary; the latter previously collapsed both to `Unsupported`.
+
+The projection permits eight levels and 64 nodes per success, error, or ordinary
+return type. Exceeding either bound yields `Unsupported`. Native argument holes
+for lifetimes or const parameters also remain unsupported rather than being
+silently discarded. An ADT can retain an unsupported child, such as a reference,
+and completeness checks recursively find it. Core `Result` classification still
+requires its actual definition and does not strip references or compare names.
+
+Every nested definition participates in portable identity collection and
+remapping. Portable evidence now uses version 4, invalidating older summaries
+that did not retain arguments. Native saved state already uses an executable
+fingerprint, so it does not restore native values across this build change.
+
+Validation:
+
+- Two new integration tests passed, covering distinct generic errors,
+  call outputs, an alias with nested arguments, source edits, nested unsupported
+  arguments, reference/const/lifetime boundaries, and both projection limits.
+- The existing semantic backend integration test passed, retaining its
+  identity, invalidation, alias, and unsupported-type checks.
+- The cross-process evidence test passed through ten phases. It forces nested
+  ADT IDs through the portable dictionary, checks them against a current type,
+  and verifies replay without direct/reachable query executions. Old scalar,
+  untagged-origin, split-resolution, and argument-free evidence recompute and
+  then replay.
+- Default all-targets and minimal library Cargo checks passed. Formatting checks
+  on the projection and new integration test, plus `git diff --check`, passed.
+
 ### Following slices
 
-1. Pilot query-read evidence in a measured hot loop, and richer borrowed type
-   reasoning for one consumer that currently loses useful facts.
+1. Pilot query-read evidence in a measured hot loop.
 2. Add a measured quiescent collection policy only after database residency and
    `Sole` availability are understood.
+
+The inspected item projection already hoists file facts before its item loop.
+Reachability reads each visited function once, apart from its root's initial
+read, and declaration checks occur in distinct tracked queries. Those sites do
+not establish a useful repeated-read pilot: a `Seared` value belongs to the query
+that read it and cannot be shared as proof for unrelated queries. Keep profiling
+as the entry condition instead of adding wrappers without demonstrated reuse.
 
 Stable fingerprinting and cutoff registration also deserve typed boundaries.
 The current [registration layer](../../src/loader/database/def_map_cutoff.rs)

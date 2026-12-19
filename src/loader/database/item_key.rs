@@ -296,9 +296,9 @@ pub(super) fn evidence_to_stored(
     for gap in gaps {
         let _ = gap.map_identity(&mut remember);
     }
-    // Earlier entries lack coverage, typed origins, or bundled resolution.
+    // Earlier entries lack coverage, typed origins, bundled resolution, or type arguments.
     // Recompute instead of assigning evidence to a resolution it did not prove.
-    rmp_serde::to_vec(&(3_u32, evidence, gaps, described)).ok()
+    rmp_serde::to_vec(&(4_u32, evidence, gaps, described)).ok()
 }
 
 /// The evidence a store kept, with each identity in it the number this process gives what it
@@ -314,7 +314,7 @@ pub(super) fn evidence_from_stored(
         Vec<crate::SemanticGap>,
         std::collections::BTreeMap<u64, String>,
     ) = rmp_serde::from_slice(bytes).ok()?;
-    if version != 3 {
+    if version != 4 {
         return None;
     }
     let here: std::collections::BTreeMap<u64, SemanticItemId> = described

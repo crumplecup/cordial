@@ -22,6 +22,10 @@ pub fn recursive() { recursive(); leaf::leaf(); }
 pub fn complete() {}
 pub fn separate() { let _ = || {}; }
 pub fn two() { leaf::leaf(); separate(); }
+pub struct Envelope<T>(T);
+pub struct Fault;
+pub fn typed() -> Result<Envelope<u32>, Envelope<Fault>> { loop {} }
+pub fn base() -> Fault { loop {} }
 #[cfg(kani)]
 pub fn proof() { leaf::leaf(); }
 ";
@@ -263,6 +267,7 @@ fn result_store_replays_coverage_in_a_fresh_process() -> Result<()> {
     let mut previous: Option<PathBuf> = None;
     for (index, phase) in [
         "write", "identity-only", "legacy", "read", "untagged", "read", "split", "read",
+        "flat", "read",
     ]
     .into_iter()
     .enumerate()
@@ -288,6 +293,8 @@ fn result_store_replays_coverage_in_a_fresh_process() -> Result<()> {
                 rewrite_store(&store, StoreRewrite::UntaggedCalls)?;
             } else if phase == "split" {
                 rewrite_store(&store, StoreRewrite::SplitCalls)?;
+            } else if phase == "flat" {
+                rewrite_store(&store, StoreRewrite::FlatTypes)?;
             }
             store.flush();
         }
@@ -322,6 +329,7 @@ enum StoreRewrite {
     ScalarOnly,
     UntaggedCalls,
     SplitCalls,
+    FlatTypes,
 }
 
 /// Change gap and target IDs so replay must use the portable dictionary, and
@@ -374,8 +382,13 @@ fn rewrite_store(store: &cordial::ResultStore, rewrite: StoreRewrite) -> Result<
                 }
             }
             rmp_serde::to_vec(&(2_u32, split, gaps, identities)).into_diagnostic()?
+        } else if matches!(rewrite, StoreRewrite::FlatTypes) {
+            let mut facts = serde_json::to_value(facts).into_diagnostic()?;
+            rewrite_types(&mut facts, &mut identities, true);
+            rmp_serde::to_vec(&(3_u32, facts, gaps, identities)).into_diagnostic()?
         } else {
             let mut facts = serde_json::to_value(facts).into_diagnostic()?;
+            rewrite_types(&mut facts, &mut identities, false);
             if let Some(calls) = facts.get_mut("calls").and_then(serde_json::Value::as_array_mut) {
                 for call in calls {
                     let resolution = &mut call["resolution"];
@@ -411,6 +424,45 @@ fn rewrite_store(store: &cordial::ResultStore, rewrite: StoreRewrite) -> Result<
     Ok(())
 }
 
+/// Force nested type identities through the portable dictionary, or reproduce
+/// the older projection that discarded all generic arguments.
+fn rewrite_types(
+    value: &mut serde_json::Value,
+    identities: &mut std::collections::BTreeMap<u64, String>,
+    flatten: bool,
+) {
+    if let Some(adt) = value.get_mut("Adt") {
+        if flatten {
+            let arguments = adt
+                .as_object_mut()
+                .expect("ADT")
+                .remove("arguments")
+                .expect("arguments");
+            if !arguments.as_array().expect("type arguments").is_empty() {
+                *value = serde_json::json!("Unsupported");
+            }
+            return;
+        }
+        let was = adt["definition"].as_u64().expect("type identity");
+        let alias = was + (1_u64 << 32);
+        identities.insert(alias, identities[&was].clone());
+        adt["definition"] = serde_json::json!(alias);
+    }
+    match value {
+        serde_json::Value::Object(fields) => {
+            for value in fields.values_mut() {
+                rewrite_types(value, identities, flatten);
+            }
+        }
+        serde_json::Value::Array(elements) => {
+            for value in elements {
+                rewrite_types(value, identities, flatten);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// A subprocess keeps the process-global result store isolated from other tests.
 #[test]
 fn coverage_store_child() -> Result<()> {
@@ -431,6 +483,29 @@ fn coverage_store_child() -> Result<()> {
         assert_gap(&graph, name, SemanticGapReason::Closure)?;
     }
     let left = function(&graph, "left")?;
+    let typed = function(&graph, "typed")?;
+    let cordial::SemanticReturnContract::Result { success, error, .. } = typed.output()
+    else {
+        panic!("typed alias contract: {:?}", typed.output());
+    };
+    let cordial::SemanticType::Adt {
+        arguments: success,
+        ..
+    } = success else {
+        panic!("generic success: {success:?}");
+    };
+    assert_eq!(success, &[cordial::SemanticType::Scalar("u32".into())]);
+    let cordial::SemanticType::Adt {
+        arguments: error, ..
+    } = error else {
+        panic!("generic error: {error:?}");
+    };
+    assert_eq!(error.len(), 1);
+    assert_eq!(
+        function(&graph, "base")?.output(),
+        &cordial::SemanticReturnContract::Other(error[0].clone()),
+        "nested type identities must be remapped into the current database"
+    );
     let range = left.calls()[0]
         .origin()
         .written_range()
