@@ -202,6 +202,15 @@ fn gaps_follow_diamonds_and_cycles_and_change_without_scalar_changes() -> Result
             "{name}"
         );
     }
+    let cleared_metrics = metrics.snapshot();
+    for name in ["leaf", "left", "right", "root", "recursive"] {
+        let key = format!("reachable:{name}");
+        assert_eq!(
+            cleared_metrics.get(&key),
+            after.get(&key),
+            "clearing coverage gaps does not invalidate scalar query {key}"
+        );
+    }
     Ok(())
 }
 
@@ -266,8 +275,8 @@ fn result_store_replays_coverage_in_a_fresh_process() -> Result<()> {
     let root = specimen()?;
     let mut previous: Option<PathBuf> = None;
     for (index, phase) in [
-        "write", "identity-only", "legacy", "read", "untagged", "read", "split", "read",
-        "flat", "read",
+        "write", "scalar-flags", "identity-only", "legacy", "read", "untagged", "read",
+        "split", "read", "flat", "read",
     ]
     .into_iter()
     .enumerate()
@@ -287,7 +296,9 @@ fn result_store_replays_coverage_in_a_fresh_process() -> Result<()> {
                         .expect("listed evidence"),
                 );
             }
-            if phase == "legacy" {
+            if phase == "scalar-flags" {
+                rewrite_store(&store, StoreRewrite::ScalarFlags)?;
+            } else if phase == "legacy" {
                 rewrite_store(&store, StoreRewrite::ScalarOnly)?;
             } else if phase == "untagged" {
                 rewrite_store(&store, StoreRewrite::UntaggedCalls)?;
@@ -325,6 +336,7 @@ type StoredEvidence = (
 
 #[derive(Clone, Copy)]
 enum StoreRewrite {
+    ScalarFlags,
     RemapIdentities,
     ScalarOnly,
     UntaggedCalls,
@@ -339,7 +351,15 @@ fn rewrite_store(store: &cordial::ResultStore, rewrite: StoreRewrite) -> Result<
         let bytes = store.get(cordial::EVIDENCE, &name).expect("listed payload");
         let (version, facts, gaps, mut identities): StoredEvidence =
             rmp_serde::from_slice(&bytes).into_diagnostic()?;
-        let bytes = if matches!(rewrite, StoreRewrite::ScalarOnly) {
+        let bytes = if matches!(rewrite, StoreRewrite::ScalarFlags) {
+            let mut facts = serde_json::to_value(facts).into_diagnostic()?;
+            if !facts.is_null() {
+                // Old scalar flags can disagree with the native contributions.
+                // Both complete and incomplete functions must use the latter.
+                facts["incomplete"] = serde_json::json!(gaps.is_empty());
+            }
+            rmp_serde::to_vec(&(version, facts, gaps, identities)).into_diagnostic()?
+        } else if matches!(rewrite, StoreRewrite::ScalarOnly) {
             rmp_serde::to_vec(&(facts, identities)).into_diagnostic()?
         } else if matches!(rewrite, StoreRewrite::UntaggedCalls) {
             let mut untagged = serde_json::to_value(facts).into_diagnostic()?;
@@ -482,6 +502,7 @@ fn coverage_store_child() -> Result<()> {
     for name in ["leaf", "left", "right", "root", "recursive"] {
         assert_gap(&graph, name, SemanticGapReason::Closure)?;
     }
+    assert!(!*function(&graph, "complete")?.incomplete());
     let left = function(&graph, "left")?;
     let typed = function(&graph, "typed")?;
     let cordial::SemanticReturnContract::Result { success, error, .. } = typed.output()
@@ -513,7 +534,7 @@ fn coverage_store_child() -> Result<()> {
     assert_eq!(&LIBRARY[range.start()..range.end()], "leaf::leaf()");
     let counts = metrics.snapshot();
     let phase = std::env::var("CORDIAL_COVERAGE_PHASE");
-    if matches!(phase.as_deref(), Ok("read" | "identity-only")) {
+    if matches!(phase.as_deref(), Ok("read" | "identity-only" | "scalar-flags")) {
         assert!(
             !counts
                 .keys()

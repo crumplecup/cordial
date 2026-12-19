@@ -201,15 +201,14 @@ pub struct SemanticFunction {
     #[new(default)]
     #[setters(generate)]
     reachable_result_errors: Vec<SemanticType>,
-    /// Resolution or a supported type projection was incomplete.
-    #[new(default)]
-    #[setters(generate)]
+    /// Conservative compatibility flag, derived from native coverage when it
+    /// is attached. Scalar-only query results have no completeness proof.
+    #[new(value = "true")]
     incomplete: bool,
     /// Native query coverage, including reachable source functions. Absent in
     /// older evidence and scalar query results; absence does not mean complete.
     #[new(default)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[setters(generate)]
     coverage: Option<super::SemanticCoverage>,
 }
 
@@ -253,6 +252,15 @@ pub enum FactPart {
 }
 
 impl SemanticFunction {
+    /// Attach native coverage and derive the compatibility verdict from it.
+    /// Removing coverage restores the conservative scalar-only verdict.
+    #[tracing::instrument(level = "trace", skip(self, coverage))]
+    pub fn with_coverage(mut self, coverage: Option<super::SemanticCoverage>) -> Self {
+        self.incomplete = coverage.as_ref().is_none_or(|coverage| !coverage.is_complete());
+        self.coverage = coverage;
+        self
+    }
+
     /// The parts of these facts that are not the same in `other`, in a fixed order; none when they are equal.
     #[tracing::instrument(level = "trace", skip(self, other))]
     pub(crate) fn parts_that_differ(&self, other: &Self) -> Vec<FactPart> {

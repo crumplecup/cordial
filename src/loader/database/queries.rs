@@ -241,7 +241,6 @@ fn collect_direct(db: &RootDatabase, function: Function) -> Option<DirectFacts> 
     // An attribute macro generated this function. Its body's ranges are expansion
     // coordinates, not the original file's, so its calls stay an explicit gap.
     let expanded = source.file_id.is_macro();
-    let mut incomplete = types::incomplete(&output) || source.value.body().is_none() || expanded;
     if types::incomplete(&output) {
         gap(db, definition, SemanticGapReason::UnsupportedOutput);
     }
@@ -259,7 +258,6 @@ fn collect_direct(db: &RootDatabase, function: Function) -> Option<DirectFacts> 
             krate,
             calls: &mut calls,
             targets: &mut source_targets,
-            incomplete: &mut incomplete,
             definition,
         };
         let origin = if expanded {
@@ -295,8 +293,7 @@ fn collect_direct(db: &RootDatabase, function: Function) -> Option<DirectFacts> 
             .with_return_shape(recording::return_shape(&sema, function))
             .with_return_recording(recording::return_recording(&sema, function))
             .with_parameters(recording::parameters(&sema, function, &source.value))
-            .with_calls(calls)
-            .with_incomplete(incomplete),
+            .with_calls(calls),
         source_targets,
     })
 }
@@ -307,7 +304,6 @@ struct BodyWalk<'a, 'db> {
     krate: ra_ap_hir::Crate,
     calls: &'a mut Vec<SemanticCall>,
     targets: &'a mut Vec<Function>,
-    incomplete: &'a mut bool,
     definition: crate::SemanticItemId,
 }
 
@@ -326,7 +322,6 @@ impl BodyWalk<'_, '_> {
                 continue;
             };
             if ast::Fn::can_cast(node.kind()) {
-                *self.incomplete = true;
                 gap(self.sema.db, self.definition, SemanticGapReason::NestedFunction);
                 walk.skip_subtree();
                 continue;
@@ -334,14 +329,12 @@ impl BodyWalk<'_, '_> {
             // A closure's calls are calls of this function, but nothing may edit
             // them as if they ran in its own flow.
             if ast::ClosureExpr::can_cast(node.kind()) {
-                *self.incomplete = true;
                 gap(self.sema.db, self.definition, SemanticGapReason::Closure);
             }
             if let Some(invoked) = ast::MacroCall::cast(node.clone()) {
                 // A macro call hides code from the function's own contract, so the
                 // function stays incomplete; what rust-analyzer can expand still
                 // contributes its calls to reachability.
-                *self.incomplete = true;
                 gap(self.sema.db, self.definition, SemanticGapReason::MacroInvocation);
                 walk.skip_subtree();
                 if let Some(expansion) = self.sema.expand_macro_call(&invoked) {
@@ -365,18 +358,15 @@ impl BodyWalk<'_, '_> {
             );
             match &resolution {
                 SemanticCallResolution::Unresolved => {
-                    *self.incomplete = true;
                     gap(self.sema.db, self.definition, SemanticGapReason::UnresolvedCall);
                 }
                 SemanticCallResolution::OtherCallable { .. } => {
-                    *self.incomplete = true;
                     gap(self.sema.db, self.definition, SemanticGapReason::OtherCallable);
                 }
                 SemanticCallResolution::Function { .. }
                 | SemanticCallResolution::FunctionWithoutCallee { .. } => {}
             }
             if types::incomplete(resolution.output()) {
-                *self.incomplete = true;
                 gap(self.sema.db, self.definition, SemanticGapReason::UnsupportedOutput);
             }
             self.calls
@@ -679,7 +669,6 @@ pub(super) fn warm_up_persisted_evidence(db: &dyn SemanticDatabase, nothing: sup
 fn collect_reachable(db: &dyn SemanticDatabase, key: FunctionKey<'_>) -> Option<SemanticFunction> {
     EVIDENCE_EXECUTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let facts = direct_facts(db, key).as_ref()?.facts.clone();
-    let mut incomplete = *facts.incomplete();
     let mut reachable_result_errors = Vec::new();
     tracing::debug!(target: "cordial::semantic::queries", function = facts.label().as_str(), query = "reachable", "semantic query executed");
     let mut visited = HashSet::new();
@@ -706,11 +695,9 @@ fn collect_reachable(db: &dyn SemanticDatabase, key: FunctionKey<'_>) -> Option<
             );
         }
         let Some(direct) = direct_facts(db, FunctionKey::new(db, function)) else {
-            incomplete = true;
             gap(db, *facts.definition(), SemanticGapReason::UnavailableCallee);
             continue;
         };
-        incomplete |= *direct.facts.incomplete();
         for output in std::iter::once(direct.facts.output())
             .chain(direct.facts.calls().iter().map(|call| call.output()))
         {
@@ -725,9 +712,5 @@ fn collect_reachable(db: &dyn SemanticDatabase, key: FunctionKey<'_>) -> Option<
         }
         pending.extend(&direct.source_targets);
     }
-    Some(
-        facts
-            .with_reachable_result_errors(reachable_result_errors)
-            .with_incomplete(incomplete),
-    )
+    Some(facts.with_reachable_result_errors(reachable_result_errors))
 }

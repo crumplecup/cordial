@@ -2,9 +2,10 @@
 
 Architecture and adoption plan, 2026-12-18. The implementation checkpoints below
 record native coverage, structured item identities, typed call provenance,
-branded context reads, bounded type arguments, and database-bound flip sessions;
+branded context reads, bounded type arguments, consuming context phases, and
+coverage-derived completeness;
 the numbered sections describe the broader adoption plan.
-No performance improvement is claimed. The five
+No performance improvement is claimed. The documented
 [open fork issues](../issues/README.md) remain separate work.
 
 The inspected revisions are Cordial `dd086683`, Salsa `detached-handle` at
@@ -34,12 +35,12 @@ should not each open an RA session or reconstruct missing facts from source.
 
 | Boundary | Current representation | Proposed direction |
 | --- | --- | --- |
-| Analysis coverage | `SemanticFunction::incomplete`, plus more precise gaps in some downstream IR | Native contributions with typed reasons and provenance; tracked, domain-specific coverage summaries |
-| Item identity and availability | String descriptors, numeric IDs, and `Present<'db>` | Structured portable identity; database-bound keys; presence valid for one context |
-| Query dependency reads | Ordinary query calls and references | Branded sessions and query-read evidence where reuse across a hot loop warrants it |
+| Analysis coverage | Native contributions and tracked folds; the compatibility verdict derives from attached coverage | Domain-specific coverage decisions and provenance where consumers need them |
+| Item identity and availability | Structured portable descriptors, branded keys, and presence checked within a context read | Preserve the separate portable, storage, and presence contracts |
+| Query dependency reads | Branded context reads; ordinary references inside tracked queries | Query-read evidence where measured reuse across a hot loop warrants it |
 | Solver values | Borrowed RA types, projected into owned semantic facts | Preserve native borrowing throughout reasoning; project once into the facts consumers need |
-| Context transitions | A mutable flip session with runtime state checks | Explicit read and transition phases; owned batches cross the boundary |
-| Call provenance | Byte ranges, expansion flags, and an expansion-only sentinel | Tagged source origins and call forms with valid payloads for each case |
+| Context transitions | A database-bound flip session; consuming active and completed context phases | Owned batches for remaining graph/planning publication; scoped native worker movements |
+| Call provenance | Tagged source origins and bundled call resolution | Preserve location and resolution evidence through IR consumption |
 
 ## 1. Make analysis coverage a native query output
 
@@ -64,8 +65,8 @@ consumers sensitive to changes in those explanations.
 
 ### Where Cordial can use it
 
-In [semantic queries](../../src/loader/database/queries.rs), body walking turns
-several distinct conditions into `incomplete = true`: unsupported types, missing
+At the initial inspection, [semantic queries](../../src/loader/database/queries.rs)
+turned several distinct conditions into `incomplete = true`: unsupported types, missing
 bodies, generated source, nested constructs, macro boundaries, and unresolved
 calls. Some uncertainty is already represented more precisely by
 [`ErrorFamilyGapReason`](../../src/ir/error_family.rs) and
@@ -728,6 +729,44 @@ Validation:
 - Default all-targets and minimal library checks passed. The minimal build keeps
   its seven existing dead-code warnings. Focused formatting and diff checks passed.
 
+## Implementation checkpoint: coverage-derived completeness
+
+Native coverage is now the single producer of the completeness verdict. Body
+walking emits typed gaps without maintaining a second mutable boolean, and the
+reachability walk no longer propagates that boolean across callees. Attaching
+`SemanticCoverage` derives `SemanticFunction::incomplete`; its independent setter
+is removed. New scalar-only facts conservatively report incomplete because they
+carry no coverage proof. Removing attached coverage restores that verdict.
+
+This strengthens the separation between semantic values and their coverage.
+Clearing a gap can now leave scalar direct/reachable answers equal while the
+native contribution lane updates the coverage fold. Public materialization still
+attaches the current fold outside persisted file queries. Consumers receive the
+same complete/incomplete result without dual writes in every producer.
+
+The version 4 portable store schema is unchanged. Import normalizes its scalar
+facts before replaying contributions, so an older parallel flag cannot influence
+the projected verdict. Native saved state remains executable-fingerprint scoped.
+Legacy serialized IR without native coverage keeps its historical boolean when
+decoded; this checkpoint does not claim that arbitrary legacy JSON establishes
+the new producer invariant.
+
+Validation:
+
+- The diamond/cycle integration test checks scalar reuse when gaps are added
+  and when they are cleared, while all affected roots receive current coverage.
+- Fresh-process replay deliberately reverses stored scalar flags for complete
+  and incomplete functions. Native contributions restore both verdicts without
+  executing direct or reachable semantic queries.
+- All five coverage tests passed, including native save/restore and cfg-owner
+  remapping. The integration suite took 429 seconds excluding compilation.
+- The seven typed IR-read tests passed, preserving legacy serialized evidence
+  and validation behavior.
+- All six macro-call tests, the semantic backend test, and both bounded generic
+  type tests passed. Default all-targets and minimal library checks passed; the
+  minimal build retains its seven existing dead-code warnings. `git diff --check`
+  passed. No existing issue assertions were disabled or changed.
+
 ### Quiescent collection investigation: detached layer roots
 
 The first collection prerequisite exposed a native root-coverage issue.
@@ -749,9 +788,18 @@ this prerequisite is resolved.
 
 ### Following slices
 
-1. Pilot query-read evidence in a measured hot loop.
-2. Resolve the native retained-layer root contract, then measure a quiescent
+1. Add domain-specific coverage decisions and source provenance when an IR
+   consumer has a concrete contract requiring them. The current fold covers
+   function contracts and the reachable source-call inventory, not all analyses.
+2. Give parallel harvesting a borrow-capable worker boundary before sharing a
+   native movement brand. The current reusable Tokio workers own `'static`
+   tasks, while the movement brand is scoped. Preserve worker reuse, pressure
+   gating, native cancellation, and both Salsa and RA attachment requirements.
+3. Pilot query-read evidence in a measured hot loop.
+4. Resolve the native retained-layer root contract, then measure a quiescent
    collection policy with database residency and `Sole` availability understood.
+5. Extend owned publication batches to context graph/planning mutations before
+   claiming transaction-like failure behavior for the entire context pass.
 
 The inspected item projection already hoists file facts before its item loop.
 Reachability reads each visited function once, apart from its root's initial

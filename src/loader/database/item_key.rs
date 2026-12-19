@@ -333,7 +333,9 @@ pub(super) fn evidence_from_stored(
         Some(here) => *here,
         None => { valid = false; id }
     };
-    let evidence = evidence.map(|function| function.map_identities(&mut remap));
+    // The scalar lane carries no coverage proof. Older bundles kept a parallel
+    // boolean; native contribution replay now determines the public verdict.
+    let evidence = evidence.map(|function| function.map_identities(&mut remap).with_coverage(None));
     let gaps = gaps.iter().map(|gap| gap.map_identity(&mut remap)).collect();
     valid.then_some((evidence, gaps))
 }
