@@ -1,7 +1,5 @@
-//! The pool of a pass is one Tokio runtime: every item of a round is a task of a `JoinSet` that
-//! waits at a gate for its turn, on a blocking pool that has no more threads than the cores. The
-//! gate can be narrowed while a round runs, a round that is told to stop leaves the last of its
-//! items, and a panic in an item is the caller's.
+//! Scoped query workers reuse threads, obey pressure changes, and join before
+//! borrowed items, callbacks and resources can leave their caller.
 //!
 //! The pool and its gate are the process's, so every test is its own process (nextest).
 
@@ -226,4 +224,53 @@ fn an_item_that_panics_panics_the_round_and_what_was_lent_is_dropped() {
         1,
         "the round returned holding nothing, so the caller can take what it lent"
     );
+}
+
+#[test]
+fn a_round_can_borrow_items_resources_and_callbacks() {
+    struct Item(String);
+    let mut all = vec![Item("one".to_owned()), Item("two".to_owned())];
+    let label = String::from("borrowed resource");
+    let seen = Mutex::new(Vec::new());
+    let done = run_items(
+        &all,
+        0..all.len(),
+        vec![&label],
+        |resource, item| seen.lock().unwrap().push(format!("{resource}: {}", item.0)),
+        never,
+    );
+    assert_eq!(done, 2);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec!["borrowed resource: one", "borrowed resource: two"]
+    );
+    // The scope returned every borrow; items did not need Clone or 'static.
+    all.clear();
+    drop(label);
+}
+
+#[test]
+fn a_panicking_stop_releases_admission_and_borrowed_resources() {
+    allow_workers(1);
+    let live = AtomicUsize::new(0);
+    struct Resource<'a>(&'a AtomicUsize);
+    impl Drop for Resource<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    let all = [0, 1, 2];
+    live.store(1, Ordering::SeqCst);
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_items(
+            &all,
+            0..3,
+            vec![Resource(&live)],
+            |_, _| {},
+            |_| panic!("stop failed"),
+        )
+    }));
+    assert!(outcome.is_err());
+    assert_eq!(live.load(Ordering::SeqCst), 0);
+    assert_eq!(run_items(&all, 0..3, vec![()], |_, _| {}, never), 3);
 }

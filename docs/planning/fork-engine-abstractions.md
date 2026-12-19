@@ -822,15 +822,31 @@ Validation:
 - The minimal library build passed with its seven existing dead-code warnings.
 - The default `cargo check --all-targets` passed.
 
+## Implementation checkpoint: scoped worker ownership
+
+Query rounds now use a reusable Rayon pool whose scope joins all workers before
+returning. Items, callbacks and resources may borrow the caller; each worker
+owns its resource until it exits. The asynchronous child-job driver retains its
+Tokio runtime. Query rounds create neither per-round threads nor per-item tasks.
+
+Admission is an owned permit, separate from resource ownership. Its destructor
+releases admission even when the work or stop callback unwinds, and the round
+resumes the first panic only after its workers have joined. A condition variable
+applies pressure-limit changes to subsequent admission without semaphore debt.
+
+All eight worker-pool tests pass in two seconds, including borrowed non-Clone
+items and resources, stop-callback unwinding, pressure changes during a round,
+exclusive resource use, early stopping and thread reuse. The default all-target
+check passes. Native movement integration is the next consumer of this boundary.
+
 ### Following slices
 
 1. Add domain-specific coverage decisions and source provenance when an IR
    consumer has a concrete contract requiring them. The current fold covers
    function contracts and the reachable source-call inventory, not all analyses.
-2. Give parallel harvesting a borrow-capable worker boundary before sharing a
-   native movement brand. The current reusable Tokio workers own `'static`
-   tasks, while the movement brand is scoped. Preserve worker reuse, pressure
-   gating, native cancellation, and both Salsa and RA attachment requirements.
+2. Use the scoped worker boundary to share a native movement brand during
+   parallel harvesting. Preserve pressure gating, native cancellation, and both
+   Salsa and RA attachment requirements.
 3. Pilot query-read evidence in a measured hot loop.
 4. Resolve the native retained-layer root contract, then measure a quiescent
    collection policy with database residency and `Sole` availability understood.
