@@ -100,6 +100,21 @@ impl Covered {
     }
 }
 
+/// Owned requests and coverage contributed by one successful discovery scan.
+#[derive(Default)]
+pub(super) struct Discovery {
+    covered: Covered,
+    requested: Vec<SemanticContextKey>,
+}
+
+impl Discovery {
+    /// Publish discovery only after the containing native session completes.
+    pub(super) fn publish(self, covered: &mut Covered) -> Vec<SemanticContextKey> {
+        covered.0.extend(self.covered.0);
+        self.requested
+    }
+}
+
 /// `expr` (or its negation) as a disjunction of clauses.
 #[instrument(level = "trace", skip(expr))]
 pub(super) fn clauses(expr: &CfgExpr, negated: bool) -> Vec<Clause> {
@@ -154,14 +169,14 @@ pub(in crate::loader::database) fn guard(node: &ra_ap_syntax::SyntaxNode) -> Cfg
 /// workspace; `None` scans every file of every local crate.
 #[instrument(level = "debug", skip(db, covered, current, only))]
 #[hotpath::measure]
-pub(in crate::loader::database) fn asked(
+pub(super) fn asked(
     db: &RootDatabase,
     current: &SemanticContextKey,
-    covered: &mut Covered,
+    covered: &Covered,
     only: Option<&BTreeSet<FileId>>,
     crates: &BTreeSet<InputCrate>,
     originals: &std::collections::HashMap<FileId, FileId>,
-) -> Vec<SemanticContextKey> {
+) -> Discovery {
     attach_db(db, || {
         let mut active: BTreeMap<FileId, Vec<&CfgOptions>> = BTreeMap::new();
         for krate in Crate::all(db)
@@ -192,6 +207,7 @@ pub(in crate::loader::database) fn asked(
                 active.entry(file).or_default().push(krate.cfg(db));
             }
         }
+        let mut discovered = Covered::default();
         let mut asked: BTreeSet<SemanticContextKey> = BTreeSet::new();
         for (file, crates) in active {
             // A context's copy of a file stands for the original in what is
@@ -207,20 +223,22 @@ pub(in crate::loader::database) fn asked(
             for set in &gates.clause_sets {
                 for clause in set.iter().cloned() {
                     if crates.iter().any(|cfg| clause.holds(cfg)) {
-                        covered.0.insert((original, clause));
+                        discovered.0.insert((original, clause));
                         continue;
                     }
-                    if covered.0.contains(&(original, clause.clone())) {
+                    if covered.0.contains(&(original, clause.clone()))
+                        || discovered.0.contains(&(original, clause.clone()))
+                    {
                         continue;
                     }
                     if let Some(next) = crates.iter().find_map(|cfg| apply(current, cfg, &clause)) {
-                        covered.0.insert((original, clause));
+                        discovered.0.insert((original, clause));
                         asked.insert(next);
                     }
                 }
             }
         }
-        asked.into_iter().collect()
+        Discovery { covered: discovered, requested: asked.into_iter().collect() }
     })
 }
 

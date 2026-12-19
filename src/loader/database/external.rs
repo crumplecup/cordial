@@ -56,18 +56,25 @@ impl Locator<'_> {
         id: SemanticItemId,
         node: NodeId,
     ) -> CordialResult<()> {
-        let db: &dyn SemanticDatabase = self.db;
-        let Some(declared) = implemented_declaration(db, item_key::key_for(id)) else {
+        let Some(implementation) = self.trait_implementation(id) else {
             return Ok(());
         };
-        let declared = &declared.location;
         graph.set_attr(
             node,
             crate::ATTR_TRAIT_IMPLEMENTATION,
-            serde_json::to_value(TraitImplementation::new(
-                declared.as_ref().and_then(|start| self.within_roots(start)),
-            ))?,
+            serde_json::to_value(implementation)?,
         )
+    }
+
+    /// Own the implementation fact before the native read ends, including a
+    /// foreign declaration whose location cannot be recorded.
+    #[tracing::instrument(level = "debug", skip(self, id))]
+    pub(super) fn trait_implementation(&self, id: SemanticItemId) -> Option<TraitImplementation> {
+        let db: &dyn SemanticDatabase = self.db;
+        let declared = implemented_declaration(db, item_key::key_for(id)).as_ref()?;
+        Some(TraitImplementation::new(
+            declared.location.as_ref().and_then(|start| self.within_roots(start)),
+        ))
     }
 }
 

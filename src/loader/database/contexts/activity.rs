@@ -36,9 +36,9 @@ impl Activity {
         self.facts.entry(node).or_default().push(entry);
     }
 
-    /// Whether the functions of `path` that the ordinary build has are known.
-    pub(super) fn knows(&self, path: &Path) -> bool {
-        self.ordinary_in.contains_key(path)
+    /// The cached ordinary definitions of a file, when an earlier read found them.
+    pub(super) fn ordinary(&self, path: &Path) -> Option<&[(NodeId, crate::SemanticItemId)]> {
+        self.ordinary_in.get(path).map(Vec::as_slice)
     }
 
     /// Keep the functions of `path` that the ordinary build has, as found by a scan of the file.
@@ -47,21 +47,33 @@ impl Activity {
         self.ordinary_in.insert(path.to_path_buf(), nodes);
     }
 
-    /// Say that the functions of `path` that the ordinary build has are active in the context at `index`; how many there are.
-    pub(super) fn push_file(&mut self, path: &Path, index: u32) -> usize {
-        let Some(nodes) = self.ordinary_in.get(path) else {
-            return 0;
-        };
+    /// Activate cached ordinary definitions without copying earlier activity.
+    pub(super) fn activate_ordinary<'a>(
+        &'a mut self,
+        known: &'a Self,
+        path: &Path,
+        index: u32,
+    ) -> &'a [(NodeId, crate::SemanticItemId)] {
+        let nodes = self.ordinary_in.get(path).or_else(|| known.ordinary_in.get(path))
+            .map(Vec::as_slice).unwrap_or_default();
         for (node, _) in nodes {
             self.said.entry(*node).or_default().push(index);
         }
         self.pushes += nodes.len() as u64;
-        nodes.len()
+        nodes
     }
 
-    /// The functions of `path` that the ordinary build has, each by the identity its facts give it and by its node: what a call into the file is resolved to.
-    pub(super) fn definitions_in(&self, path: &Path) -> impl Iterator<Item = (crate::SemanticItemId, NodeId)> + '_ {
-        self.ordinary_in.get(path).into_iter().flatten().map(|(node, definition)| (*definition, *node))
+    /// Add only the contributions returned by a completed context read.
+    pub(super) fn merge(&mut self, other: Self) {
+        for (node, indexes) in other.said {
+            self.said.entry(node).or_default().extend(indexes);
+        }
+        for (node, facts) in other.facts {
+            self.facts.entry(node).or_default().extend(facts);
+        }
+        self.ordinary_in.extend(other.ordinary_in);
+        self.pushes += other.pushes;
+        self.scans += other.scans;
     }
 
     /// Write what was said to the graph, adding to what a node has, and say what it took.

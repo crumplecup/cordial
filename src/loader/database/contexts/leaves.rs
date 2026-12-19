@@ -24,26 +24,6 @@ struct LeavesState {
 }
 
 impl SourceDatabase {
-    /// Read the crate's observability inventory again in the cfg context the
-    /// database is in and add it to the one the ordinary build produced, so a
-    /// print or event in code only this context activates is seen.
-    #[instrument(level = "debug", skip_all, err(level = "warn"))]
-    #[hotpath::measure(impl_type = "SourceDatabase")]
-    pub(in crate::loader::database) fn merge_context_observability(
-        &self,
-        inventory: &mut crate::ir::SourceObservability,
-        context: &crate::ContextCrates,
-        unchanged: &mut dyn FnMut(&std::path::Path, ra_ap_ide_db::base_db::FileId) -> bool,
-    ) -> CordialResult<()> {
-        let seen = {
-            let _project = crate::Segment::begin("project");
-            self.project_observability(inventory.crate_root(), Some(context), unchanged)?
-        };
-        let _merge = crate::Segment::begin("merge");
-        inventory.merge_context(seen);
-        Ok(())
-    }
-
     /// Record, under `ATTR_LEAF_FUNCTIONS`, what each function of the crate's
     /// integration-test files calls.
     #[instrument(level = "debug", skip_all, err(level = "warn"))]
@@ -147,24 +127,26 @@ impl super::flip::FlipSession<'_> {
                 // A failed read has no completed context to retain. Returning
                 // through the session restores state without capturing its variant.
                 let found = found?;
-                for next in asked(
+                let discovered = asked(
                     &source.db,
                     &context,
-                    &mut covered,
+                    &covered,
                     Some(&only),
                     &added.crate_set(),
                     &added.originals(),
-                ) {
-                    if !seen.contains(&next) {
-                        seen.push(next.clone());
-                        queue.push_back(next);
-                    }
-                }
-                Ok(found)
+                );
+                Ok((found, discovered))
             })?;
             // Planning and persistence preparation finish before eviction.
             let end = crate::Segment::begin("end");
-            merge(leaves, completed.retain("leaf context"));
+            let (found, discovered) = completed.retain("leaf context");
+            merge(leaves, found);
+            for next in discovered.publish(&mut covered) {
+                if !seen.contains(&next) {
+                    seen.push(next.clone());
+                    queue.push_back(next);
+                }
+            }
             drop(end);
             // What a process that takes up the run needs to go on from here is kept, and the
             // process ends here if it is the kind that does.

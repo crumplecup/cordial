@@ -19,7 +19,7 @@ pub fn selected() -> u32 { 1 }
 #[cfg(test)]
 pub fn selected() -> u64 { 2 }
 #[cfg(kani)]
-pub fn gated() {}
+pub fn gated() { let _ = selected(); }
 ";
 
 #[derive(Clone, Copy)]
@@ -32,12 +32,17 @@ enum CancelAt {
     LeafPlanning,
     /// Optional context evidence: publishes an incomplete plan, not a variant.
     ContextEvidence,
+    /// After every harvested call has resolved, before the batch can publish.
+    ContextHarvest,
+    /// Follow-up discovery after harvesting and observability have succeeded.
+    ContextPlanning,
 }
 
 #[derive(Clone)]
 struct CancelRead {
     at: CancelAt,
     fired: Arc<AtomicBool>,
+    harvested: Arc<AtomicBool>,
 }
 
 impl<S> tracing_subscriber::Layer<S> for CancelRead
@@ -69,6 +74,11 @@ where
 
         let mut fields = Fields::default();
         event.record(&mut fields);
+        if event.metadata().target() == "cordial::semantic::contexts"
+            && fields.message == "the calls a flipped context's functions make were resolved"
+        {
+            self.harvested.store(true, Ordering::SeqCst);
+        }
         let cancel = match self.at {
             CancelAt::Evidence => {
                 event.metadata().target() == "cordial::semantic::queries"
@@ -79,7 +89,8 @@ where
                 event.metadata().target() == "cordial::semantic::leaves"
                     && fields.message == "leaf context read"
             }
-            CancelAt::LeafPlanning => false,
+            CancelAt::LeafPlanning | CancelAt::ContextPlanning => false,
+            CancelAt::ContextHarvest => self.harvested.load(Ordering::SeqCst),
             CancelAt::ContextEvidence => {
                 event.metadata().target() == "cordial::semantic::queries"
                     && fields.query == "direct"
@@ -92,7 +103,9 @@ where
     }
 
     fn on_enter(&self, id: &tracing::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
-        if matches!(self.at, CancelAt::LeafPlanning)
+        if (matches!(self.at, CancelAt::LeafPlanning)
+            || matches!(self.at, CancelAt::ContextPlanning)
+                && self.harvested.load(Ordering::SeqCst))
             && ctx
                 .metadata(id)
                 .is_some_and(|metadata| metadata.name() == "asked")
@@ -126,23 +139,54 @@ fn cancellation_restores(at: CancelAt) -> Result<()> {
     let path = root.path().join("src/lib.rs");
     let options = SemanticCargoOptions::default()
         .with_cfg_contexts(vec![SemanticContextKey::enabling(["kani"])])
-        .with_cfg_planning(CfgPlanning::Explicit);
+        .with_cfg_planning(if matches!(at, CancelAt::ContextPlanning) {
+            CfgPlanning::Automatic
+        } else {
+            CfgPlanning::Explicit
+        });
     let mut db = SourceDatabase::load_with(root.path(), &options).into_diagnostic()?;
     let target = CrateTarget::new("flip_errors", root.path());
     let fired = Arc::new(AtomicBool::new(false));
     let subscriber = tracing_subscriber::registry().with(CancelRead {
         at,
         fired: fired.clone(),
+        harvested: Arc::new(AtomicBool::new(false)),
     });
     let projected = tracing::subscriber::with_default(subscriber, || db.project_target(&target));
     assert!(
         fired.load(Ordering::SeqCst),
         "the requested boundary was reached"
     );
-    if matches!(at, CancelAt::ContextEvidence) {
+    if matches!(
+        at,
+        CancelAt::ContextEvidence | CancelAt::ContextHarvest | CancelAt::ContextPlanning
+    ) {
         let graph = projected.into_diagnostic()?;
         let plan = graph.semantic_context_plan().into_diagnostic()?;
         assert!(plan.is_some_and(|plan| !*plan.complete()));
+        let kani = SemanticContextKey::enabling(["kani"]);
+        let gated = graph
+            .nodes_matching(&cordial::BasicQuery::items())
+            .into_iter()
+            .find(|node| node.weight().name().as_deref() == Some("gated"))
+            .ok_or_else(|| miette::miette!("the gated source item must still have a node"))?;
+        let node = gated.id();
+        assert_eq!(
+            graph.active_contexts(node).into_diagnostic()?,
+            Some(vec![]),
+            "an incomplete context must not mark harvested functions active"
+        );
+        assert!(
+            graph
+                .semantic_context_functions(node)
+                .into_diagnostic()?
+                .is_empty(),
+            "an incomplete context must not publish harvested facts"
+        );
+        assert!(
+            graph.context_children(node, &kani).is_empty(),
+            "an incomplete context must not publish harvested call edges"
+        );
     } else {
         let error = projected.expect_err("the leaf pass must report cancellation");
         assert!(matches!(
@@ -200,4 +244,14 @@ fn cancellation_during_leaf_planning_restores_without_retaining_the_context() ->
 #[test]
 fn an_incomplete_context_does_not_retain_its_cancelled_variant() -> Result<()> {
     cancellation_restores(CancelAt::ContextEvidence)
+}
+
+#[test]
+fn cancellation_after_context_harvesting_discards_its_owned_batch() -> Result<()> {
+    cancellation_restores(CancelAt::ContextHarvest)
+}
+
+#[test]
+fn cancellation_during_context_planning_discards_the_harvested_batch() -> Result<()> {
+    cancellation_restores(CancelAt::ContextPlanning)
 }

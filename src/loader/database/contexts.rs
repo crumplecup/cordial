@@ -8,8 +8,9 @@
 //!
 //! Harvesting, observability and follow-up gate discovery finish before
 //! retirement and variant capture, while that context's cfg remains in force.
-//! Native sessions bound each semantic read; captured graph updates are not
-//! rolled back on cancellation.
+//! Native sessions return owned graph, activity, observability and planning
+//! contributions. Failed reads publish none of those contributions. Publication
+//! and ordinary-state restoration remain fallible operations outside that read.
 
 mod activity;
 mod file_results;
@@ -23,6 +24,7 @@ mod merge;
 mod pass;
 mod phase;
 mod plan;
+mod publication;
 mod relevance;
 pub use file_results::reuse_file_readings;
 pub use relevance::skip_unreached_files;

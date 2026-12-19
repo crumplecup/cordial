@@ -786,6 +786,42 @@ existence prevents obtaining that capability; `&mut SourceDatabase` and `Sole`
 alone do not establish that requirement. Measure collection policy only after
 this prerequisite is resolved.
 
+## Implementation checkpoint: owned context publication
+
+The consuming read phase now returns owned contributions for context graph
+attributes, trait implementations, internal and external call edges, activity,
+observability, and follow-up planning. The harvest borrows the graph and earlier
+activity immutably. `Discovery` reads prior coverage without mutating it and
+returns only new requests and coverage; both the context and leaf passes publish
+that contribution after their completed read is retained. The native session's
+cancellation check therefore covers harvesting and follow-up discovery before
+any of those contributions reach shared pass state.
+
+Ordinary-file definitions remain cached across successful contexts. A new
+activity contribution borrows those cached definitions and appends only its own
+context entries; it does not clone the graph, the accumulated activity, or the
+observability inventory. File-reading and observability reuse caches are local
+to the pass and are discarded when a failed context ends it. The plan continues
+to record a context when attempted, including an attempt that fails.
+
+This establishes publication after successful native reads, rather than general
+rollback. Graph publication still calls fallible mutation APIs, activity flushes
+remain fallible, and native retirement, variant retention and ordinary-state
+restoration can still fail or panic. Attribute decoding and serialization for
+the harvested graph batch finish before that batch starts writing.
+
+Validation:
+
+- All six flip-session cancellation tests passed in 138 seconds, excluding
+  compilation. The early evidence failure and new failures after call resolution
+  and during follow-up context planning publish no activity, function facts or
+  context call edges. Every case restores the ordinary cfg and permits a fresh
+  projection. The existing leaf cancellation checks still pass.
+- The successful gated-call regression passed in 31 seconds, retaining its
+  activity, facts, context edges and ordinary-build expectations.
+- The minimal library build passed with its seven existing dead-code warnings.
+- The default `cargo check --all-targets` passed.
+
 ### Following slices
 
 1. Add domain-specific coverage decisions and source provenance when an IR
@@ -798,8 +834,6 @@ this prerequisite is resolved.
 3. Pilot query-read evidence in a measured hot loop.
 4. Resolve the native retained-layer root contract, then measure a quiescent
    collection policy with database residency and `Sole` availability understood.
-5. Extend owned publication batches to context graph/planning mutations before
-   claiming transaction-like failure behavior for the entire context pass.
 
 The inspected item projection already hoists file facts before its item loop.
 Reachability reads each visited function once, apart from its root's initial
