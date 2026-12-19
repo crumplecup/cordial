@@ -296,9 +296,9 @@ pub(super) fn evidence_to_stored(
     for gap in gaps {
         let _ = gap.map_identity(&mut remember);
     }
-    // The version rejects earlier scalar-only entries; their missing coverage
-    // must cause recomputation rather than masquerade as a complete inventory.
-    rmp_serde::to_vec(&(1_u32, evidence, gaps, described)).ok()
+    // Earlier entries lack coverage or typed call provenance. Recompute them:
+    // their untagged ranges cannot establish a written call expression.
+    rmp_serde::to_vec(&(2_u32, evidence, gaps, described)).ok()
 }
 
 /// The evidence a store kept, with each identity in it the number this process gives what it
@@ -314,7 +314,7 @@ pub(super) fn evidence_from_stored(
         Vec<crate::SemanticGap>,
         std::collections::BTreeMap<u64, String>,
     ) = rmp_serde::from_slice(bytes).ok()?;
-    if version != 1 {
+    if version != 2 {
         return None;
     }
     let here: std::collections::BTreeMap<u64, SemanticItemId> = described

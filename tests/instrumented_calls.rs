@@ -2,7 +2,7 @@
 //! has the calls it makes. They carry no range that could be mistaken for a call
 //! written in the source, and the function stays incomplete.
 
-use cordial::{CrateIr, CrateTarget, EdgeKind, IrView, NodeId, SourceDatabase};
+use cordial::{CrateIr, CrateTarget, EdgeKind, IrView, NodeId, SemanticCallOrigin, SourceDatabase};
 use miette::{IntoDiagnostic, Result};
 
 const LIBRARY: &str = include_str!("fixtures/instrumented_calls/lib.rs.txt");
@@ -75,12 +75,14 @@ fn the_calls_of_a_generated_function_match_no_written_call() -> Result<()> {
         .semantic_function(node(&graph, "instrumented")?)
         .into_diagnostic()?
         .ok_or_else(|| miette::miette!("no facts"))?;
-    let written = LIBRARY.len();
+    assert!(!facts.calls().is_empty());
     assert!(
         facts
             .calls()
             .iter()
-            .all(|call| call.range().start() > written),
+            .all(|call| call.origin() == &SemanticCallOrigin::ExpansionOnly
+                && call.origin().written_range().is_none()
+                && call.origin().display_range().is_none()),
         "{:?}",
         facts.calls()
     );
@@ -96,7 +98,8 @@ fn a_plain_function_keeps_its_written_range() -> Result<()> {
         .into_diagnostic()?
         .ok_or_else(|| miette::miette!("no facts"))?;
     let call = &facts.calls()[0];
-    assert!(call.range().end() <= LIBRARY.len());
+    let range = call.origin().written_range().expect("written call");
+    assert_eq!(&LIBRARY[range.start()..range.end()], "target()");
     assert!(!*facts.incomplete());
     Ok(())
 }

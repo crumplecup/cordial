@@ -78,7 +78,7 @@ pub(crate) fn resolve_call<'a, K: Copy>(
     let Some(resolved) = semantic
         .calls()
         .iter()
-        .find(|resolved| resolved.range() == call.range())
+        .find(|resolved| resolved.origin().written_range() == Some(call.range()))
     else {
         return Ok(unresolved(Failure::MissingOrAmbiguousTarget));
     };

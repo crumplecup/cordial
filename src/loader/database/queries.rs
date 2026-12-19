@@ -15,6 +15,8 @@ use super::{identity, recording, types};
 
 mod coverage;
 use coverage::gap;
+mod origin;
+use origin::BodyOrigin;
 
 #[salsa::db]
 pub(crate) trait SemanticDatabase: salsa::Database {
@@ -259,10 +261,15 @@ fn collect_direct(db: &RootDatabase, function: Function) -> Option<DirectFacts> 
             targets: &mut source_targets,
             incomplete: &mut incomplete,
             definition,
-            expansion: expanded,
-            anchor: usize::from(source.value.syntax().text_range().start()),
         };
-        walk.node(body.syntax(), None);
+        let origin = if expanded {
+            BodyOrigin::ExpansionOnly
+        } else {
+            BodyOrigin::Written {
+                anchor: usize::from(source.value.syntax().text_range().start()),
+            }
+        };
+        walk.node(body.syntax(), &origin);
     }
     if tracing::enabled!(target: "cordial::semantic::reach", tracing::Level::DEBUG) {
         // The functions of its own crate that its body calls, which are what the reachable facts go on to read: where a
@@ -302,46 +309,16 @@ struct BodyWalk<'a, 'db> {
     targets: &'a mut Vec<Function>,
     incomplete: &'a mut bool,
     definition: crate::SemanticItemId,
-    /// The body is a macro's expansion, so no range in it is a file coordinate.
-    expansion: bool,
-    /// Where the function starts in its file: the ranges are recorded relative to it, so text
-    /// written above the function leaves them (and the function's evidence) as they were.
-    anchor: usize,
 }
 
-/// The range of a call inside a macro-generated function. It is no coordinate of
-/// any file, so it can never equal the range of a call written in the source.
-const EXPANSION_RANGE: usize = usize::MAX;
-
 impl BodyWalk<'_, '_> {
-    /// The range a call is recorded under: its own, the invocation's when it came
-    /// from a macro call's expansion, or the expansion sentinel when the whole
-    /// function was generated.
-    #[instrument(level = "trace", skip(self))]
-    fn range_of(
-        &self,
-        own: ra_ap_syntax::TextRange,
-        invocation: Option<ra_ap_syntax::TextRange>,
-    ) -> (usize, usize) {
-        if self.expansion {
-            return (EXPANSION_RANGE, EXPANSION_RANGE);
-        }
-        let range = invocation.unwrap_or(own);
-        (
-            usize::from(range.start()).saturating_sub(self.anchor),
-            usize::from(range.end()).saturating_sub(self.anchor),
-        )
-    }
-
-    /// Walk `root` for calls. `invocation` is the source range of the macro call
-    /// whose expansion `root` is, when it is one: ranges inside an expansion are
-    /// not file coordinates, so its calls take the invocation's range.
-    #[instrument(level = "debug", skip(self, root, invocation))]
+    /// Walk `root` in its coordinate space, preserving origin when expanding.
+    #[instrument(level = "debug", skip(self, root, origin))]
     #[hotpath::measure]
     fn node(
         &mut self,
         root: &ra_ap_syntax::SyntaxNode,
-        invocation: Option<ra_ap_syntax::TextRange>,
+        origin: &BodyOrigin,
     ) {
         let mut walk = root.preorder();
         while let Some(event) = walk.next() {
@@ -368,8 +345,10 @@ impl BodyWalk<'_, '_> {
                 gap(self.sema.db, self.definition, SemanticGapReason::MacroInvocation);
                 walk.skip_subtree();
                 if let Some(expansion) = self.sema.expand_macro_call(&invoked) {
-                    let range = invocation.unwrap_or_else(|| invoked.syntax().text_range());
-                    self.node(&expansion.value, Some(range));
+                    self.node(
+                        &expansion.value,
+                        &origin.expansion(invoked.syntax().text_range()),
+                    );
                 }
                 continue;
             }
@@ -394,9 +373,8 @@ impl BodyWalk<'_, '_> {
             if types::incomplete(&output) {
                 gap(self.sema.db, self.definition, SemanticGapReason::UnsupportedOutput);
             }
-            let (start, end) = self.range_of(node.text_range(), invocation);
             self.calls
-                .push(SemanticCall::new((start..end).into(), target, output).with_callee(callee));
+                .push(SemanticCall::new(origin.call(node.text_range()), target, output).with_callee(callee));
         }
     }
 }

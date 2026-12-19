@@ -261,7 +261,10 @@ fn saved_contributions_and_cfg_owners_match_the_current_graph() -> Result<()> {
 fn result_store_replays_coverage_in_a_fresh_process() -> Result<()> {
     let root = specimen()?;
     let mut previous: Option<PathBuf> = None;
-    for (index, phase) in ["write", "read", "legacy", "read"].into_iter().enumerate() {
+    for (index, phase) in ["write", "read", "legacy", "read", "untagged", "read"]
+        .into_iter()
+        .enumerate()
+    {
         let path = root.path().join(format!("results-{index}.redb"));
         // Carry only evidence: a completed projection would otherwise answer
         // from its graph checkpoint without exercising contribution replay.
@@ -278,7 +281,9 @@ fn result_store_replays_coverage_in_a_fresh_process() -> Result<()> {
                 );
             }
             if phase == "legacy" {
-                rewrite_store(&store, true)?;
+                rewrite_store(&store, StoreRewrite::ScalarOnly)?;
+            } else if phase == "untagged" {
+                rewrite_store(&store, StoreRewrite::UntaggedCalls)?;
             }
             store.flush();
         }
@@ -307,15 +312,32 @@ type StoredEvidence = (
     std::collections::BTreeMap<u64, String>,
 );
 
+#[derive(Clone, Copy)]
+enum StoreRewrite {
+    RemapOwners,
+    ScalarOnly,
+    UntaggedCalls,
+}
+
 /// Change the writer's numeric gap IDs so a reader must use the portable
-/// dictionary. Also exercise replacement of the old scalar-only wire format.
-fn rewrite_store(store: &cordial::ResultStore, legacy: bool) -> Result<()> {
+/// dictionary. Also exercise replacement of scalar-only and untagged-call formats.
+fn rewrite_store(store: &cordial::ResultStore, rewrite: StoreRewrite) -> Result<()> {
     for name in store.names(cordial::EVIDENCE) {
         let bytes = store.get(cordial::EVIDENCE, &name).expect("listed payload");
         let (version, facts, gaps, mut identities): StoredEvidence =
             rmp_serde::from_slice(&bytes).into_diagnostic()?;
-        let bytes = if legacy {
+        let bytes = if matches!(rewrite, StoreRewrite::ScalarOnly) {
             rmp_serde::to_vec(&(facts, identities)).into_diagnostic()?
+        } else if matches!(rewrite, StoreRewrite::UntaggedCalls) {
+            let mut untagged = serde_json::to_value(facts).into_diagnostic()?;
+            if let Some(calls) = untagged.get_mut("calls").and_then(serde_json::Value::as_array_mut) {
+                for call in calls {
+                    let range = call["origin"]["Written"].clone();
+                    call.as_object_mut().expect("call object").remove("origin");
+                    call["range"] = range;
+                }
+            }
+            rmp_serde::to_vec(&(1_u32, untagged, gaps, identities)).into_diagnostic()?
         } else {
             let mut remapped = Vec::new();
             for gap in gaps {
@@ -353,6 +375,12 @@ fn coverage_store_child() -> Result<()> {
     for name in ["leaf", "left", "right", "root", "recursive"] {
         assert_gap(&graph, name, SemanticGapReason::Closure)?;
     }
+    let left = function(&graph, "left")?;
+    let range = left.calls()[0]
+        .origin()
+        .written_range()
+        .expect("replayed written call");
+    assert_eq!(&LIBRARY[range.start()..range.end()], "leaf::leaf()");
     let counts = metrics.snapshot();
     if std::env::var("CORDIAL_COVERAGE_PHASE").as_deref() == Ok("read") {
         assert!(
@@ -368,7 +396,7 @@ fn coverage_store_child() -> Result<()> {
         );
     }
     if std::env::var("CORDIAL_COVERAGE_PHASE").as_deref() == Ok("write") {
-        rewrite_store(&store, false)?;
+        rewrite_store(&store, StoreRewrite::RemapOwners)?;
     }
     cordial::flush_current();
     cordial::install_result_store(None);

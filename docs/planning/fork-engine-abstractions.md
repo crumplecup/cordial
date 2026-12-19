@@ -1,8 +1,8 @@
 # Using the fork engines to strengthen Cordial's abstractions
 
 Architecture and adoption plan, 2026-12-18. The implementation checkpoints below
-record native coverage and structured item identities; the numbered sections
-describe the broader adoption plan.
+record native coverage, structured item identities, and typed call provenance;
+the numbered sections describe the broader adoption plan.
 No performance improvement is claimed. The five
 [open fork issues](../issues/README.md) remain separate work.
 
@@ -290,11 +290,11 @@ serialization.
 
 ## 6. Replace ambiguous source and call states with valid alternatives
 
-Semantic body walking currently uses `usize::MAX` as the range for calls that
-exist only in an expansion, alongside expansion flags and written ranges. A
-tagged origin can distinguish a written call, an expanded call attributed to a
-written invocation, and an expansion-only call. Each case carries the location
-information it actually has. Consumers can then request an editable written
+At the initial inspection, semantic body walking used `usize::MAX` as the range
+for calls that exist only in an expansion, alongside expansion flags and written
+ranges. A tagged origin can distinguish a written call, an expanded call
+attributed to a written invocation, and an expansion-only call. Each case carries
+the location information it actually has. Consumers can then request a written
 range explicitly instead of interpreting a sentinel as a byte offset.
 
 Similarly, `SemanticCall` keeps its target, output contract, and optional callee
@@ -470,10 +470,60 @@ The 13 selected tests ran serially under the same 16 GiB scope limit and
 disk-backed temporary directory described above. No existing issue assertions
 were disabled or changed.
 
+## Implementation checkpoint: typed call provenance
+
+Semantic calls now retain a `SemanticCallOrigin`: a written expression, an
+expanded call attributed to its outermost written invocation, or a call in a
+generated body with no established source location. The body walker also carries
+a tagged coordinate space, so nested expansions retain their written invocation
+without interpreting expansion offsets as source coordinates. The generated-body
+sentinel and its special-case range translation are gone.
+
+`written_range()` establishes that a location belongs to a written expression;
+`display_range()` can also locate a macro invocation. The shared source-call
+resolver explicitly requests the former before joining semantic calls to syntax.
+Snapshot freshness, namespace, and transformation contracts remain separate
+requirements for editing. All call origins still contribute semantic targets and
+reachability edges, including generated calls with no source location.
+
+This follows the distinction in the fork's `Semantics::original_range`: upmapping
+can fall back to a macro invocation when a precise mapping is unavailable. That
+fallback is useful for display, but cannot establish a written call expression.
+Call provenance is collected once by the shared loader and retained in the IR;
+consumers do not rescan source to recover it.
+
+Evidence payloads now use version 2. Earlier payloads are recomputed because an
+untagged range cannot establish whether it describes a written call or a macro
+invocation. Typed IR decoding also rejects calls missing origin evidence rather
+than defaulting them to written calls. Reuse comparisons include origin changes,
+even when the displayed location stays the same.
+
+Validation:
+
+- `instrumented_calls`: 3 passed, including generated-body origins and retained
+  reachability edges.
+- `macro_calls`: 6 passed, including nested invocation provenance and anchor
+  changes after source edits.
+- `ir_evidence_reads`: 7 passed, including rejection of untagged call evidence.
+- `semantic_backend`: 1 passed.
+- `semantic_coverage`: fresh-process result-store replay passed, including
+  portable owner remapping and recomputation of scalar-only and untagged-call
+  payloads. The subsequent reader reused the replacement evidence.
+- `strategy_call_resolution`: 3 passed and 2 failed. Both failures also reproduce
+  from an archive of the unchanged `b494dfe8` checkpoint: the imports/attributes
+  test and root-namespace ambiguity test panic while priming retained block
+  declarations. `block_exists` requests an AST map for restored file text that
+  has neither resident bytes nor a reload source. This is a source-readiness
+  prerequisite of the earlier block-membership guard, separate from call
+  provenance; the failures and their assertions remain intact.
+- `cargo check --locked --all-targets`, targeted formatting of the new files and
+  macro/instrumented-call tests, and `git diff --check` passed.
+
 ### Following slices
 
-1. Extend tagged provenance to call forms and ranges, preserving the distinction
-   between display locations and source that may be edited.
+1. Bundle call resolution with its applicable evidence, preserving a resolved
+   native target when portable callee facts are unavailable. Call origin and
+   display locations now have their own tagged representation.
 2. Introduce a branded context-read API around current harvesting, returning
    owned batches before transitions. Resolve lifecycle details before removing
    existing checks.

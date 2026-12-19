@@ -24,3 +24,11 @@ pub fn unexpandable() {
 pub fn plain() {
     target();
 }
+
+macro_rules! outer {
+    () => { twice!(target()) };
+}
+
+pub fn nested_macro() {
+    outer!();
+}

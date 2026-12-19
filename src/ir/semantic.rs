@@ -119,7 +119,7 @@ pub enum SemanticCallTarget {
 #[new(visibility = "pub(crate)")]
 #[setters(generate = false, prefix = "with_")]
 pub struct SemanticCall {
-    range: super::SourceByteRange,
+    origin: super::SemanticCallOrigin,
     target: SemanticCallTarget,
     output: SemanticReturnContract,
     /// What the call resolved to, when it resolved to a function.
@@ -223,8 +223,8 @@ pub enum FactPart {
     CallsCount,
     /// A call resolved to another target.
     CallsTarget,
-    /// A call is somewhere else in the file.
-    CallsRange,
+    /// A call has another source origin or location.
+    CallsOrigin,
     /// A call has another return contract.
     CallsOutput,
     /// A call has another callee.
@@ -255,7 +255,7 @@ impl SemanticFunction {
             (self.parameters != other.parameters, FactPart::Parameters),
             (!same_count, FactPart::CallsCount),
             (same_count && pairs().any(|(a, b)| a.target != b.target), FactPart::CallsTarget),
-            (same_count && pairs().any(|(a, b)| a.range != b.range), FactPart::CallsRange),
+            (same_count && pairs().any(|(a, b)| a.origin != b.origin), FactPart::CallsOrigin),
             (same_count && pairs().any(|(a, b)| a.output != b.output), FactPart::CallsOutput),
             (same_count && pairs().any(|(a, b)| a.callee != b.callee), FactPart::CallsCallee),
             (self.reachable_result_errors != other.reachable_result_errors, FactPart::ReachableResultErrors),
@@ -301,7 +301,7 @@ impl SemanticFunction {
             }
             FactPart::Parameters => format!("{} -> {}", short(&self.parameters), short(&other.parameters)),
             FactPart::CallsCount => format!("{} calls -> {} calls", self.calls.len(), other.calls.len()),
-            FactPart::CallsTarget | FactPart::CallsRange | FactPart::CallsOutput | FactPart::CallsCallee => {
+            FactPart::CallsTarget | FactPart::CallsOrigin | FactPart::CallsOutput | FactPart::CallsCallee => {
                 first_call()
             }
             FactPart::ReachableResultErrors => format!(
@@ -316,15 +316,11 @@ impl SemanticFunction {
 }
 
 impl SemanticCall {
-    /// This call with its range moved forward by `anchor`; a call whose range is no coordinate
-    /// of any file (see `EXPANSION_RANGE`) is returned as it is.
+    /// This call with its source locations moved forward by `anchor`.
     #[tracing::instrument(level = "trace", skip(self))]
     pub(crate) fn moved_by(&self, anchor: usize) -> Self {
-        if self.range.start() == usize::MAX {
-            return self.clone();
-        }
         Self {
-            range: (self.range.start() + anchor..self.range.end() + anchor).into(),
+            origin: self.origin.moved_by(anchor),
             ..self.clone()
         }
     }

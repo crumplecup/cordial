@@ -11,7 +11,7 @@ fn function(bytes: usize) -> Value {
         "definition": 17,
         "label": "x".repeat(bytes),
         "output": {"Other": "Unit"},
-        "calls": [{"range": {"start": 2, "end": 7}, "target": {"Function": 19},
+        "calls": [{"origin": {"Written": {"start": 2, "end": 7}}, "target": {"Function": 19},
                    "output": "Unavailable"}],
         "reachable_result_errors": [],
         "incomplete": false
@@ -24,6 +24,15 @@ fn fixture(bytes: usize) -> (CrateIr, NodeId) {
     weight.set_attr(ATTR_SEMANTIC_FUNCTION, function(bytes));
     let node = ir.insert_node(weight);
     (ir, node)
+}
+
+#[test]
+fn untagged_call_ranges_cannot_become_written_call_evidence() {
+    let mut legacy = function(16);
+    let call = &mut legacy["calls"][0];
+    call.as_object_mut().expect("call object").remove("origin");
+    call["range"] = json!({"start": 2, "end": 7});
+    assert!(serde_json::from_value::<SemanticFunction>(legacy).is_err());
 }
 
 #[test]
