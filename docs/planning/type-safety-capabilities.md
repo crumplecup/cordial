@@ -43,7 +43,7 @@ and the gated-call projection (239.42 s). The projection passed while logging
 missing-source warnings for a prior temporary fixture; diagnosing those warnings
 and the slow run remains separate from this ordering guarantee.
 
-### 2. Establish source readiness before AST membership — pending
+### 2. Establish source readiness before AST membership — ownership implemented; native guard pending
 
 Start from [restored block source readiness](../issues/restored-block-source-readiness.md).
 Capture the failing file's identity, owner, current membership, and contents
@@ -60,6 +60,21 @@ Acceptance: a focused reproduction establishes the classification, and the
 source-sensitive API requires the resulting evidence. If RA cannot preserve the
 readability promise through its current API, document that precise prerequisite
 instead of wrapping a check around a fallible or panicking access.
+
+Diagnostic reproduction identified an inactive retained owner: its crate was
+outside native `all_crates`, and its current source root had no path for the
+file. The implementation now requires a private borrowed `CurrentModule` before
+declaration-scope access, with a persisted per-crate membership cutoff and an
+explicit inactive-crate absence. Five focused regressions pass (0.02 s),
+including native save/restore, unchanged-revision matching adoption, readable
+active cold text, source removal, and the incremental membership cutoff. The
+original root-namespace workflow now passes unchanged (222.83 s). The other
+original workflow reproduction is still being checked.
+
+Remaining prerequisite: RA's `FileContents` has no fallible, eviction-aware
+readability guard. Documented the required native acquisition contract in the
+issue; an outer source `Arc` or residency check cannot guarantee what a later
+native parse reads. Do not claim active-source readiness from current ownership.
 
 ### 3. Separate persisted locators from current native handles — pending
 

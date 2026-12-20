@@ -1,14 +1,14 @@
 //! Whether the definition map, as it is now, declares an item.
 //!
 //! An interned item id can survive the cfg that declared it. Its module and block ids are tracked
-//! outputs in the fork and may have been deleted. Check their existence before reading their fields,
-//! then consult the current definition map for declarations that remain in a live module.
+//! outputs in the fork and may have been deleted. Establish slot existence and current crate
+//! membership before consulting a definition map. A retained map can still describe an old workspace.
 
 use ra_ap_hir_def::{
     BlockId, EnumId, ExternBlockId, FunctionId, ImplId, ItemContainerId, ModuleDefId, ModuleId,
     ModuleIdLt, TraitId,
 };
-use ra_ap_ide_db::base_db::SourceDatabase;
+use ra_ap_ide_db::base_db::{Crate, SourceDatabase};
 use salsa::Existence;
 use salsa::plumbing::AsId;
 use std::collections::HashSet;
@@ -32,6 +32,8 @@ pub enum Absence {
     BlockGone(Existence),
     /// The tracked block remains allocated, but its source no longer declares it.
     BlockSourceGone,
+    /// The retained module belongs to a crate outside the current graph and tool roots.
+    InactiveCrate,
 }
 
 impl Declaration {
@@ -41,25 +43,72 @@ impl Declaration {
     }
 }
 
+/// A module allocated in this database whose crate is still registered in the current load.
+///
+/// This borrow proves ownership and slot existence, not readable source or declaration membership.
+/// It is neither persisted nor constructible from a saved native id without checking it again.
+struct CurrentModule<'db> {
+    db: &'db dyn SourceDatabase,
+    module: ModuleId,
+}
+
+impl<'db> CurrentModule<'db> {
+    fn of(db: &'db dyn SourceDatabase, module: ModuleId) -> Result<Self, Absence> {
+        if salsa::Database::existence(db, module.as_id()) != Existence::Exists {
+            return Err(Absence::NotDeclared);
+        }
+        if !crate_is_current(db, module.krate(db)) {
+            return Err(Absence::InactiveCrate);
+        }
+        Ok(Self { db, module })
+    }
+
+    fn block(&self) -> Option<BlockId> {
+        self.module.block(self.db).map(|block| block.to_static())
+    }
+
+    fn declared_in(self) -> Option<Arc<DeclaredIn>> {
+        self.module
+            .def_map(self.db)
+            .modules
+            .get(&self.module)
+            .map(|data| {
+                Arc::new(DeclaredIn {
+                    declarations: data.scope.declarations().collect(),
+                    impls: data.scope.impls().collect(),
+                    extern_blocks: data.scope.extern_blocks().collect(),
+                })
+            })
+    }
+}
+
+/// Keep whole-graph changes behind a persisted bool cutoff for each retained crate. Adding an
+/// unrelated crate must not invalidate every function that asks whether its module is current.
+#[salsa::tracked(returns(copy), persist)]
+fn crate_is_current(db: &dyn SourceDatabase, krate: Crate) -> bool {
+    ra_ap_ide_db::base_db::all_crates(db).contains(&krate)
+}
+
 /// Whether `block` still exists, before anything of it is read, and the modules it is in up to the crate's.
 fn block_exists(db: &dyn SourceDatabase, block: BlockId) -> Result<(), Absence> {
     match salsa::Database::existence(db, block.as_id()) {
         Existence::Exists => {}
         gone => return Err(Absence::BlockGone(gone)),
     }
-    let parent = block.module(db).to_static();
-    if salsa::Database::existence(db, parent.as_id()) != Existence::Exists {
-        return Err(Absence::NotDeclared);
-    }
-    match parent.block(db) {
-        Some(outer) => block_exists(db, outer.to_static()),
-        None if module_in_force(db, parent) => Ok(()),
+    let parent = CurrentModule::of(db, block.module(db).to_static())?;
+    match parent.block() {
+        Some(outer) => block_exists(db, outer),
+        None if module_declares(db, parent.module).is_some() => Ok(()),
         None => Err(Absence::NotDeclared),
     }?;
     // Slot existence does not establish source membership: settling retained
     // block memos can precede rerunning the body that would retire this output.
     let ast_id = block.ast_id(db);
-    if ast_id.file_id.ast_id_map(db).contains_erased(ast_id.value.erase()) {
+    if ast_id
+        .file_id
+        .ast_id_map(db)
+        .contains_erased(ast_id.value.erase())
+    {
         Ok(())
     } else {
         Err(Absence::BlockSourceGone)
@@ -99,17 +148,9 @@ fn module_declares<'db>(
     db: &'db dyn SourceDatabase,
     module: ModuleIdLt<'db>,
 ) -> Option<Arc<DeclaredIn>> {
-    let module = module.to_static();
-    if salsa::Database::existence(db, module.as_id()) != Existence::Exists {
-        return None;
-    }
-    module.def_map(db).modules.get(&module).map(|data| {
-        Arc::new(DeclaredIn {
-            declarations: data.scope.declarations().collect(),
-            impls: data.scope.impls().collect(),
-            extern_blocks: data.scope.extern_blocks().collect(),
-        })
-    })
+    CurrentModule::of(db, module.to_static())
+        .ok()?
+        .declared_in()
 }
 
 /// The module a function's declaring scope is of, and what that scope must hold for the function to be declared.
@@ -197,12 +238,12 @@ fn enum_in_scope(db: &dyn SourceDatabase, declared_enum: EnumId) -> bool {
 /// Whether the module that an item is written in is in the definition map now (or is of a block that exists): an item that is not declared in a module that is, is made of
 /// what that module has, and what asks about it asks the map that has the module; one in a module that is not is asked against a map that does not have it.
 fn module_in_force(db: &dyn SourceDatabase, module: ModuleId) -> bool {
-    if salsa::Database::existence(db, module.as_id()) != Existence::Exists {
+    let Ok(module) = CurrentModule::of(db, module) else {
         return false;
-    }
-    match module.block(db) {
-        Some(block) => block_exists(db, block.to_static()).is_ok(),
-        None => module_declares(db, module).is_some(),
+    };
+    match module.block() {
+        Some(block) => block_exists(db, block).is_ok(),
+        None => module_declares(db, module.module).is_some(),
     }
 }
 
@@ -255,11 +296,12 @@ fn declaration_of(
     module: ModuleId,
     in_scope: impl FnOnce() -> bool,
 ) -> Declaration {
-    if salsa::Database::existence(db, module.as_id()) != Existence::Exists {
-        return Declaration::Absent(Absence::NotDeclared);
-    }
-    if let Some(block) = module.block(db) {
-        return match block_exists(db, block.to_static()) {
+    let module = match CurrentModule::of(db, module) {
+        Ok(module) => module,
+        Err(absence) => return Declaration::Absent(absence),
+    };
+    if let Some(block) = module.block() {
+        return match block_exists(db, block) {
             Ok(()) => Declaration::Declared,
             Err(absence) => Declaration::Absent(absence),
         };
