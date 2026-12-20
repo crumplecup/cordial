@@ -863,7 +863,9 @@ Validation:
 
 - All ten worker tests pass, including movement-branded keys shared across
   workers, exclusive mutation after joining, and an ignored player cancellation
-  that still cancels the enclosing movement.
+  that still cancels the enclosing movement. The borrowed-resource fixture also
+  uses worker-local `Cell` state, protecting the absence of a `Sync` requirement
+  on owned resources.
 - All six cfg cancellation tests pass in 214 seconds, including the assertion
   that leaf priming raises its cancellation on a query worker.
 - The successful gated-call projection passes. Default all-target and minimal
@@ -872,7 +874,18 @@ Validation:
   neither the per-file collectors nor saved semantic evidence; an unchanged run
   saves nothing, while an edited run saves its new state.
 - Formatting checks on the context-read module and worker/cancellation tests,
-  and `git diff --check`, pass. The final feature matrix is still running.
+  and `git diff --check`, pass.
+- The standard 92-configuration feature sweep completed. Three configurations
+  initially failed in the panic-recovery fallback without `verus_ir`: the native
+  source input now owns an `Arc<str>`, while this branch still passed `&String`.
+  The fallback now supplies the owned source. All three failed configurations
+  (`panics`, `antipatterns,panics`, and `cfg_hygiene,panics`) passed focused
+  rechecks; the other 89 configurations passed during the sweep. No test
+  expectations were changed for this repair. The sweep retains a nonzero exit
+  status for its three earlier failures.
+- `panics_verus` with only the `panics` feature passed its fallback recovery test
+  in 63 seconds, excluding compilation, exercising the repaired owned source
+  input without `verus_ir`.
 
 The generated single-key query API currently exposes a private configuration
 projection across module boundaries. A producer-local forwarding function
@@ -881,6 +894,12 @@ tracing inventories. The [diagnosis and reduced reproduction](../issues/session-
 record the native API limitation separately.
 
 ### Following slices
+
+The concrete integration slices above are implemented. The remaining work has
+an adoption prerequisite: a consumer contract for broader coverage, measurements
+showing repeated query reads, or a native root contract that covers detached
+layers. These are not blockers to building and running Cordial. The recorded
+engine regressions remain open, with their assertions intact.
 
 1. Add domain-specific coverage decisions and source provenance when an IR
    consumer has a concrete contract requiring them. The current fold covers
