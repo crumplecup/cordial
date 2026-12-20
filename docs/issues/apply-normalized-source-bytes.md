@@ -48,6 +48,12 @@ original bytes and render the replacement with the original supported newline
 policy. Uniform LF and CRLF can be supported; mixed endings need either a
 byte-preserving mapping or an explicit unresolved outcome.
 
+Capture the original byte identity at shared-loader ingestion, where its
+association with the native text can be established. Reading the original only
+at apply time and accepting normalized equality would miss a newline-only disk
+change since collection. Distinct digest types would help prevent the present
+accidental comparison of native-text identity with original-byte identity.
+
 Make the edit's finalization method produce `SourceWrite` so callers cannot
 accidentally use normalized text as the transaction's original. Audit the other
 `SourceEditView` consumers (`crate_attrs` and `internal_error_chain`) at the same

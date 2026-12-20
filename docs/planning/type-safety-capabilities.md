@@ -161,7 +161,9 @@ The alias defect is recorded in
 [its resolved issue](../issues/tracing-apply-unresolved-identity.md).
 
 The concrete consumer establishes the contract without a generic coverage
-framework. End-of-plan feature matrix verification is pending.
+framework. End-of-plan `just check-features` verification passes all 92
+configurations, with warnings and no feature-gate corrections required. The
+manifest and lockfile were restored by the completed matrix run.
 
 ## Fork prerequisites and issue implications
 
