@@ -6,8 +6,9 @@
 
 use ra_ap_hir_def::{
     BlockId, EnumId, ExternBlockId, FunctionId, ImplId, ItemContainerId, ModuleDefId, ModuleId,
-    ModuleIdLt, TraitId,
+    TraitId,
 };
+use ra_ap_hir_expand::name::Name;
 use ra_ap_ide_db::base_db::{Crate, SourceDatabase};
 use salsa::Existence;
 use salsa::plumbing::AsId;
@@ -68,17 +69,33 @@ impl<'db> CurrentModule<'db> {
     }
 
     fn declared_in(self) -> Option<Arc<DeclaredIn>> {
-        self.module
-            .def_map(self.db)
-            .modules
-            .get(&self.module)
-            .map(|data| {
-                Arc::new(DeclaredIn {
-                    declarations: data.scope.declarations().collect(),
-                    impls: data.scope.impls().collect(),
-                    extern_blocks: data.scope.extern_blocks().collect(),
-                })
-            })
+        let key = self.crate_locator()?;
+        let (module, declarations) = module_declares(self.db, key).as_ref()?;
+        // A locator can resolve to a new generation at the same path. It must not certify the
+        // retained native handle merely because a replacement module has the same name.
+        (*module == self.module).then(|| Arc::clone(declarations))
+    }
+
+    fn crate_locator(&self) -> Option<CrateModuleKey<'db>> {
+        let krate = self.module.krate(self.db);
+        let mut module = Self {
+            db: self.db,
+            module: self.module,
+        };
+        let mut path = Vec::new();
+        loop {
+            // Body-local modules use block membership, never a persisted crate-scope query.
+            if module.block().is_some() {
+                return None;
+            }
+            let Some(parent) = module.module.containing_module_inside_def_map(self.db) else {
+                break;
+            };
+            path.push(module.module.name(self.db)?);
+            module = Self::of(self.db, parent.to_static()).ok()?;
+        }
+        path.reverse();
+        Some(CrateModuleKey::new(self.db, krate, path))
     }
 }
 
@@ -98,7 +115,7 @@ fn block_exists(db: &dyn SourceDatabase, block: BlockId) -> Result<(), Absence> 
     let parent = CurrentModule::of(db, block.module(db).to_static())?;
     match parent.block() {
         Some(outer) => block_exists(db, outer),
-        None if module_declares(db, parent.module).is_some() => Ok(()),
+        None if parent.declared_in().is_some() => Ok(()),
         None => Err(Absence::NotDeclared),
     }?;
     // Slot existence does not establish source membership: settling retained
@@ -140,17 +157,44 @@ struct DeclaredIn {
     extern_blocks: HashSet<ExternBlockId>,
 }
 
+/// A crate-level module's logical address within this persisted database, with no deletable
+/// tracked id in the memo key.
+///
+/// This locator survives removal. Resolving it produces either a current map entry or absence;
+/// it is not evidence that an old native module at this address is still declared.
+#[salsa::interned(revisions = usize::MAX, persist)]
+struct CrateModuleKey<'db> {
+    krate: Crate,
+    #[returns(ref)]
+    path: Vec<Name>,
+}
+
 /// Persisted, as the queries that read it are: a query that is not persisted is replaced, in the saved memos of what read it,
 /// by the persisted inputs it read, and these would then be found out of date by any change to the module's data, which
 /// is what this exists to stop.
 #[salsa::tracked(returns(ref), persist)]
 fn module_declares<'db>(
     db: &'db dyn SourceDatabase,
-    module: ModuleIdLt<'db>,
-) -> Option<Arc<DeclaredIn>> {
-    CurrentModule::of(db, module.to_static())
-        .ok()?
-        .declared_in()
+    key: CrateModuleKey<'db>,
+) -> Option<(ModuleId, Arc<DeclaredIn>)> {
+    let krate = *key.krate(db);
+    if !crate_is_current(db, krate) {
+        return None;
+    }
+    let map = ra_ap_hir_def::nameres::crate_def_map(db, krate);
+    let mut module = map.root;
+    for name in key.path(db) {
+        module = *map.modules.get(&module)?.children.get(name)?;
+    }
+    let scope = &map.modules.get(&module)?.scope;
+    Some((
+        module,
+        Arc::new(DeclaredIn {
+            declarations: scope.declarations().collect(),
+            impls: scope.impls().collect(),
+            extern_blocks: scope.extern_blocks().collect(),
+        }),
+    ))
 }
 
 /// The module a function's declaring scope is of, and what that scope must hold for the function to be declared.
@@ -195,9 +239,10 @@ impl Wanted {
 /// changes and not when the scope does. They are persisted: a restored run compares what they say now to what they said
 /// when they were saved, and a query that was not saved has nothing to be the same as, so it reads as changed.
 fn scope_has(db: &dyn SourceDatabase, module: ModuleId, wanted: &Wanted) -> bool {
-    module_declares(db, module)
-        .as_ref()
-        .is_some_and(|declared| wanted.in_(declared))
+    CurrentModule::of(db, module)
+        .ok()
+        .and_then(CurrentModule::declared_in)
+        .is_some_and(|declared| wanted.in_(&declared))
 }
 
 #[salsa::tracked(returns(copy), persist)]
@@ -243,7 +288,7 @@ fn module_in_force(db: &dyn SourceDatabase, module: ModuleId) -> bool {
     };
     match module.block() {
         Some(block) => block_exists(db, block).is_ok(),
-        None => module_declares(db, module.module).is_some(),
+        None => module.declared_in().is_some(),
     }
 }
 

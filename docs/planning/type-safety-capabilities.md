@@ -68,15 +68,17 @@ declaration-scope access, with a persisted per-crate membership cutoff and an
 explicit inactive-crate absence. Five focused regressions pass (0.02 s),
 including native save/restore, unchanged-revision matching adoption, readable
 active cold text, source removal, and the incremental membership cutoff. The
-original root-namespace workflow now passes unchanged (222.83 s). The other
-original workflow reproduction is still being checked.
+original root-namespace workflow now passes unchanged (222.83 s), as does the
+imports/attributes/macros/extern-alias workflow (317.95 s). Default all-target
+and minimal-feature library compilation pass; the latter retains seven existing
+dead-code warnings. Earlier fixtures still emit missing-path warnings.
 
 Remaining prerequisite: RA's `FileContents` has no fallible, eviction-aware
 readability guard. Documented the required native acquisition contract in the
 issue; an outer source `Arc` or residency check cannot guarantee what a later
 native parse reads. Do not claim active-source readiness from current ownership.
 
-### 3. Separate persisted locators from current native handles — pending
+### 3. Separate persisted locators from current native handles — in progress
 
 Audit persisted scope-query keys against
 [removed-module verification](../issues/removed-module-verification-panic.md).
@@ -88,6 +90,20 @@ Acceptance: removal becomes an explicit absent result before tracked-field
 access where Cordial controls that boundary. Deleted-key handling inside Salsa
 verification remains a separate native obligation. Do not claim the historical
 failure fixed without its reproduction passing.
+
+A Cargo-free native save/restore fixture reproduces the historical deleted-key
+verification stack in 0.13 s. Audit confirms that Cordial's persisted module
+scope query serves crate-level modules, including nested modules; body-local
+modules use the separate block-membership path. Replace this query's tracked
+key with an interned crate-and-name-path locator, and compare the resolved native
+identity before accepting a retained handle. Validation is in progress.
+
+Six focused regressions pass (0.07 s), including serial and parallel verification
+with an explicitly deleted module after restore, cfg removal, nested owner
+paths, unchanged function membership after a scope addition, and body-local
+routing. The five retained-owner controls also pass. The historical saved-project
+reproduction is running; generic native deleted/replaced-key handling remains
+outside this Cordial key correction.
 
 ### 4. Bind projection identities and editable locations to their owner — pending
 

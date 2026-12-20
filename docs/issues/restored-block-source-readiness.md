@@ -106,8 +106,9 @@ They cover inactive cold owners, readable active cold text, source removal,
 the per-crate incremental cutoff, and a native save/restore round trip. In the
 restored case an inactive owner never requests its unloaded text; adopting the
 matching source preserves the Salsa revision and allows the same retained block
-to be used again. The original root-namespace workflow now passes unchanged
-(222.83 s). Missing-path warnings from earlier fixtures remain observable;
+to be used again. Both original workflows now pass unchanged: root namespace
+(222.83 s) and imports/attributes/macros/extern aliases (317.95 s). Missing-path
+warnings from earlier fixtures remain observable;
 their originating workload has not been established.
 
 This is an integration prerequisite exposed by the earlier source-membership
