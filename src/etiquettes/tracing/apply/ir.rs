@@ -7,13 +7,49 @@ use crate::enricher::{AttributeEnricher, ScopeEnricher};
 use crate::error::{CordialError, CordialResult};
 use crate::hooks::{EnrichView, IrEnricher};
 use crate::ir::{BasicQuery, CrateView, CrateViewMut, IrView, WorkspaceIr};
-use crate::loader::{CrateTarget, SourceLoadView};
+use crate::loader::{CrateTarget, SourceEditView, SourceLoadView};
 use crate::session::SessionBuilder;
 
 use super::super::enricher::FunctionInventoryEnricher;
 use super::super::types::{InstrumentLevel, InstrumentRecipe};
 use super::InstrumentGap;
 use super::instrument::{ApplyRecipeRecord, file_matches};
+
+mod snapshot;
+
+/// Matching source and located recipes from one crate's IR snapshot.
+/// Reconstructed for each apply run, including when the IR was restored.
+#[derive(derive_getters::Getters)]
+pub(super) struct ApplyInventory {
+    source: SourceEditView,
+    records: Vec<ApplyRecipeRecord>,
+}
+
+#[tracing::instrument(level = "debug", skip(workspace, source), err(level = "warn"))]
+#[hotpath::measure]
+pub(super) fn inventory_for_file(
+    workspace: &WorkspaceIr,
+    source: &SourceLoadView,
+    crate_name: &str,
+    path: &Path,
+    rel_path: &Path,
+) -> CordialResult<Option<ApplyInventory>> {
+    let view = CrateView::new(workspace, crate_name.to_owned());
+    let snapshot =
+        crate::FileSnapshot::new(path.to_path_buf(), snapshot::source_digest(&view, path)?);
+    let source = source.edit_file(&snapshot)?;
+    let records = match recipes_for_file(workspace, crate_name, rel_path, path) {
+        Ok(records) => records,
+        Err(error) => {
+            tracing::warn!(
+                path = %path.display(), crate_name, error = %error,
+                "failed to classify functions for apply"
+            );
+            return Ok(None);
+        }
+    };
+    Ok(Some(ApplyInventory { source, records }))
+}
 
 /// Run the same source loader and function enricher used by quality. The
 /// caller holds a source session across this build and the edit pass. Edit
@@ -143,48 +179,16 @@ pub(super) fn gaps_from_ir(
     Ok(gaps)
 }
 
-/// Recover the source identity from the same inventory that supplied recipes.
-#[tracing::instrument(level = "debug", skip(workspace, path), err(level = "warn"))]
-#[hotpath::measure]
-pub(super) fn snapshot_for_file(
-    workspace: &WorkspaceIr,
-    crate_name: &str,
-    path: &Path,
-) -> CordialResult<crate::FileSnapshot> {
-    use crate::objects::SourceSpan;
-    let view = CrateView::new(workspace, crate_name.to_string());
-    for node in view.nodes_matching(
-        &crate::QueryBuilder::new()
-            .has_attr(crate::ir::ATTR_SOURCE_TRACING_INVENTORY)
-            .build(),
-    ) {
-        if node
-            .weight()
-            .span()
-            .as_ref()
-            .is_some_and(|span| span.file() == path)
-        {
-            let inventory = view
-                .source_tracing_inventory(node.id())?
-                .ok_or_else(missing_recipe_fact)?;
-            return Ok(crate::FileSnapshot::new(
-                path.to_path_buf(),
-                inventory.source_digest(),
-            ));
-        }
-    }
-    Err(missing_recipe_fact())
-}
-
 /// Recover only the recipes for one checklist file from the enriched IR.
 /// Required fields fail closed: a partial function node is a broken
 /// collection contract, not a default recipe to write into source.
 #[tracing::instrument(level = "debug", skip(workspace), err(level = "warn"))]
 #[hotpath::measure]
-pub(super) fn recipes_for_file(
+fn recipes_for_file(
     workspace: &WorkspaceIr,
     crate_name: &str,
     rel_path: &Path,
+    path: &Path,
 ) -> CordialResult<Vec<ApplyRecipeRecord>> {
     let view = CrateView::new(workspace, crate_name.to_string());
     let rel = rel_path.to_string_lossy().replace('\\', "/");
@@ -196,6 +200,15 @@ pub(super) fn recipes_for_file(
         let file = required_text(&node, "file")?;
         if !file_matches(file, &rel) {
             continue;
+        }
+        use crate::objects::SourceSpan;
+        if !node
+            .weight()
+            .span()
+            .as_ref()
+            .is_some_and(|span| span.file() == path)
+        {
+            return Err(missing_recipe_fact());
         }
         let recipe_level = level(required_text(&node, "recipe_level")?)?;
         let err_text = required_text(&node, "recipe_err")?;
@@ -228,6 +241,14 @@ pub(super) fn recipes_for_file(
             view.children(node.id(), crate::ir::EdgeKind::HasAttr)
                 .into_iter()
                 .map(|id| {
+                    if !view.node(id).is_some_and(|node| {
+                        node.weight()
+                            .span()
+                            .as_ref()
+                            .is_some_and(|span| span.file() == path)
+                    }) {
+                        return Err(missing_recipe_fact());
+                    }
                     view.source_attribute(id)
                         .and_then(|attr| attr.ok_or_else(missing_recipe_fact))
                 })

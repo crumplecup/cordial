@@ -61,8 +61,10 @@ use crate::ir::CrateKind;
 pub use scan_roots::path_has_fixtures;
 pub use scan_roots::quality_scan_trees;
 pub(crate) use source::ParsedSourceSession;
+#[cfg(any(feature = "internal_error_chain", feature = "tracing"))]
+pub(crate) use source::SourceEditView;
 #[cfg(feature = "internal_error_chain")]
-pub(crate) use source::{SourceEditView, SourceSnapshot};
+pub(crate) use source::SourceSnapshot;
 pub use source::{SourceFile, SourceLoadView, SourceLoader, SourceSyntax};
 /// Opaque bundle produced by a loader.
 pub trait LoadView: Send + Sync {

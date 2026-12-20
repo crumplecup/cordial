@@ -20,8 +20,10 @@ pub use syntax::SourceSyntax;
     feature = "crate_attrs"
 ))]
 mod edit;
+#[cfg(any(feature = "internal_error_chain", feature = "tracing"))]
+pub(crate) use edit::SourceEditView;
 #[cfg(feature = "internal_error_chain")]
-pub(crate) use edit::{SourceEditView, SourceSnapshot};
+pub(crate) use edit::SourceSnapshot;
 
 /// Loads Rust source files into a [`SourceLoadView`].
 #[derive(Debug, Default, Clone, Copy)]

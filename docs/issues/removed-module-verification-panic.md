@@ -1,7 +1,7 @@
 # Removing a module panics while verifying persisted memo dependencies
 
-Status: Cordial locator correction implemented; original workflow validation
-pending. Generic native deleted-key verification remains a separate obligation.
+Status: Cordial locator correction validated, including the original workflow.
+Generic native deleted-key verification remains a separate obligation.
 Suggested priority: high (persistence correctness and availability).
 Historical snapshot: Cordial `dd086683`, RA `36c3e15f09`, Salsa
 `757c9e037a`; full revisions are in [the index](README.md).
@@ -112,8 +112,10 @@ scope paths, rather than filtering one top-level list.
 0.07 s: serial and parallel removed-module verification after restore, cfg
 removal, equal leaf names under different parents, unchanged function membership
 after a scope addition, and body-local module routing. The five retained-owner
-regressions also pass. The original saved-project reproduction remains the
-acceptance test for the historical workflow. Native queries keyed by deletable
+regressions also pass. The original saved-project reproduction passes unchanged
+in 558.68 s: it requires project restoration and compares the remaining facts
+against independent current analysis. Default all-target and minimal-feature
+library checks pass. Native queries keyed by deletable
 outputs, including block maps, still need generic deleted/replaced-key handling;
 this change does not claim to repair Salsa's verification contract.
 

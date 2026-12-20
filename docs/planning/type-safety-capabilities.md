@@ -78,7 +78,7 @@ readability guard. Documented the required native acquisition contract in the
 issue; an outer source `Arc` or residency check cannot guarantee what a later
 native parse reads. Do not claim active-source readiness from current ownership.
 
-### 3. Separate persisted locators from current native handles — in progress
+### 3. Separate persisted locators from current native handles — complete
 
 Audit persisted scope-query keys against
 [removed-module verification](../issues/removed-module-verification-panic.md).
@@ -96,16 +96,19 @@ verification stack in 0.13 s. Audit confirms that Cordial's persisted module
 scope query serves crate-level modules, including nested modules; body-local
 modules use the separate block-membership path. Replace this query's tracked
 key with an interned crate-and-name-path locator, and compare the resolved native
-identity before accepting a retained handle. Validation is in progress.
+identity before accepting a retained handle.
 
 Six focused regressions pass (0.07 s), including serial and parallel verification
 with an explicitly deleted module after restore, cfg removal, nested owner
 paths, unchanged function membership after a scope addition, and body-local
 routing. The five retained-owner controls also pass. The historical saved-project
-reproduction is running; generic native deleted/replaced-key handling remains
-outside this Cordial key correction.
+reproduction passes unchanged (558.68 s), including required project restoration
+and comparison against independent current analysis. Default all-target and
+minimal-feature library checks pass (seven existing minimal-feature warnings).
+Generic native deleted/replaced-key handling remains outside this Cordial key
+correction.
 
-### 4. Bind projection identities and editable locations to their owner — pending
+### 4. Bind projection identities and editable locations to their owner — complete
 
 Choose the first concrete consumer that can mix graph nodes, source snapshots,
 or cfg contexts. Introduce a projection scope or snapshot capability at that
@@ -116,6 +119,21 @@ Reestablish evidence after IR restoration and before applying edits.
 Acceptance: the chosen invalid combination is rejected by the API, with a
 focused behavioral or compile-time regression. Preserve the shared loader/IR
 path and avoid introducing a second source-analysis pipeline.
+
+Tracing apply is the first consumer. Its private `ApplyInventory` is issued
+only after the file's tracing and attribute inventories agree on their source
+digest and the shared loader supplies matching text. All module projections of
+the file must agree; recipe and attribute graph nodes must name that exact file.
+`ApplyFile` owns that inventory and its working lines. Callers select a gap and
+an edit policy; they cannot supply unrelated text, records, or attribute ranges
+to its edit methods. Finishing consumes the file plan and validates the proposed
+syntax. Existing disk-change and transaction checks remain in place.
+
+Six Cargo-free snapshot regressions pass, including conflicting inventories,
+missing attribute collection, distinct file owners, and restored IR. Existing
+tracing snapshot controls pass (two tests, 24.70 s), as does rewriting an existing
+instrument annotation (45.00 s). A tracing-only library check passes. This is a
+concrete apply boundary, not a general brand for every graph node or cfg context.
 
 ### 5. Require coverage appropriate to an actual consumer — pending
 

@@ -7,6 +7,7 @@ use crate::error::{CordialError, CordialResult};
 use super::super::types::InstrumentRecipe;
 use super::super::types::TracingRuleKind;
 use super::InstrumentGap;
+use super::ir::ApplyInventory;
 use super::lint_policy::ApplyLintPolicy;
 use super::verifier_policy::{TracingApplyPolicy, gate_attr, gate_predicate};
 
@@ -40,6 +41,120 @@ pub(super) struct ApplyRecipeRecord {
     attributes: Vec<crate::ir::SourceAttribute>,
 }
 
+/// Edits and locations stay with the source snapshot that authorized them.
+pub(super) struct ApplyFile {
+    inventory: ApplyInventory,
+    lines: Vec<String>,
+    style: InstrumentAttrStyle,
+}
+
+impl ApplyFile {
+    #[instrument(level = "debug", skip(inventory))]
+    pub(super) fn new(inventory: ApplyInventory) -> Self {
+        let lines: Vec<_> = inventory
+            .source()
+            .source()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let style = attr_style(&lines);
+        Self {
+            inventory,
+            lines,
+            style,
+        }
+    }
+
+    #[instrument(level = "debug", skip(self), err(level = "warn"))]
+    pub(super) fn matches_disk(&self) -> CordialResult<bool> {
+        self.inventory.source().matches_disk()
+    }
+
+    #[instrument(level = "trace", skip(self))]
+    pub(super) fn mixed_line_endings(&self) -> bool {
+        let source = self.inventory.source().source();
+        let crlf = source.matches("\r\n").count();
+        crlf > 0 && crlf != source.bytes().filter(|byte| *byte == b'\n').count()
+    }
+
+    #[instrument(level = "trace", skip(self, gap, policy))]
+    pub(super) fn needs_import(&self, gap: &InstrumentGap, policy: &TracingApplyPolicy) -> bool {
+        self.style == InstrumentAttrStyle::Short
+            && *policy == TracingApplyPolicy::Bare
+            && recipe_for_gap(self.inventory.records(), gap)
+                .is_some_and(|record| !record.attributes().iter().any(|attr| attr.instrument()))
+    }
+
+    #[instrument(level = "debug", skip(self, gap))]
+    pub(super) fn strip(&mut self, gap: &InstrumentGap) -> GapApplyOutcome {
+        recipe_for_gap(self.inventory.records(), gap)
+            .map_or(GapApplyOutcome::SkippedPolicy, |record| {
+                strip_instrument(&mut self.lines, self.inventory.source().source(), record)
+            })
+    }
+
+    #[instrument(
+        level = "debug",
+        skip(self, gap, policy, controls),
+        err(level = "warn")
+    )]
+    pub(super) fn apply(
+        &mut self,
+        gap: &InstrumentGap,
+        policy: &TracingApplyPolicy,
+        controls: &ApplyLintPolicy<'_>,
+    ) -> CordialResult<Option<GapApplyOutcome>> {
+        let Some(record) = recipe_for_gap(self.inventory.records(), gap) else {
+            return Ok(None);
+        };
+        apply_gap(
+            &mut self.lines,
+            self.inventory.source().source(),
+            gap,
+            record,
+            self.style,
+            policy,
+            controls,
+        )
+        .map(Some)
+    }
+
+    #[instrument(level = "debug", skip(self), err(level = "warn"))]
+    pub(super) fn finish(
+        mut self,
+        needs_import: bool,
+    ) -> CordialResult<crate::source_write::SourceWrite> {
+        if needs_import {
+            self.lines = ensure_use_instrument(self.lines);
+        }
+        let source = self.inventory.source().source();
+        let newline = if source.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let mut replacement = self.lines.join(newline);
+        if source.ends_with('\n') {
+            replacement.push_str(newline);
+        }
+        if let Some(error) =
+            ra_ap_syntax::SourceFile::parse(&replacement, ra_ap_syntax::Edition::CURRENT)
+                .errors()
+                .first()
+        {
+            return Err(CordialError::rust_parse(
+                self.inventory.source().path().display().to_string(),
+                error.clone(),
+            ));
+        }
+        Ok(crate::source_write::SourceWrite::new(
+            self.inventory.source().path().to_path_buf(),
+            source.to_owned(),
+            replacement,
+        ))
+    }
+}
+
 #[instrument(level = "debug")]
 #[hotpath::measure]
 pub(super) fn attr_style(lines: &[String]) -> InstrumentAttrStyle {
@@ -58,7 +173,7 @@ pub(super) fn attr_style(lines: &[String]) -> InstrumentAttrStyle {
     err(level = "warn")
 )]
 #[hotpath::measure]
-pub(super) fn apply_gap(
+fn apply_gap(
     lines: &mut Vec<String>,
     source: &str,
     gap: &InstrumentGap,
@@ -141,7 +256,7 @@ pub(super) fn apply_gap(
 /// `gap` — attenuation for proof-only functions and skip-policy files.
 #[instrument(level = "debug", skip(lines, source, record))]
 #[hotpath::measure]
-pub(super) fn strip_instrument(
+fn strip_instrument(
     lines: &mut Vec<String>,
     source: &str,
     record: &ApplyRecipeRecord,
@@ -170,7 +285,7 @@ fn recipe_attr(recipe: &InstrumentRecipe, style: InstrumentAttrStyle) -> String 
 
 #[instrument(level = "debug", skip(records, gap))]
 #[hotpath::measure]
-pub(super) fn recipe_for_gap<'a>(
+fn recipe_for_gap<'a>(
     records: &'a [ApplyRecipeRecord],
     gap: &InstrumentGap,
 ) -> Option<&'a ApplyRecipeRecord> {
