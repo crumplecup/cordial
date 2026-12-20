@@ -1,5 +1,11 @@
 # rust-analyzer persistence: reuse across processes without a resident process
 
+Historical design record. Cordial now uses the rust-analyzer and Salsa Git
+forks selected in `Cargo.toml` and pinned in `Cargo.lock`. The unused `vendor/`
+tree and patch were removed on 2026-12-20. References to vendored paths and
+patch maintenance below describe the earlier implementation; current engine
+work belongs in the forks.
+
 **Status:** Experiment, 2026-11-14. The patched crates are vendored and cordial builds against
 them. Item identity is stable across processes, and a run saves its database for the next one
 to start from. Cordial's own queries are not persisted yet, so what carries over is rust-analyzer's

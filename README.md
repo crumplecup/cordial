@@ -27,6 +27,10 @@ cordial clean -p <project> --dry-run
 cordial explain
 ```
 
+The analysis engine uses the rust-analyzer and Salsa forks configured in
+`Cargo.toml`, with exact revisions pinned in `Cargo.lock`. Engine changes belong
+in those forks; Cordial carries no vendored dependency sources.
+
 Agents can follow `open`, `done` or `skip`, and `submit` to work through a
 persisted list. `submit` verifies claims and builds the next list. Use
 `cordial submit --tier all --deny-open` for the zero-open commit or CI gate.

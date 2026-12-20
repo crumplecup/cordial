@@ -89,8 +89,8 @@ pub fn run(records: Vec<Record>) -> Result<usize, Box<dyn std::error::Error>> {
 }
 ";
 
-/// The engine this build carries: a fingerprint of the vendored crates and the lock file, taken when it
-/// was built.
+/// The engine this build carries: a fingerprint of the lockfile, including the fork revisions,
+/// taken when it was built.
 const ENGINE: &str = env!("CORDIAL_ENGINE_FINGERPRINT");
 
 /// The toolchain the base is made for: what `rustc -vV` says in a directory of no project's.
@@ -104,8 +104,8 @@ fn toolchain() -> String {
 }
 
 /// The key of the base this build makes and uses. It stands for the engine and not for the build of the
-/// tool: the engine's own work does not change when the tool's does. It is the engine that is vendored
-/// here, the version of the workload, the toolchain, and how this build numbers the engine's
+/// tool: the engine's own work does not change when the tool's does. It includes the locked
+/// dependencies, the version of the workload, the toolchain, and how this build numbers the engine's
 /// ingredients (a base is restored by number). A rebuild that changes none of those keeps its base.
 #[instrument(level = "trace")]
 pub fn key() -> String {
