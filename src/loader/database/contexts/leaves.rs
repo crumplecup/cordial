@@ -112,6 +112,7 @@ impl super::flip::FlipSession<'_> {
             let entered = stage.elapsed();
             drop(enter);
             let completed = active.read(|source, added| {
+                let context = added.context();
                 let stage = std::time::Instant::now();
                 let read = crate::Segment::begin("read");
                 let found = source.read_leaves(files);
@@ -129,7 +130,7 @@ impl super::flip::FlipSession<'_> {
                 let found = found?;
                 let discovered = asked(
                     &source.db,
-                    &context,
+                    context,
                     &covered,
                     Some(&only),
                     &added.crate_set(),
@@ -139,14 +140,17 @@ impl super::flip::FlipSession<'_> {
             })?;
             // Planning and persistence preparation finish before eviction.
             let end = crate::Segment::begin("end");
-            let (found, discovered) = completed.retain("leaf context");
-            merge(leaves, found);
-            for next in discovered.publish(&mut covered) {
-                if !seen.contains(&next) {
-                    seen.push(next.clone());
-                    queue.push_back(next);
-                }
-            }
+            completed
+                .retain("leaf context")
+                .publish_with(|_, (found, discovered)| {
+                    merge(leaves, found);
+                    for next in discovered.publish(&mut covered) {
+                        if !seen.contains(&next) {
+                            seen.push(next.clone());
+                            queue.push_back(next);
+                        }
+                    }
+                });
             drop(end);
             // What a process that takes up the run needs to go on from here is kept, and the
             // process ends here if it is the kind that does.

@@ -341,6 +341,7 @@ impl super::flip::FlipSession<'_> {
                 inventory = Some(crate::IrView::source_observability(graph)?);
             }
             let outcome = active.read(|source, added| {
+                let context = added.context();
                 let files = Files {
                     paths,
                     nodes,
@@ -351,7 +352,7 @@ impl super::flip::FlipSession<'_> {
                 };
                 let stage = std::time::Instant::now();
                 let harvest = crate::Segment::begin("harvest");
-                let batch = source.harvest(&context, index, &files, graph, &activity, &mut results)?;
+                let batch = source.harvest(index, &files, graph, &activity, &mut results)?;
                 let harvested = stage.elapsed();
                 drop(harvest);
                 crate::process_memory::log("cfg context harvested");
@@ -370,7 +371,7 @@ impl super::flip::FlipSession<'_> {
                                 if !relevance.reaches(file) {
                                     return true;
                                 }
-                                match gate_index.what_the_file_depends_on(file, &context) {
+                                match gate_index.what_the_file_depends_on(file, context) {
                                     Some(reaching) => results.merged_observability(path, reaching),
                                     None => false,
                                 }
@@ -385,7 +386,7 @@ impl super::flip::FlipSession<'_> {
                 let discovered = if automatic {
                     asked(
                         &source.db,
-                        &context,
+                        context,
                         &covered,
                         None,
                         &added.crate_set(),
@@ -394,13 +395,15 @@ impl super::flip::FlipSession<'_> {
                 } else {
                     Discovery::default()
                 };
-                Ok(ContextRead {
+                Ok((
                     batch,
-                    discovered,
-                    #[cfg(feature = "tracing")]
-                    observed,
-                    timings: (harvested, merged, stage.elapsed()),
-                })
+                    ContextOutcome {
+                        discovered,
+                        #[cfg(feature = "tracing")]
+                        observed,
+                        timings: (harvested, merged, stage.elapsed()),
+                    },
+                ))
             });
             let completed = match outcome {
                 Ok(done) => done,
@@ -415,9 +418,10 @@ impl super::flip::FlipSession<'_> {
             // Ask for eviction only once those consumers have finished.
             let stage = std::time::Instant::now();
             let end = crate::Segment::begin("end");
-            let read = completed.retain("cfg context");
+            let read = completed
+                .retain("cfg context")
+                .publish(graph, &mut activity)?;
             let (harvested, merged, planned) = read.timings;
-            read.batch.publish(graph, &mut activity, &context)?;
             wanted.add(read.discovered.publish(&mut covered));
             #[cfg(feature = "tracing")]
             if let (Some(inventory), Some(observed)) = (inventory.as_mut(), read.observed) {
@@ -627,17 +631,17 @@ impl SourceDatabase {
     /// can matter: a function inactive in the ordinary build, one inside or
     /// holding a gate the context flips, or one that mentions a name such a gate
     /// defines.
-    #[instrument(level = "debug", skip_all, fields(context = %context), err(level = "warn"))]
+    #[instrument(level = "debug", skip_all, fields(context = %files.context.context()), err(level = "warn"))]
     #[hotpath::measure(impl_type = "SourceDatabase")]
     fn harvest(
         &self,
-        context: &SemanticContextKey,
         index: u32,
         files: &Files<'_>,
         graph: &CrateIr,
         known: &Activity,
         results: &mut FileResults,
     ) -> CordialResult<Harvest> {
+        let context = files.context.context();
         self.say_the_crates(&format!("flipped {context}"), Some(&files.context.crate_set()));
         self.read_context(|read| {
             let mut batch = Harvest::default();
@@ -878,9 +882,8 @@ impl SourceDatabase {
     }
 }
 
-/// Everything contributed by a successful context read, without native borrows.
-struct ContextRead {
-    batch: Harvest,
+/// Planning and diagnostics released after the retained harvest is published.
+struct ContextOutcome {
     discovered: Discovery,
     #[cfg(feature = "tracing")]
     observed: Option<crate::ir::SourceObservability>,

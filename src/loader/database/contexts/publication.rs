@@ -5,6 +5,7 @@
 //! still uses the graph's fallible mutation API.
 
 use super::activity::Activity;
+use super::phase::RetainedContext;
 use crate::{
     CordialResult, CrateIr, FunctionLocation, NodeId, SemanticContextKey, SourceContextAttributes,
     TraitImplementation,
@@ -21,9 +22,21 @@ pub(super) struct Harvest {
     pub(super) external: BTreeMap<NodeId, BTreeSet<FunctionLocation>>,
 }
 
+impl<R> RetainedContext<(Harvest, R)> {
+    /// Consume a retained harvest, publishing with its phase's context. Return
+    /// the remaining planning and diagnostics only after graph publication.
+    #[tracing::instrument(level = "trace", skip_all, err(level = "warn"))]
+    pub(super) fn publish(self, graph: &mut CrateIr, activity: &mut Activity) -> CordialResult<R> {
+        self.publish_with(|context, (batch, result)| {
+            batch.publish(graph, activity, context)?;
+            Ok(result)
+        })
+    }
+}
+
 impl Harvest {
     /// Publish a completed read, extending earlier contexts' portable evidence.
-    pub(super) fn publish(
+    fn publish(
         self,
         graph: &mut CrateIr,
         activity: &mut Activity,

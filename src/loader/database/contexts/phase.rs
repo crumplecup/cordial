@@ -1,4 +1,4 @@
-//! Consume a context's read phase before retiring values or retaining variants.
+//! Consume a context's read phase, retain its variant, then publish owned results.
 
 use super::LocalCfgs;
 use super::flip::FlipRun;
@@ -20,6 +20,16 @@ pub(super) struct ActiveContext<'pass> {
 #[must_use]
 pub(super) struct CompletedContext<'pass, R> {
     active: ActiveContext<'pass>,
+    result: R,
+}
+
+/// Owned results released for publication after their context was retained.
+/// The context comes from the applied phase, rather than a publication argument.
+/// Private fields prevent the harvesting and publication modules from
+/// constructing it; consuming publication prevents reuse.
+#[must_use]
+pub(super) struct RetainedContext<R> {
+    context: SemanticContextKey,
     result: R,
 }
 
@@ -83,10 +93,24 @@ impl<R> CompletedContext<'_, R> {
     /// Retire payloads and capture variants only after all consumers succeeded.
     /// Consuming the phase prevents duplicate capture or a read after eviction.
     #[tracing::instrument(level = "trace", skip(self))]
-    pub(super) fn retain(self, after: &str) -> R {
+    pub(super) fn retain(self, after: &str) -> RetainedContext<R> {
+        let context = self.active.crates.context().clone();
         self.active
             .source
             .end_context(after, self.active.crates.context(), self.active.run);
-        self.result
+        RetainedContext {
+            context,
+            result: self.result,
+        }
+    }
+}
+
+impl<R> RetainedContext<R> {
+    /// Consume this retained result through its publisher, with the originating
+    /// context supplied by the completed phase. Failure does not permit retrying
+    /// a partially published contribution through this capability.
+    #[tracing::instrument(level = "trace", skip(self, publish))]
+    pub(super) fn publish_with<T>(self, publish: impl FnOnce(&SemanticContextKey, R) -> T) -> T {
+        publish(&self.context, self.result)
     }
 }

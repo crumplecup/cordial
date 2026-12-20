@@ -19,10 +19,11 @@ restoration. A phase proof does not imply transactional graph publication.
 
 ## Ordered work
 
-### 1. Require retained contributions for publication — in progress
+### 1. Require retained contributions for publication — complete
 
 - Return a consuming retained-result capability from `CompletedContext::retain`.
 - Carry the context established by the active phase inside that capability.
+- Derive harvesting and discovery contexts from the applied crate view.
 - Expose harvest publication only on retained contributions; remove the caller's
   separate context argument. Keep raw publication private.
 - Route leaf contributions through the same retained-result boundary.
@@ -35,6 +36,12 @@ context edges must retain their originating context.
 
 This slice establishes phase ordering and carries the phase's context. It does
 not yet brand graph nodes or prove the provenance of every field in a batch.
+
+Validated: default all-target compilation, minimal-feature library compilation
+(seven existing dead-code warnings), six cancellation regressions (208.84 s),
+and the gated-call projection (239.42 s). The projection passed while logging
+missing-source warnings for a prior temporary fixture; diagnosing those warnings
+and the slow run remains separate from this ordering guarantee.
 
 ### 2. Establish source readiness before AST membership — pending
 
