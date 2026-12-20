@@ -135,16 +135,33 @@ tracing snapshot controls pass (two tests, 24.70 s), as does rewriting an existi
 instrument annotation (45.00 s). A tracing-only library check passes. This is a
 concrete apply boundary, not a general brand for every graph node or cfg context.
 
-### 5. Require coverage appropriate to an actual consumer — pending
+### 5. Require coverage appropriate to an actual consumer — complete
 
-Identify a finding or transformation whose decision needs stronger coverage
-than the compatibility verdict. Give its prerequisite a precise analysis domain
-and owner. Preserve successful native accumulator folds, recorded gaps, unknown
-legacy evidence, and operational errors as distinct outcomes.
+Tracing apply now requires `ResolvedRecipe`, borrowed from the selected recipe
+inside its snapshot-bound file. Its private constructor establishes the precise
+domain: every attribute's instrument identity is known, with at most one
+instrument. Insert, repair, and strip cannot accept an unchecked recipe. This
+does not establish argument support or call-graph completeness. Successful
+native coverage folds and function-contract gaps keep their existing meaning;
+neither substitutes for attribute identity.
 
-Acceptance: that consumer cannot treat unavailable evidence as complete or use
-another domain's completeness. Defer a generic coverage framework until a real
-consumer establishes the contract.
+A real regression established the need: an inactive function's unresolved
+instrument alias allowed a second annotation to be inserted (11.50 s before
+the fix). The new regressions pass (three tests, 22.73 s), covering that alias,
+legacy unknown identity through serialization, and a policy skip that leaves its
+checklist gap open. Legacy projections missing identity evidence now remain
+unknown until reprojection. Native accumulator error-chain preservation passes
+separately. A default all-targets check passes.
+
+Seven existing apply controls pass, including ambiguous annotations and
+successful repair. Two CRLF controls fail at the normalized-text/raw-byte disk
+boundary; their assertions remain intact. See
+[the diagnosis and repair options](../issues/apply-normalized-source-bytes.md).
+The alias defect is recorded in
+[its resolved issue](../issues/tracing-apply-unresolved-identity.md).
+
+The concrete consumer establishes the contract without a generic coverage
+framework. End-of-plan feature matrix verification is pending.
 
 ## Fork prerequisites and issue implications
 
@@ -159,6 +176,7 @@ consumer establishes the contract.
 | [Session-query visibility](../issues/session-query-visibility.md) | Public concrete branded signatures with private implementation details; preserve native proofs through current forwarding functions. |
 | [Cfg relowering](../issues/cfg-context-relowering.md) | Deferred native per-atom dependency interface; a Cordial context token cannot narrow whole-input dependencies. |
 | [Cfg serialization](../issues/cfg-set-serialization-order.md) | Deferred canonical encoding at the actual native serialization boundary. |
+| [Apply source bytes](../issues/apply-normalized-source-bytes.md) | Bind native normalized coordinates to exact original disk bytes; preserve both identities through edit finalization. |
 
 ## Verification and checkpoints
 

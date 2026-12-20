@@ -11,6 +11,9 @@ use super::ir::ApplyInventory;
 use super::lint_policy::ApplyLintPolicy;
 use super::verifier_policy::{TracingApplyPolicy, gate_attr, gate_predicate};
 
+mod identity;
+use identity::ResolvedRecipe;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GapApplyOutcome {
     Applied,
@@ -82,15 +85,20 @@ impl ApplyFile {
         self.style == InstrumentAttrStyle::Short
             && *policy == TracingApplyPolicy::Bare
             && recipe_for_gap(self.inventory.records(), gap)
-                .is_some_and(|record| !record.attributes().iter().any(|attr| attr.instrument()))
+                .and_then(ResolvedRecipe::resolve)
+                .is_some_and(|record| record.instrument().is_none())
     }
 
     #[instrument(level = "debug", skip(self, gap))]
     pub(super) fn strip(&mut self, gap: &InstrumentGap) -> GapApplyOutcome {
-        recipe_for_gap(self.inventory.records(), gap)
-            .map_or(GapApplyOutcome::SkippedPolicy, |record| {
-                strip_instrument(&mut self.lines, self.inventory.source().source(), record)
-            })
+        recipe_for_gap(self.inventory.records(), gap).map_or(
+            GapApplyOutcome::SkippedPolicy,
+            |record| {
+                ResolvedRecipe::resolve(record).map_or(GapApplyOutcome::Unresolved, |record| {
+                    strip_instrument(&mut self.lines, self.inventory.source().source(), record)
+                })
+            },
+        )
     }
 
     #[instrument(
@@ -106,6 +114,9 @@ impl ApplyFile {
     ) -> CordialResult<Option<GapApplyOutcome>> {
         let Some(record) = recipe_for_gap(self.inventory.records(), gap) else {
             return Ok(None);
+        };
+        let Some(record) = ResolvedRecipe::resolve(record) else {
+            return Ok(Some(GapApplyOutcome::Unresolved));
         };
         apply_gap(
             &mut self.lines,
@@ -177,22 +188,16 @@ fn apply_gap(
     lines: &mut Vec<String>,
     source: &str,
     gap: &InstrumentGap,
-    record: &ApplyRecipeRecord,
+    record: ResolvedRecipe<'_>,
     style: InstrumentAttrStyle,
     policy: &TracingApplyPolicy,
     controls: &ApplyLintPolicy<'_>,
 ) -> CordialResult<GapApplyOutcome> {
     let recipe = record.recipe();
-    let existing: Vec<_> = record
-        .attributes()
-        .iter()
-        .filter(|attr| attr.instrument())
-        .collect();
-    if !existing.is_empty() {
-        return Ok(match existing.as_slice() {
-            [attr] => super::preserve::repair(lines, source, attr, recipe, policy, controls),
-            _ => GapApplyOutcome::Unresolved,
-        });
+    if let Some(attr) = record.instrument() {
+        return Ok(super::preserve::repair(
+            lines, source, attr, recipe, policy, controls,
+        ));
     }
     if !controls.enabled(TracingRuleKind::MissingInstrument) {
         return Ok(GapApplyOutcome::SkippedPolicy);
@@ -259,17 +264,11 @@ fn apply_gap(
 fn strip_instrument(
     lines: &mut Vec<String>,
     source: &str,
-    record: &ApplyRecipeRecord,
+    record: ResolvedRecipe<'_>,
 ) -> GapApplyOutcome {
-    let attributes: Vec<_> = record
-        .attributes()
-        .iter()
-        .filter(|attr| attr.instrument())
-        .collect();
-    match attributes.as_slice() {
-        [] => GapApplyOutcome::SkippedPolicy,
-        [attribute] => super::preserve::strip(lines, source, attribute),
-        _ => GapApplyOutcome::Unresolved,
+    match record.instrument() {
+        None => GapApplyOutcome::SkippedPolicy,
+        Some(attribute) => super::preserve::strip(lines, source, attribute),
     }
 }
 

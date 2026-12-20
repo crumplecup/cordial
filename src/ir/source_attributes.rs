@@ -42,12 +42,20 @@ pub struct SourceAttribute {
     instrument: bool,
     /// Whether `instrument` could not be decided: the attribute is in code that has no scope in the cfg the file was read
     /// under (a module of no crate's tree, or an item whose `cfg` guard is off), so what its path names was not
-    /// resolved. `instrument` is `false` then, and it is not an answer.
-    #[serde(default)]
+    /// resolved. `instrument` is `false` then, and it is not an answer. Legacy
+    /// projections lacking this evidence are also unknown until reprojected.
+    #[serde(default = "unresolved_instrument_identity")]
     #[getter(copy)]
     instrument_unresolved: bool,
     /// Located argument evidence; absent when an instrument form is unsupported.
     instrument_syntax: Option<SourceInstrumentSyntax>,
+}
+
+// A legacy projection did not record whether macro identity was available.
+// Reprojection can establish it; deserialization alone cannot.
+#[tracing::instrument(level = "trace")]
+fn unresolved_instrument_identity() -> bool {
+    true
 }
 
 /// Attributes belonging to one supported item, with a file-local qualified path.
