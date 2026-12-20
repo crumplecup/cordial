@@ -1,0 +1,117 @@
+# Cordial capability APIs
+
+Active follow-on plan, 2026-12-19. The completed engine adoption and its
+validation history remain in [fork-engine-abstractions.md](fork-engine-abstractions.md).
+This document tracks the next work without repeating those checkpoints.
+
+## Contract
+
+Establish evidence at the loader or native boundary, then require it in the
+operations that depend on it. Keep portable identity, storage membership,
+current presence, readable source, and semantic completeness distinct.
+Private constructors protect evidence; consuming transitions protect ordering;
+scoped borrows protect validity. Restore portable facts, then reestablish
+capabilities for the current run. Never deserialize a proof of current validity.
+
+The shared IR remains the consumer boundary. These changes must preserve native
+cancellation, accumulator contributions, conservative analysis, and ordinary cfg
+restoration. A phase proof does not imply transactional graph publication.
+
+## Ordered work
+
+### 1. Require retained contributions for publication — in progress
+
+- Return a consuming retained-result capability from `CompletedContext::retain`.
+- Carry the context established by the active phase inside that capability.
+- Expose harvest publication only on retained contributions; remove the caller's
+  separate context argument. Keep raw publication private.
+- Route leaf contributions through the same retained-result boundary.
+- Preserve the native session boundary: only owned data crosses retention.
+
+Acceptance: default all-target compilation, a minimal-feature library check,
+the six flip-session cancellation regressions, and the successful gated-call
+projection. Cancellation must still publish no failed contribution. Existing
+context edges must retain their originating context.
+
+This slice establishes phase ordering and carries the phase's context. It does
+not yet brand graph nodes or prove the provenance of every field in a batch.
+
+### 2. Establish source readiness before AST membership — pending
+
+Start from [restored block source readiness](../issues/restored-block-source-readiness.md).
+Capture the failing file's identity, owner, current membership, and contents
+state. Distinguish inactive retained sources from active sources missing text.
+
+Use non-parsing loader facts to classify ownership. Resolve active sources
+through the shared loader's captured snapshot before constructing a readable
+capability. Its access path must keep the matching bytes available throughout
+the dependent operation; a residency boolean is insufficient. Represent an
+inactive source separately from an active-source loading failure. Account for
+generated sources and transitive retained dependencies.
+
+Acceptance: a focused reproduction establishes the classification, and the
+source-sensitive API requires the resulting evidence. If RA cannot preserve the
+readability promise through its current API, document that precise prerequisite
+instead of wrapping a check around a fallible or panicking access.
+
+### 3. Separate persisted locators from current native handles — pending
+
+Audit persisted scope-query keys against
+[removed-module verification](../issues/removed-module-verification-panic.md).
+Prefer structured, stable locators resolved against the current crate/block
+maps. Include nested and body-local modules; preserve incremental bool cutoffs.
+Audit transitive edges rather than filtering only the top-level root list.
+
+Acceptance: removal becomes an explicit absent result before tracked-field
+access where Cordial controls that boundary. Deleted-key handling inside Salsa
+verification remains a separate native obligation. Do not claim the historical
+failure fixed without its reproduction passing.
+
+### 4. Bind projection identities and editable locations to their owner — pending
+
+Choose the first concrete consumer that can mix graph nodes, source snapshots,
+or cfg contexts. Introduce a projection scope or snapshot capability at that
+boundary, then carry it through the relevant nodes and locations. Build on
+`SemanticCallOrigin`; a written range alone does not prove current editability.
+Reestablish evidence after IR restoration and before applying edits.
+
+Acceptance: the chosen invalid combination is rejected by the API, with a
+focused behavioral or compile-time regression. Preserve the shared loader/IR
+path and avoid introducing a second source-analysis pipeline.
+
+### 5. Require coverage appropriate to an actual consumer — pending
+
+Identify a finding or transformation whose decision needs stronger coverage
+than the compatibility verdict. Give its prerequisite a precise analysis domain
+and owner. Preserve successful native accumulator folds, recorded gaps, unknown
+legacy evidence, and operational errors as distinct outcomes.
+
+Acceptance: that consumer cannot treat unavailable evidence as complete or use
+another domain's completeness. Defer a generic coverage framework until a real
+consumer establishes the contract.
+
+## Fork prerequisites and issue implications
+
+| Issue | Preferred direction / boundary |
+| --- | --- |
+| [Source readiness](../issues/restored-block-source-readiness.md) | Loader-established readable capability, combined with correct inactive-source retirement or active-source rehydration. |
+| [Removed module](../issues/removed-module-verification-panic.md) | Cordial stable locators plus native deleted/replaced-key handling before memo-table access. A session or revision token alone proves too little. |
+| [Restored rename](../issues/restored-rename-loses-callee.md) | Keep the correctness assertion. Introduce body/source-map association proofs only if investigation establishes mismatched identities; typed unresolved output does not repair resolution. |
+| [Detached-layer GC](../issues/detached-layer-gc-roots.md) | Native root registration or a collection capability accounting for every outstanding layer. Quiescence alone does not justify collection. |
+| [Retention runtime](../issues/cfg-variant-retention-runtime.md) | Share dependency traversal with storage/execution-scoped ownership; fix repeated flattened work without dropping accumulator retention. |
+| [Macro fingerprints](../issues/nested-macro-fingerprint-growth.md) | Share digest and volatility results within a valid native walk. Tokens bound reuse; the algorithm still needs repair. |
+| [Session-query visibility](../issues/session-query-visibility.md) | Public concrete branded signatures with private implementation details; preserve native proofs through current forwarding functions. |
+| [Cfg relowering](../issues/cfg-context-relowering.md) | Deferred native per-atom dependency interface; a Cordial context token cannot narrow whole-input dependencies. |
+| [Cfg serialization](../issues/cfg-set-serialization-order.md) | Deferred canonical encoding at the actual native serialization boundary. |
+
+## Verification and checkpoints
+
+Use focused Cargo checks and tests after each scoped implementation. Keep the
+existing test runner configuration. Commit validated checkpoints without
+clearing the Cordial worklist, as requested for this session. Run the standard
+feature matrix at the end of the addressable plan, rather than after every
+slice. Record engine blockers separately; historical failures remain open until
+their reproductions establish otherwise.
+
+Update status and concise validation evidence here; keep detailed investigations
+in their issue documents.

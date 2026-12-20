@@ -1,5 +1,8 @@
 # Using the fork engines to strengthen Cordial's abstractions
 
+The active follow-on worklist is [Cordial capability APIs](type-safety-capabilities.md).
+This document preserves the engine adoption design and implementation history.
+
 Architecture and adoption plan, 2026-12-18. The implementation checkpoints below
 record native coverage, structured item identities, typed call provenance,
 branded context reads, bounded type arguments, consuming context phases,
